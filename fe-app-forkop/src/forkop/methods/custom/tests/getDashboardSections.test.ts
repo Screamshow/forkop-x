@@ -292,6 +292,11 @@ describe('getDashboardSections', () => {
         return JSON.stringify({
           outbounds: [
             {
+              type: 'vless',
+              tag: 'main-1-out',
+              server: 'edge.example',
+            },
+            {
               type: 'urltest',
               tag: 'Imported',
               outbounds: ['main-1-out'],
@@ -305,7 +310,6 @@ describe('getDashboardSections', () => {
         });
       }
       return JSON.stringify({
-        servers: { 'main-1-out': 'edge.example' },
         urltestGroups: { Imported: {} },
       });
     });
