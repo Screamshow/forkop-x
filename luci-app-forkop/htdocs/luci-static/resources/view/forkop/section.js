@@ -4455,6 +4455,7 @@ function validateSubscriptionUrlEntry(_section_id, value) {
     const supportedHosts = new Set([
       "cache.example",
       "fixture.example",
+      "subscription.test",
     ]);
     if (url.protocol !== "https:" || !supportedHosts.has(url.hostname.toLowerCase())) {
       return _("This subscription provider is not supported");
