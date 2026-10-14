@@ -1,6 +1,6 @@
 0c577aec50e078dcc1268caf8698012a312af59f87420f6641a3a17431081084  htdocs/luci-static/resources/view/forkop/dashboard.js
 0bbf1d735e8885053897cd14c02adc2a9feb9968edc2c16d3dc67bd0adcb0111  htdocs/luci-static/resources/view/forkop/diagnostic.js
-5c4e4529b9555d73aaaed129fce56ed0cb4f2599a43c7568c7bfb0823cbd5cff  htdocs/luci-static/resources/view/forkop/forkop.js
+f35978fbff29f9caf79ca9fdaacf9cc0a5181e5164f562c2f44ae0fabb4da73d  htdocs/luci-static/resources/view/forkop/forkop.js
 8f8391cb39618ba976e1df24422f2d5e3f19e9e811708e590fcb477387369492  htdocs/luci-static/resources/view/forkop/local_devices.js
 715d6f41fd9cc4603f4a676dd3c46166e60b33e87b1514acaccc220df855fcd1  htdocs/luci-static/resources/view/forkop/monitoring.js
 7d21e83e23a46f300f2d2fc0c55af55c5aab1b7885547bc47afab02da5ed3cd9  htdocs/luci-static/resources/view/forkop/section.js
