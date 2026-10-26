@@ -4126,26 +4126,9 @@ function validateSubscriptionUrlEntry(_section_id, value) {
     return parsed.message;
   }
 
-  const validation = main.validateUrl(parsed.url);
+  const validation = main.validateUrl(parsed.url, ["https:"]);
   if (!validation.valid) {
     return validation.message;
-  }
-
-  try {
-    const url = new URL(parsed.url);
-    const supportedHosts = new Set([
-      "cache.example",
-      "fixture.example",
-      "subscription.test",
-    ]);
-    if (
-      url.protocol !== "https:" ||
-      !supportedHosts.has(url.hostname.toLowerCase())
-    ) {
-      return _("This subscription provider is not supported");
-    }
-  } catch (_error) {
-    return _("Invalid URL format");
   }
 
   return true;
