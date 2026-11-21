@@ -3,7 +3,7 @@
 fa2585283ae83f2336b43e07c7c7071971cd70886ec37b28a773a0e1afd0697c  htdocs/luci-static/resources/view/forkop/forkop.js
 8f8391cb39618ba976e1df24422f2d5e3f19e9e811708e590fcb477387369492  htdocs/luci-static/resources/view/forkop/local_devices.js
 715d6f41fd9cc4603f4a676dd3c46166e60b33e87b1514acaccc220df855fcd1  htdocs/luci-static/resources/view/forkop/monitoring.js
-5e2ff7b6d5749e107c5841b623403e6d72a7f044797b42f6a65fb5c11dee3078  htdocs/luci-static/resources/view/forkop/section.js
+c313741010a6e1a66d9a080953f5575d8d00d50445e6219abbc2973d6afceeb8  htdocs/luci-static/resources/view/forkop/section.js
 20d5b6cbe2911ace8d59ddd9c705c0ce703cc3adaae39124c30ebeefb644b35b  htdocs/luci-static/resources/view/forkop/settings.js
 3268c3a44e6d4318d0995df2c893535c5afe704de66b44cbaf7311136ee54d55  htdocs/luci-static/resources/view/forkop/tailscale.js
 8ae43432f6ca9113ae27e456e7e7d54f35fd9f1b823d9e2b39b0e0d809dc9507  htdocs/luci-static/resources/view/forkop/updates.js
