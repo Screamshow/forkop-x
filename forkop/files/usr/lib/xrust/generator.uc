@@ -2733,9 +2733,9 @@ function add_connections_outbound(config, section, taken, dns_state) {
             let address = connections.native_tunnel_dns_address(section);
             for (let server in config.dns.servers) {
                 if (server.tag == runtime_constants.DNS_SERVER_TAG) {
-                    push(config.dns.servers, runtime_dns.tunnel_dns_server(
-                        server, runtime_dns.tunnel_dns_tag(section_name), tag, address,
-                        connections.native_tunnel_dns_type(section)));
+                    runtime_dns.add_tunnel_dns_server(
+                        config.dns.servers, server, runtime_dns.tunnel_dns_tag(section_name), tag, address,
+                        connections.native_tunnel_dns_type(section), dns_state.provider);
                     break;
                 }
             }

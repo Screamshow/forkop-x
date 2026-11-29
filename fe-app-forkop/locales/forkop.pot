@@ -3179,3 +3179,21 @@ msgstr ""
 
 msgid "XHTTP over HTTP/3 is unavailable in Xrust Lite"
 msgstr ""
+
+msgid "DNS query mode"
+msgstr ""
+
+msgid "Applies to main and Bootstrap DNS. Parallel sends the query to multiple servers at once and uses the first usable answer."
+msgstr ""
+
+msgid "Sequential"
+msgstr ""
+
+msgid "Parallel"
+msgstr ""
+
+msgid "Servers used for main DNS queries."
+msgstr ""
+
+msgid "DNS server used to resolve upstream DNS and proxy hostnames directly through WAN. Enter an IPv4 or IPv6 address of a server that supports the selected protocol."
+msgstr ""

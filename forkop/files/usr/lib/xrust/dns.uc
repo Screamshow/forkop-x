@@ -61,6 +61,7 @@ function state_template(settings) {
         version: 1,
         provider,
         provider_routes: routes,
+        dns_query_mode: option(settings, "dns_query_mode", "parallel"),
         dns_type: provider ? "udp" : option(settings, "dns_type", "udp"),
         bootstrap_dns_type: bootstrap_endpoint.protocol(settings),
         dns_detour: detour_tag(settings),
@@ -74,6 +75,7 @@ function state_template(settings) {
 function state_matches(template, state) {
     state = object_or_empty(state);
     return int(state.version || 0) == 1 &&
+        (state.dns_query_mode || "sequential") == (template.dns_query_mode || "sequential") &&
         as_string(state.dns_type) == template.dns_type &&
         (state.bootstrap_dns_type || "udp") == (template.bootstrap_dns_type || "udp") &&
         as_string(state.dns_detour) == template.dns_detour &&
@@ -99,7 +101,8 @@ function normalize_state(settings, state) {
 }
 
 function failover_selection(applied, candidate) {
-    if (type(applied) != "object" || applied.version != 1 || !state_matches(applied, candidate))
+    if (type(applied) != "object" || applied.version != 1 || applied.dns_query_mode == "parallel" ||
+        !state_matches(applied, candidate))
         return null;
     let main = int(candidate.main_index);
     let bootstrap = int(candidate.bootstrap_index);
@@ -324,14 +327,51 @@ function add_ntp_resolver(result, bootstrap, routes) {
             seen[detour] = true;
         }
     }
-    push(result.servers, {
-        type: "udp", tag: NTP_BOOTSTRAP_FALLBACK_TAG, server: bootstrap.server, server_port: 53
-    });
+    let plain_addresses = [ bootstrap.server ];
+    if (result.state.dns_query_mode == "parallel") {
+        for (let value in result.state.bootstrap_servers) {
+            let address = bootstrap_endpoint.parse(value, result.state.bootstrap_dns_type)?.address;
+            if (address && index(plain_addresses, address) < 0)
+                push(plain_addresses, address);
+        }
+    }
+    for (let i = 0; i < length(plain_addresses); i++) {
+        let tag = i == 0 ? NTP_BOOTSTRAP_FALLBACK_TAG : NTP_BOOTSTRAP_FALLBACK_TAG + "-" + (i + 1);
+        push(result.servers, { type: "udp", tag, server: plain_addresses[i], server_port: 53 });
+        push(members, tag);
+    }
     // Plain DNS can resolve NTP names before certificate validation is
     // possible; encrypted Bootstrap can resolve them after time is restored.
-    push(members, NTP_BOOTSTRAP_FALLBACK_TAG, bootstrap.tag);
+    push(members, bootstrap.tag);
     result.ntp_server = runtime_constants.NTP_DNS_SERVER_TAG;
     push(result.servers, { type: "group", tag: result.ntp_server, servers: members, mode: "stable" });
+}
+
+function add_parallel_resolver(result, resolver, kind) {
+    let state = result.state;
+    let main = kind == "main";
+    let values = main ? state.main_servers : state.bootstrap_servers;
+    if (length(values) < 2)
+        return;
+
+    let members = [];
+    for (let i = 0; i < length(values); i++) {
+        let tag = resolver.tag + "-" + (i + 1);
+        let server = bind_provider(main
+            ? server_from_options(tag, state.dns_type, values[i], state.dns_detour)
+            : bootstrap_server(tag, state.bootstrap_dns_type || "udp", values[i]), state, i);
+        if (server.unsupported) {
+            result.unsupported = server.unsupported;
+            return;
+        }
+        push(result.servers, server);
+        push(members, tag);
+    }
+    // Query every configured member again on the next request, even
+    // if it failed the previous exchange.
+    result.servers[main ? 1 : 0] = {
+        type: "group", tag: resolver.tag, servers: members, mode: "parallel", error_ttl: "1ns"
+    };
 }
 
 function config_from_state(state, ntp_required) {
@@ -364,6 +404,12 @@ function config_from_state(state, ntp_required) {
         add_ntp_resolver(result, bootstrap, state.ntp_wan_routes);
     }
 
+    let parallel = state.dns_query_mode == "parallel";
+    if (parallel) {
+        add_parallel_resolver(result, main, "main");
+        add_parallel_resolver(result, bootstrap, "bootstrap");
+    }
+
     // The standard IPv4 loopback can bind a distinct probe source for every
     // resolver. The single listener stays compatible across hot reloads.
     // Preserve the port layout when an operator overrides the listen address.
@@ -374,9 +420,9 @@ function config_from_state(state, ntp_required) {
         add_active_health_inbound(result);
     for (let kind in [ "main", "bootstrap" ]) {
         let values = kind == "main" ? state.main_servers : state.bootstrap_servers;
-        let count = shared_probe ? length(values) : max(8, length(values));
+        let count = shared_probe ? (parallel ? 1 : length(values)) : max(8, length(values));
         for (let i = 0; i < count; i++) {
-            if (length(values) > 1 && i < length(values))
+            if (!parallel && length(values) > 1 && i < length(values))
                 add_health_candidate(result, kind, i, values[i]);
             else if (!shared_probe || kind == "bootstrap")
                 add_health_rule(result, kind, i, kind == "main"
@@ -435,6 +481,27 @@ function tunnel_dns_server(main, tag, detour, address, protocol) {
     return server;
 }
 
+function add_tunnel_dns_server(servers, main, tag, detour, address, protocol, provider) {
+    if (provider && address == "") {
+        push(servers, { ...main, tag });
+        return;
+    }
+    if (address == "" && main.type == "group") {
+        let members = [];
+        for (let server in slice(servers, 0)) {
+            if (index(main.servers, server.tag) < 0)
+                continue;
+            let member_tag = tag + ":" + (length(members) + 1);
+            push(members, member_tag);
+            push(servers, { ...server, tag: member_tag, detour });
+        }
+        push(servers, { ...main, tag, servers: members });
+        return;
+    }
+
+    push(servers, tunnel_dns_server(main, tag, detour, address, protocol));
+}
+
 return {
     APPLIED_DNS_CACHE_NAME,
     DNS_FAILOVER_STATE_FILE,
@@ -463,5 +530,6 @@ return {
     NTP_BOOTSTRAP_FALLBACK_TAG,
     TUNNEL_DNS_TAG_PREFIX,
     tunnel_dns_tag,
+    add_tunnel_dns_server,
     tunnel_dns_server
 };

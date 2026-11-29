@@ -1187,21 +1187,15 @@ function bootstrap_resolve_subscription_host(url, deadline) {
     if (host == "" || core_ip.valid_ip(host))
         return null;
 
-    let settings = bootstrap_dns.configured();
-    for (let server in settings.servers) {
-        let remaining = deadline - int(clock(true)[0]);
-        if (remaining <= 0)
-            break;
-        log_message("Resolving subscription host via bootstrap DNS", "info");
-        let address = bootstrap_dns.lookup(host, server, settings.protocol, min(remaining, SUBSCRIPTION_BOOTSTRAP_SECONDS));
-        let server_host = core_url.host(server);
-        if (address != "") {
-            log_message("Bootstrap DNS " + server_host + " resolved " + host + " -> " + address, "info");
-            return { host, port: subscription_url_port(url), address };
-        }
-        log_message("Bootstrap DNS " + server_host + " failed", "warn");
+    log_message("Resolving subscription host via bootstrap DNS", "info");
+    let address = bootstrap_dns.lookup_servers(host, bootstrap_dns.configured(),
+        SUBSCRIPTION_BOOTSTRAP_SECONDS, null, deadline);
+    if (address == "") {
+        log_message("Bootstrap DNS failed to resolve " + host, "warn");
+        return null;
     }
-    return null;
+    log_message("Bootstrap DNS resolved " + host + " -> " + address, "info");
+    return { host, port: subscription_url_port(url), address };
 }
 
 function curl_resolve_address(address) {

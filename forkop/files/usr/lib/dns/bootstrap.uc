@@ -6,38 +6,52 @@ let ip = require("core.ip");
 let url = require("core.url");
 let uci = require("core.uci");
 let endpoint = require("dns.bootstrap_endpoint");
+let runtime_dns = require("xrust.dns");
 
 const CONFIG_NAME = getenv("FORKOP_CONFIG_NAME") || "forkop";
+const SECTION_CACHE_DIR = getenv("FORKOP_SECTION_CACHE_DIR") ||
+    (getenv("FORKOP_RUNTIME_STATE_DIR") || "/var/run/forkop") + "/section-cache";
 const CA_BUNDLE = "/etc/ssl/certs/ca-certificates.crt";
 const DEFAULT_TIMEOUT = 3;
 
 let has_timeout;
 
-function configured() {
-    // Provider mode hides the transport switch. Before Xrust is available,
-    // preserve the configured direct UDP fallback without mwan3 route marks.
+function configured(applied_provider) {
     let settings = common.object_or_empty(uci.get_all(CONFIG_NAME, "settings"));
+    let applied = common.read_json_file(SECTION_CACHE_DIR + "/" + runtime_dns.APPLIED_DNS_CACHE_NAME);
+    let provider_snapshot = applied?.version == 1 && applied.provider;
+    if (applied_provider || provider_snapshot || common.bool_option(settings, "dns_use_provider", false)) {
+        // Send provider queries through Xrust's uncached loopback probe so
+        // WAN bindings and mwan3 marks remain in force. A missing provider
+        // runtime must not fall through to a manually configured resolver.
+        if (!provider_snapshot || !length(applied.bootstrap_servers))
+            return { protocol: "udp", servers: [] };
+        let state = runtime_dns.failover_selection(applied,
+            common.read_json_file(runtime_dns.DNS_FAILOVER_STATE_FILE)) || applied;
+        let probe = runtime_dns.health_probe("bootstrap",
+            applied.dns_query_mode == "parallel" ? 0 : state.bootstrap_index, applied);
+        let address = runtime_dns.DNS_HEALTH_ADDRESS;
+        if (ip.ip_family(address) == 6)
+            address = "[" + address + "]";
+        return {
+            protocol: "udp", mode: "parallel",
+            servers: [address + ":" + probe.port],
+            provider_probe: probe
+        };
+    }
     let protocol = endpoint.protocol(settings);
     let values = settings.bootstrap_dns_server;
     if (type(values) != "array")
         values = split(trim(values || ""), /[ \t\r\n]+/);
-    return { protocol, servers: filter(values, value => endpoint.parse(value, protocol) != null) };
+    return { protocol, mode: common.option(settings, "dns_query_mode", "parallel"), servers: filter(values, value => endpoint.parse(value, protocol) != null) };
 }
 
-function command_output(args) {
-    let quoted = map(args, value => "'" + replace("" + value, /'/g, "'\\''") + "'");
-    let pipe = fs.popen(join(" ", quoted) + " 2>/dev/null", "r");
-    if (!pipe)
-        return "";
-    let output = pipe.read("all");
-    let status = pipe.close();
-    return status == 0 && output != null ? output : "";
-}
-
-function query(host, server, protocol, timeout_seconds, query_type) {
+function query_command(host, server, protocol, timeout_seconds, query_type) {
     // Ignore .digrc to keep the selected transport and strict TLS settings.
     let args = ["dig", "-r", "+short", "+nosearch", "@" + server.address,
         "-p", server.port, "-q", host, "-t", query_type, "+time=" + timeout_seconds, "+tries=1"];
+    if (server.source)
+        push(args, "-b", server.source);
     if (protocol == "doh")
         push(args, "+https=" + server.path);
     else if (protocol == "dot")
@@ -52,42 +66,99 @@ function query(host, server, protocol, timeout_seconds, query_type) {
         has_timeout = system("command -v timeout >/dev/null 2>&1") == 0;
     if (has_timeout)
         args = ["timeout", "-s", "KILL", timeout_seconds, ...args];
-    let family = query_type == "AAAA" ? 6 : 4;
-    for (let line in split(command_output(args), "\n")) {
-        let address = trim(line);
-        if (ip.ip_family(address) == family)
-            return address;
-    }
-    return "";
+    return join(" ", map(args, value => "'" + replace("" + value, /'/g, "'\\''") + "'")) + " 2>/dev/null";
 }
 
-function lookup(host, value, protocol, timeout_seconds, query_type) {
+function read_answer(command, query_type, accept) {
+    let pipe = fs.popen(command, "r");
+    if (!pipe)
+        return "";
+    let family = query_type == null ? 0 : (query_type == "AAAA" ? 6 : 4);
+    let line;
+    let answer = "";
+    while ((line = pipe.read("line")) != null) {
+        let address = trim(line);
+        let address_family = ip.ip_family(address);
+        if (address_family && (!family || family == address_family) && (!accept || accept(address))) {
+            answer = address;
+            break;
+        }
+    }
+    pipe.close();
+    return answer;
+}
+
+function print_success(command) {
+    // Buffer each dig result so a failed invocation cannot supply an answer.
+    return "answer=$(" + command + ") && printf '%s\\n' \"$answer\"";
+}
+
+function query(host, server, protocol, timeout_seconds, query_type, accept) {
+    return read_answer(print_success(query_command(host, server, protocol, timeout_seconds, query_type)),
+        query_type, accept);
+}
+
+function lookup(host, value, protocol, timeout_seconds, query_type, accept) {
     let server = endpoint.parse(value, protocol);
     let timeout = timeout_seconds == null ? DEFAULT_TIMEOUT : int(timeout_seconds);
     if (server == null || host == "" || timeout <= 0)
         return "";
     let deadline = int(clock(true)[0]) + timeout;
-    let address = query(host, server, protocol, timeout, query_type || "A");
+    let address = query(host, server, protocol, timeout, query_type || "A", accept);
     if (address != "" || query_type != null)
         return address;
     let remaining = deadline - int(clock(true)[0]);
-    return remaining > 0 ? query(host, server, protocol, remaining, "AAAA") : "";
+    return remaining > 0 ? query(host, server, protocol, remaining, "AAAA", accept) : "";
+}
+
+function lookup_servers(host, settings, timeout_seconds, query_type, deadline, accept) {
+    let timeout = timeout_seconds == null ? DEFAULT_TIMEOUT : int(timeout_seconds);
+    if (host == "" || timeout <= 0)
+        return "";
+    if (!settings.provider_probe && (settings.mode != "parallel" || length(settings.servers) < 2)) {
+        for (let server in settings.servers) {
+            let remaining = deadline == null ? timeout : min(timeout, deadline - int(clock(true)[0]));
+            if (remaining <= 0)
+                break;
+            let address = lookup(host, server, settings.protocol, remaining, query_type, accept);
+            if (address != "")
+                return address;
+        }
+        return "";
+    }
+
+    let remaining = deadline == null ? timeout : min(timeout, deadline - int(clock(true)[0]));
+    if (remaining <= 0)
+        return "";
+
+    // Start both families within the same budget. An unresponsive A server
+    // must not hold back AAAA answers from other servers.
+    let commands = [];
+    let record_types = query_type == null ? [ "A", "AAAA" ] : [ query_type ];
+    for (let value in settings.servers) {
+        let server = endpoint.parse(value, settings.protocol);
+        if (!server)
+            continue;
+        server.source = settings.provider_probe?.source;
+        for (let record_type in record_types)
+            push(commands, "( " + print_success(query_command(host, server, settings.protocol,
+                remaining, record_type)) + " ) </dev/null &");
+    }
+    // The shell exits after launching the bounded queries. Close the shared
+    // pipe as soon as one server returns an address of a requested family.
+    return length(commands) ? read_answer(join(" ", commands), query_type, accept) : "";
 }
 
 function resolve_url(url_value, settings) {
     let host = url.host(url_value);
     if (host == "" || ip.valid_ip(host))
         return null;
-    for (let server in settings.servers) {
-        let address = lookup(host, server, settings.protocol);
-        if (address != "")
-            return {
-                host,
-                port: url.port(url_value) || (url.scheme(url_value) == "http" ? "80" : "443"),
-                address
-            };
-    }
-    return null;
+    let address = lookup_servers(host, settings);
+    return address == "" ? null : {
+        host,
+        port: url.port(url_value) || (url.scheme(url_value) == "http" ? "80" : "443"),
+        address
+    };
 }
 
-return { configured, lookup, resolve_url };
+return { configured, lookup, lookup_servers, resolve_url };

@@ -2275,3 +2275,21 @@ msgstr "Тип исходящего подключения не поддержи
 
 msgid "XHTTP over HTTP/3 is unavailable in Xrust Lite"
 msgstr "XHTTP поверх HTTP/3 недоступен в Xrust Lite"
+
+msgid "DNS query mode"
+msgstr "Режим DNS-запросов"
+
+msgid "Applies to main and Bootstrap DNS. Parallel sends the query to multiple servers at once and uses the first usable answer."
+msgstr "Для основных и bootstrap DNS. В параллельном режиме запрос отправляется нескольким серверам одновременно и используется самый быстрый."
+
+msgid "Sequential"
+msgstr "По очереди"
+
+msgid "Parallel"
+msgstr "Параллельно"
+
+msgid "Servers used for main DNS queries."
+msgstr "Серверы для основных DNS-запросов."
+
+msgid "DNS server used to resolve upstream DNS and proxy hostnames directly through WAN. Enter an IPv4 or IPv6 address of a server that supports the selected protocol."
+msgstr "Определяет IP-адреса вышестоящих DNS-серверов и прокси напрямую через WAN. Укажите IPv4 или IPv6 сервера, который поддерживает выбранный протокол."

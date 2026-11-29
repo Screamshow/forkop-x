@@ -10,7 +10,6 @@ let process_memory = require("core.process_memory");
 let constants = require("core.constants");
 let core_ip = require("core.ip");
 let uci_core = require("core.uci");
-let runtime_constants = require("xrust.constants");
 let runtime_dns = require("xrust.dns");
 let bootstrap_dns = require("dns.bootstrap");
 let bootstrap_endpoint = require("dns.bootstrap_endpoint");
@@ -839,8 +838,7 @@ function url_host(value) {
     return helper_output("url-get-host", [ value ]);
 }
 
-function dns_check_bootstrap(active, domain, timeout_seconds) {
-    let applied = read_json_file(SECTION_CACHE_DIR + "/" + runtime_dns.APPLIED_DNS_CACHE_NAME);
+function dns_check_bootstrap(active, applied, running, domain, timeout_seconds) {
     let probe = runtime_dns.health_probe("bootstrap", active.state.bootstrap_index, applied);
     let options = probe.source == "" ? [] : [ "-b", probe.source ];
     for (let line in split(command_output_from_args([
@@ -855,10 +853,14 @@ function dns_check_bootstrap(active, domain, timeout_seconds) {
 
     // When Xrust is stopped, a manual resolver can still be checked directly.
     // Provider DNS depends on the running core's per-WAN binding.
-    if (active.state.provider || trim(module_output(SERVICE_STATE_UC, [ "sing-box-service-runtime-pid" ])) != "")
+    if (active.state.provider || running)
         return false;
 
-    return bootstrap_dns.lookup(domain, active.bootstrap, active.state.bootstrap_dns_type, timeout_seconds, "A") != "";
+    return bootstrap_dns.lookup_servers(domain, {
+        mode: active.state.dns_query_mode,
+        protocol: active.state.bootstrap_dns_type,
+        servers: active.state.dns_query_mode == "parallel" ? active.state.bootstrap_servers : [ active.bootstrap ]
+    }, timeout_seconds, "A") != "";
 }
 
 function dns_check_has_ipv4_answer(output) {
@@ -898,14 +900,29 @@ function dns_check_timeout_seconds(value) {
 
 function check_dns_available() {
     let cfg = settings();
-    let active = runtime_dns.active_values(cfg);
+    let running = trim(module_output(SERVICE_STATE_UC, [ "sing-box-service-runtime-pid" ])) != "";
+    let applied = running ? read_json_file(SECTION_CACHE_DIR + "/" + runtime_dns.APPLIED_DNS_CACHE_NAME) : null;
+    let active;
+    if (applied?.version == 1) {
+        // The generated snapshot describes the live config. In sequential mode
+        // the worker may have since switched to a different member.
+        let state = runtime_dns.failover_selection(applied, read_json_file(runtime_dns.DNS_FAILOVER_STATE_FILE)) || applied;
+        active = {
+            state,
+            main: state.main_servers[state.main_index],
+            bootstrap: state.bootstrap_servers[state.bootstrap_index]
+        };
+    }
+    else {
+        active = runtime_dns.active_values(cfg);
+    }
     let dns_type = active.state.dns_type;
     let dns_server = active.main;
     let bootstrap_dns_type = active.state.bootstrap_dns_type;
     let bootstrap_server = bootstrap_endpoint.parse(active.bootstrap, bootstrap_dns_type, true);
     let dont_touch_dhcp = bool_option(cfg, "dont_touch_dhcp", false) ? 1 : 0;
     let domain = "example.com";
-    let timeout_seconds = dns_check_timeout_seconds(option(cfg, "dns_check_timeout", "2s"));
+    let timeout_seconds = dns_check_timeout_seconds(applied?.health?.timeout || option(cfg, "dns_check_timeout", "2s"));
     let dns_status = 0;
     let dns_on_router = 0;
     let dhcp_config_status = 1;
@@ -931,25 +948,30 @@ function check_dns_available() {
     if (dns_check_router_resolver_available(domain, timeout_seconds))
         dns_on_router = 1;
 
-    let dns_server_host = url_host(dns_server);
-    if (dns_server_host == "")
-        dns_server_host = dns_server;
-    let bootstrap_dns_required = !core_ip.valid_ip(dns_server_host) ||
-        runtime_dns.default_domain_resolver(cfg) == runtime_constants.BOOTSTRAP_DNS_SERVER_TAG;
-    let bootstrap_dns_status = bootstrap_server && dns_check_bootstrap(active, domain, timeout_seconds) ? 1 : 0;
+    let parallel = active.state.dns_query_mode == "parallel";
+    let main_servers = parallel ? active.state.main_servers : [ dns_server ];
+    let bootstrap_servers = parallel ? active.state.bootstrap_servers : [ active.bootstrap ];
+    let bootstrap_dns_required = filter(main_servers, server =>
+        !core_ip.valid_ip(url_host(server) || server))[0] != null ||
+        !!active.state.dns_detour;
+    let bootstrap_dns_status = bootstrap_server && dns_check_bootstrap(active, applied, running, domain, timeout_seconds) ? 1 : 0;
 
     if (!module_success(DNS_APPLY_UC, [ "default-config-complete" ]))
         dhcp_config_status = 0;
 
-    let display_dns_server = replace(status_output([ "mask-dns-server", dns_server ], null), /[\r\n]+$/g, "");
+    let display_dns_server = join(", ", map(main_servers, server =>
+        replace(status_output([ "mask-dns-server", server ], null), /[\r\n]+$/g, "")));
+    let bootstrap_display = join(", ", map(bootstrap_servers, server =>
+        bootstrap_endpoint.parse(server, bootstrap_dns_type, true)?.authority || ""));
     write_json({
         dns_type,
+        dns_query_mode: active.state.dns_query_mode,
         dns_server: display_dns_server,
         dns_server_index: active.state.main_index,
         dns_server_count: length(active.state.main_servers),
         dns_status,
         dns_on_router,
-        bootstrap_dns_server: bootstrap_server?.authority || "",
+        bootstrap_dns_server: bootstrap_display,
         bootstrap_dns_type,
         bootstrap_dns_server_index: active.state.bootstrap_index,
         bootstrap_dns_server_count: length(active.state.bootstrap_servers),

@@ -671,7 +671,7 @@ function patch_dns_config(state_path, prepare_only) {
             ? index(applied.inherited_tunnel_dns, server.tag) >= 0
             : connections.native_tunnel_dns_address(uci_core.get_all(CONFIG_NAME, section_name)) == "";
         if (inherited)
-            servers[i] = { ...main, tag: server.tag, detour: server.detour };
+            servers[i] = { ...main, tag: server.tag, detour: candidate.provider ? main.detour : server.detour };
     }
 
     let backup_path = temp_path();

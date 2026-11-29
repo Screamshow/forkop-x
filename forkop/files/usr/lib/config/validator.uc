@@ -652,6 +652,9 @@ function dns_setting_values(settings, key) {
 }
 
 function validate_dns_settings(settings, sections, context) {
+    if (!contains([ "sequential", "parallel" ], option(settings, "dns_query_mode", "parallel")))
+        fail_validation("Unsupported DNS query mode. Use sequential or parallel. Aborted.");
+
     let ttl = as_string(option(settings, "dns_rewrite_ttl", "60"));
     if (!match(ttl, /^[0-9]+$/) || int(ttl, 10) > 4294967295)
         fail_validation("Invalid DNS rewrite TTL: use an integer from 0 to 4294967295. Aborted.");

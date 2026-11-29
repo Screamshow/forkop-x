@@ -19,8 +19,9 @@ cat >"$WORK_DIR/fixture.json" <<'JSON'
     ".type": "settings",
     "config_path": "/tmp/xrust/config.json",
     "dns_type": "DNS_TYPE",
+    "dns_query_mode": "DNS_MODE",
     "dns_server": "https://dns.example/dns-query",
-    "bootstrap_dns_server": ["8.8.8.8:1443", "1.1.1.1"],
+    "bootstrap_dns_server": ["8.8.8.8:1443", "BOOTSTRAP_BACKUP"],
     "dns_detour_enabled": "1",
     "dns_detour_section": "vpn",
     "service_listen_address": "127.0.0.1"
@@ -51,14 +52,19 @@ printf '{"interface":[{"up":true,"interface":"fixturewan","l3_device":"ethfixtur
 SH
 chmod +x "$WORK_DIR/bin/ubus"
 
-# $1 case name, $2 DNS protocol, $3 uci state body, $4 WAN DNS available
+# $1 case name, $2 DNS protocol, $3 uci state body, $4 WAN DNS available, $5 DNS query mode
 generate() {
   local case_name="$1" protocol="$2" state="$3" wan="${4:-0}"
+  local mode="${5:-sequential}" backup="1.1.1.1"
+  if [ "$mode" = "parallel" ]; then
+    backup="2001:db8::53"
+  fi
   local output="$WORK_DIR/$case_name-$protocol.json"
   mkdir -p "$output.section-cache" "$output.rulesets"
   local state_file="$output.state" fixture="$output.fixture"
   printf '%s' "$state" >"$state_file"
-  sed -e "s/DNS_TYPE/$protocol/" "$WORK_DIR/fixture.json" >"$fixture"
+  sed -e "s/DNS_TYPE/$protocol/" -e "s/DNS_MODE/$mode/" -e "s/BOOTSTRAP_BACKUP/$backup/" \
+    "$WORK_DIR/fixture.json" >"$fixture"
   PATH="$WORK_DIR/bin:$PATH" NTP_WAN_FIXTURE="$wan" FORKOP_UCI_STATE_FILE="$state_file" \
     ucode -L "$FORKOP_LIB" "$GENERATOR" generate-config-fixture \
     "$fixture" "$output" "127.0.0.1" "0" "1" "" "0.0.45" ||
@@ -84,6 +90,7 @@ for protocol in udp doh dot; do
   generate addresses "$protocol" "$ADDRESSES_STATE"
   generate absent "$protocol" ""
   if [ "$protocol" != udp ]; then
+    generate parallel "$protocol" "$NAMES_STATE" 0 parallel
     generate wan "$protocol" "$NAMES_STATE" 1
     generate renewed "$protocol" "$NAMES_STATE" 2
     SIGNATURE_UC="$FORKOP_LIB/service/state.uc"
@@ -173,6 +180,17 @@ for (let protocol in [ "udp", "doh", "dot" ]) {
         protocol + ": the NTP rule must be the only difference in the DNS rules");
     named.dns.rules = rules(absent);
     if (!udp) {
+        let parallel = config("parallel", protocol);
+        let parallel_ntp = server(parallel, tag);
+        assert(parallel_ntp.type == "group" && parallel_ntp.mode == "stable" &&
+            join(",", parallel_ntp.servers) ==
+                "ntp-dns-server-bootstrap,ntp-dns-server-bootstrap-2,bootstrap-dns-server",
+            protocol + ": NTP retains both plain Bootstrap addresses and an encrypted fallback");
+        let plain_v6 = server(parallel, "ntp-dns-server-bootstrap-2");
+        assert(plain_v6.type == "udp" && plain_v6.server == "2001:db8::53" && plain_v6.server_port == 53,
+            protocol + ": the IPv6 fallback uses plain DNS before time synchronization");
+        assert(server(parallel, "bootstrap-dns-server").mode == "parallel",
+            protocol + ": the encrypted fallback uses the parallel Bootstrap group");
         assert(resolver.type == "group" && resolver.mode == "stable" &&
             join(",", resolver.servers) == "ntp-dns-server-bootstrap,bootstrap-dns-server",
             protocol + ": NTP falls back to encrypted Bootstrap once its clock is valid");

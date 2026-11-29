@@ -13,11 +13,12 @@ fail() { printf 'FAIL: %s\n' "$1" >&2; exit 1; }
 mkdir -p "$WORK_DIR/bin"
 cat >"$WORK_DIR/bin/dig" <<'SH'
 #!/usr/bin/env bash
-host= server= type= port= protocol=udp tls_ca= tls_hostname=
+host= server= type= port= source= protocol=udp tls_ca= tls_hostname=
 while [ "$#" -gt 0 ]; do
   case "$1" in
     @*) server="${1#@}" ;;
     -p) port="$2"; shift ;;
+    -b) source="$2"; shift ;;
     -q) host="$2"; shift ;;
     -t) type="$2"; shift ;;
     +https=*) protocol="$1" ;;
@@ -30,6 +31,21 @@ done
 printf '%s %s\n' "$host" "$server" >>"${DIG_LOG:?}"
 case "$host:$server:$type:$port:$protocol:$tls_hostname" in
   one.example:8.8.8.8:A:53:udp:) ip=203.0.113.11 ;;
+  one.example:127.0.0.42:A:12053:udp:)
+    [ "$source" = 127.32.0.1 ] || exit 1
+    ip=203.0.113.18 ;;
+  parallel.example:1.1.1.1:A:53:udp:) sleep 2; ip=203.0.113.21 ;;
+  parallel.example:8.8.8.8:A:53:udp:)
+    for ((i=0; i<40; i++)); do
+      grep -Fxq 'parallel.example 1.1.1.1' "$DIG_LOG" && break
+      sleep 0.025
+    done
+    grep -Fxq 'parallel.example 1.1.1.1' "$DIG_LOG" || exit 1
+    ip=203.0.113.22 ;;
+
+  parallel-v6.example:1.1.1.1:A:53:udp:) exit 0 ;;
+  parallel-v6.example:1.1.1.1:AAAA:53:udp:) ip=2001:db8::66 ;;
+  parallel-v6.example:8.8.8.8:*) exec sleep 8 ;;
   two.example:8.8.8.8:A:53:udp:) ip=203.0.113.12 ;;
   shared.example:8.8.8.8:A:53:udp:) ip=203.0.113.13 ;;
   ipv6.example:2001:4860:4860::8888:AAAA:53:udp:) ip=2001:db8::44 ;;
@@ -67,10 +83,11 @@ export DIG_LOG="$WORK_DIR/dig.log"
 export CURL_LOG="$WORK_DIR/curl.log"
 export LOGGER_LOG="$WORK_DIR/logger.log"
 UCI_STATE="$WORK_DIR/uci.state"
+export FORKOP_SECTION_CACHE_DIR="$WORK_DIR"
 
 download() {
-  printf 'forkop.settings=settings\nforkop.settings.bootstrap_dns_server=%s\nforkop.settings.dns_type=%s\nforkop.settings.dns_use_provider=%s\n' \
-    "$1" "${4:-udp}" "${5:-0}" >"$UCI_STATE"
+  printf 'forkop.settings=settings\nforkop.settings.bootstrap_dns_server=%s\nforkop.settings.dns_type=%s\nforkop.settings.dns_use_provider=%s\nforkop.settings.dns_query_mode=%s\n' \
+    "$1" "${4:-udp}" "${5:-0}" "${6:-sequential}" >"$UCI_STATE"
   CURL_RESOLVE_STATUS="${2:-0}" \
     FORKOP_UCI_STATE_FILE="$UCI_STATE" \
     ucode -L "$FORKOP_LIB" "$CACHE_UC" download-subscription-fixture "$3" "$WORK_DIR/result" "" "" "" ""
@@ -86,12 +103,22 @@ grep -Eq -- '--max-time ([1-9]|1[0-9]|20) --max-filesize 16777216' "$CURL_LOG" |
 grep -Fq -- '-k' "$CURL_LOG" && fail 'bootstrap download must not disable TLS verification'
 grep -Fq 'secret' "$LOGGER_LOG" && fail 'subscription token leaked to logger'
 
+# The fast resolver must win even when the first resolver is already querying.
+: >"$DIG_LOG"; : >"$CURL_LOG"
+download '1.1.1.1 8.8.8.8' 0 'https://parallel.example/sub' udp 0 parallel || fail 'parallel bootstrap download failed'
+grep -Fq -- '--resolve parallel.example:443:203.0.113.22' "$CURL_LOG" || fail 'parallel bootstrap did not use the fast answer'
+
 # Bootstrap resolution accepts IPv6 DNS targets and answers. --resolve must
 # bracket the IPv6 answer and retain the subscription's custom HTTPS port.
 : >"$DIG_LOG"; : >"$CURL_LOG"
 download '2001:4860:4860::8888' 0 'https://ipv6.example:8443/sub' || fail 'IPv6 bootstrap download failed'
 grep -Fxq 'ipv6.example 2001:4860:4860::8888' "$DIG_LOG" || fail 'IPv6 Bootstrap DNS was not tried'
 grep -Fq -- '--resolve ipv6.example:8443:[2001:db8::44]' "$CURL_LOG" || fail 'curl IPv6 --resolve or custom HTTPS port is incorrect'
+
+# A dead A resolver must not consume the budget before AAAA is attempted.
+: >"$DIG_LOG"; : >"$CURL_LOG"
+download '1.1.1.1 8.8.8.8' 0 'https://parallel-v6.example:8443/sub' udp 0 parallel || fail 'parallel IPv6 bootstrap failed with one dead resolver'
+grep -Fq -- '--resolve parallel-v6.example:8443:[2001:db8::66]' "$CURL_LOG" || fail 'parallel bootstrap discarded the AAAA answer'
 
 # Three sources are handled by the same downloader; same-host calls stay generic.
 for url in 'https://one.example/a' 'https://two.example/b' 'https://shared.example/c' 'https://shared.example/d'; do
@@ -134,9 +161,23 @@ if download '8.8.8.8' 0 'https://one.example/doh-failure' doh; then
   fail 'failed DoH Bootstrap DNS fell back to UDP'
 fi
 
-# Provider mode leaves its existing direct UDP fallback independent of the hidden switch.
-: >"$CURL_LOG"
-download '8.8.8.8' 0 'https://one.example/provider' doh 1 || fail 'provider UDP Bootstrap DNS failed'
-grep -Fq -- '--resolve one.example:443:203.0.113.11' "$CURL_LOG" || fail 'provider fallback did not use UDP'
+# Without an applied provider runtime, do not send a query to the manual resolver.
+: >"$DIG_LOG"; : >"$CURL_LOG"
+if download '8.8.8.8' 0 'https://one.example/provider' doh 1; then
+  fail 'provider fallback resolved without an applied runtime'
+fi
+[ ! -s "$DIG_LOG" ] || fail 'provider fallback queried the manual resolver'
+cat >"$WORK_DIR/.dns-failover.json" <<'JSON'
+{"version":1,"provider":true,"dns_query_mode":"parallel","health_probe_mode":"loopback-source-v1","bootstrap_servers":["192.0.2.53","2001:db8::53"],"bootstrap_index":0}
+JSON
+export FORKOP_DNS_HEALTH_PORT_BASE=10053
+download '8.8.8.8' 0 'https://one.example/provider' doh 1 || fail 'provider loopback Bootstrap DNS failed'
+grep -Fq -- '--resolve one.example:443:203.0.113.18' "$CURL_LOG" || fail 'provider fallback did not use loopback'
+grep -Fq '8.8.8.8' "$DIG_LOG" && fail 'provider fallback fell through to manual DNS'
+
+: >"$DIG_LOG"; : >"$CURL_LOG"
+download '8.8.8.8' 0 'https://one.example/unapplied-manual' doh 0 || fail 'applied provider DNS lost to a UCI draft'
+grep -Fq -- '--resolve one.example:443:203.0.113.18' "$CURL_LOG" || fail 'draft manual DNS replaced the applied provider route'
+grep -Fq '8.8.8.8' "$DIG_LOG" && fail 'applied provider DNS leaked a query to manual DNS'
 
 printf 'subscription bootstrap DNS checks passed\n'

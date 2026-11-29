@@ -302,6 +302,7 @@ function worker() {
     let observed_runtime = null;
     let requested_wan = "";
     let wan_retry_at = 0;
+    let parallel = state.dns_query_mode == "parallel";
     let monitor_wan = state.provider || type(state.ntp_wan_routes) == "array";
 
     while (true) {
@@ -311,7 +312,8 @@ function worker() {
         if (monitor_wan && now >= next_active) {
             // Refresh the applied WAN routes, independently of any draft UCI
             // edits. Manual encrypted DNS may need new plain DNS for NTP.
-            let expected = state.provider ? runtime_dns.state_template({ dns_use_provider: "1" }) : null;
+            let expected = state.provider ? runtime_dns.state_template({ dns_use_provider: "1",
+                dns_query_mode: state.dns_query_mode || "sequential" }) : null;
             let wan = sprintf("%J", state.provider ? expected.provider_routes : provider_dns.discover());
             let unchanged = state.provider ? runtime_dns.state_matches(expected, state) :
                 wan == sprintf("%J", state.ntp_wan_routes);
@@ -334,7 +336,7 @@ function worker() {
             continue;
         }
 
-        if (now >= next_active || now >= next_recovery) {
+        if (now >= next_active || (!parallel && now >= next_recovery)) {
             let provenance = null;
             try {
                 provenance = json(command_output_from_args([ "ucode", "-L", LIB_DIR, STATE_UC, "sing-box-runtime-provenance" ]));
@@ -354,29 +356,35 @@ function worker() {
         }
 
         if (now >= next_active) {
-            let bootstrap = choose_index("bootstrap", state, int(state.bootstrap_index), timeout_seconds, false);
+            let bootstrap = parallel
+                ? { alive: probe_port("bootstrap", 0, timeout_seconds, state) }
+                : choose_index("bootstrap", state, int(state.bootstrap_index), timeout_seconds, false);
             if (!bootstrap.alive && !bootstrap_all_down)
                 log_message("all configured bootstrap DNS servers are unavailable", "warn");
             bootstrap_all_down = !bootstrap.alive;
-            let main = choose_index("main", state, int(state.main_index), timeout_seconds, false);
+            let main = parallel
+                ? { alive: probe_canonical_main(timeout_seconds) }
+                : choose_index("main", state, int(state.main_index), timeout_seconds, false);
             update_dns_outage(outage, main.alive, threshold);
 
-            let selections = {};
-            let bootstrap_ready = failover_confirmed(
-                active_failures, "bootstrap", state.bootstrap_index, bootstrap, threshold
-            );
-            if (bootstrap.index != int(state.bootstrap_index) && bootstrap_ready)
-                selections.bootstrap = bootstrap;
-            let main_ready = failover_confirmed(
-                active_failures, "main", state.main_index, main, threshold
-            );
-            if (main.index != int(state.main_index) && main_ready)
-                selections.main = main;
-            apply_selections(state, selections);
+            if (!parallel) {
+                let selections = {};
+                let bootstrap_ready = failover_confirmed(
+                    active_failures, "bootstrap", state.bootstrap_index, bootstrap, threshold
+                );
+                if (bootstrap.index != int(state.bootstrap_index) && bootstrap_ready)
+                    selections.bootstrap = bootstrap;
+                let main_ready = failover_confirmed(
+                    active_failures, "main", state.main_index, main, threshold
+                );
+                if (main.index != int(state.main_index) && main_ready)
+                    selections.main = main;
+                apply_selections(state, selections);
+            }
             next_active = now_seconds() + active_interval;
         }
 
-        if (now >= next_recovery) {
+        if (!parallel && now >= next_recovery) {
             let bootstrap = choose_index("bootstrap", state, int(state.bootstrap_index), timeout_seconds, true);
             let main = choose_index("main", state, int(state.main_index), timeout_seconds, true);
             let has_changes = bootstrap.index != int(state.bootstrap_index) || main.index != int(state.main_index);

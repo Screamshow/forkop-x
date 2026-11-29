@@ -52,6 +52,19 @@ function select_candidates(dump, rules4, rules6, states) {
     let result = [], seen = {};
     for (let iface in interfaces) {
         for (let server in (iface['dns-server'] || [])) {
+            if (type(server) != 'string') continue;
+            let scope = index(server, '%');
+            if (scope >= 0) {
+                let zone = substr(server, scope + 1);
+                server = substr(server, 0, scope);
+                // Xrust binds the outgoing socket to this device. The kernel
+                // uses that binding as the IPv6 link-local scope.
+                if (!ip.valid_ipv6(server) ||
+                    (zone != iface.l3_device &&
+                     (!match(zone, /^[1-9][0-9]*$/) ||
+                      zone != trim(fs.readfile('/sys/class/net/' + iface.l3_device + '/ifindex') || ''))))
+                    continue;
+            }
             if (!ip.valid_ip(server)) continue;
             let mark = interface_mark(index(server, ':') >= 0 ? rules6 : rules4, iface.l3_device);
             // A tracked interface without its routing table is not ready.

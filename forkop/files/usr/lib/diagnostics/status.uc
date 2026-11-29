@@ -592,10 +592,11 @@ function render_global_dns_check(dont_touch_dhcp) {
     let dns_server = object_value(value, "dns_server") || "unknown";
     let bootstrap_dns_server = object_value(value, "bootstrap_dns_server");
     let bootstrap_dns_type = object_value(value, "bootstrap_dns_type") || "udp";
-    let dns_position = number_value(value.dns_server_count) > 1
+    let sequential = value.dns_query_mode != "parallel";
+    let dns_position = sequential && number_value(value.dns_server_count) > 1
         ? " (priority " + as_string(number_value(value.dns_server_index) + 1) + "/" + as_string(number_value(value.dns_server_count)) + ")"
         : "";
-    let bootstrap_position = number_value(value.bootstrap_dns_server_count) > 1
+    let bootstrap_position = sequential && number_value(value.bootstrap_dns_server_count) > 1
         ? " (priority " + as_string(number_value(value.bootstrap_dns_server_index) + 1) + "/" + as_string(number_value(value.bootstrap_dns_server_count)) + ")"
         : "";
     let dump_dhcp_config = false;

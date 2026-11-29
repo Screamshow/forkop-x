@@ -150,23 +150,18 @@ function country_is_endpoint() {
 
 function bootstrap_settings(state) {
     if (state == null || state.provider)
-        return bootstrap_dns.configured();
+        return bootstrap_dns.configured(state?.provider);
     let servers = state.bootstrap_servers || [];
     let active = state.bootstrap_index || 0;
     if (active > 0 && active < length(servers))
         servers = [ servers[active], ...slice(servers, 0, active), ...slice(servers, active + 1) ];
     let protocol = state.bootstrap_dns_type || "udp";
     // Only literal endpoints are usable for direct Bootstrap DNS queries.
-    return { protocol, servers: filter(servers, server => bootstrap_endpoint.parse(server, protocol) != null) };
+    return { protocol, mode: state.dns_query_mode, servers: filter(servers, server => bootstrap_endpoint.parse(server, protocol) != null) };
 }
 
 function resolve_service_host(host, settings) {
-    for (let server in settings.servers) {
-        let address = bootstrap_dns.lookup(host, server, settings.protocol, 2, "A");
-        if (public_ipv4(address))
-            return address;
-    }
-    return "";
+    return bootstrap_dns.lookup_servers(host, settings, 2, "A", null, public_ipv4);
 }
 
 function resolve_server(value) {

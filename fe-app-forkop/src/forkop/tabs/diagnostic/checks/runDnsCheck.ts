@@ -33,6 +33,9 @@ export async function runDnsCheck() {
   }
 
   const data = dnsChecks.data;
+  const sequential = data.dns_query_mode !== 'parallel';
+  const mainPriority = sequential && data.dns_server_count > 1;
+  const bootstrapPriority = sequential && data.bootstrap_dns_server_count > 1;
   const bootstrapAddress = `${data.bootstrap_dns_server} [${data.bootstrap_dns_type ?? 'udp'}]`;
   const { state, description, dhcpItemState, dhcpItemKey } =
     getDnsCheckPresentation(data);
@@ -54,11 +57,11 @@ export async function runDnsCheck() {
           {
             state: data.bootstrap_dns_status ? 'success' : 'error',
             key:
-              data.bootstrap_dns_server_count > 1
+              bootstrapPriority
                 ? _('Active Bootstrap DNS')
                 : _('Bootstrap DNS'),
             value:
-              data.bootstrap_dns_server_count > 1
+              bootstrapPriority
                 ? `${bootstrapAddress} (${data.bootstrap_dns_server_index + 1}/${data.bootstrap_dns_server_count})`
                 : bootstrapAddress,
           },
@@ -66,9 +69,9 @@ export async function runDnsCheck() {
       ),
       {
         state: data.dns_status ? 'success' : 'error',
-        key: data.dns_server_count > 1 ? _('Active Main DNS') : _('Main DNS'),
+        key: mainPriority ? _('Active Main DNS') : _('Main DNS'),
         value:
-          data.dns_server_count > 1
+          mainPriority
             ? `${data.dns_server} [${data.dns_type}] (${data.dns_server_index + 1}/${data.dns_server_count})`
             : `${data.dns_server} [${data.dns_type}]`,
       },
