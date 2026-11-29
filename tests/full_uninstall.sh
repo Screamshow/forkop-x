@@ -91,15 +91,7 @@ SH
 
 run_case() {
     FORKOP_UNINSTALL_ROOT="$ROOT" PATH="$ROOT/bin:$PATH" sh "$SCRIPT" start > "$ROOT/response"
-    count=0
-    while :; do
-        status="$(cat "$ROOT"/www/forkop-uninstall.*.json)"
-        case "$status" in *'"state":"complete"'*|*'"state":"failed"'*) break;; esac
-        count=$((count+1))
-        [ "$count" -lt 20 ] || { echo 'worker timed out'; exit 1; }
-        sleep 1
-    done
-    printf '%s\n' "$status" | grep -q "\"state\":\"$1\""
+    wait_result "$1"
     for file in usr/bin/tailscale usr/sbin/tailscaled etc/config/tailscale etc/tailscale/tailscaled.state packages/tailscale; do
         grep -qx 'customer Tailscale data' "$ROOT/$file"
     done
@@ -117,6 +109,18 @@ run_case() {
         return 1
     fi
     if [ "$1" = complete ]; then [ ! -e "$ROOT/usr/lib/forkop-support" ]; fi
+}
+
+wait_result() {
+    count=0
+    while :; do
+        status="$(cat "$ROOT"/www/forkop-uninstall.*.json)"
+        case "$status" in *'"state":"complete"'*|*'"state":"failed"'*) break;; esac
+        count=$((count+1))
+        [ "$count" -lt 20 ] || { echo 'worker timed out'; exit 1; }
+        sleep 1
+    done
+    printf '%s\n' "$status" | grep -q "\"state\":\"$1\""
 }
 
 fixture opkg
@@ -246,6 +250,45 @@ run_case failed
 printf 'Missing fixture manager safely rejected\n'
 
 if command -v ucode >/dev/null 2>&1; then
+    if [ "$#" -gt 0 ]; then
+        payload="$WORK/lite-payload"
+        mkdir "$payload"
+        tar -xzf "$1" -C "$payload" ./data.tar.gz
+        tar -xzf "$payload/data.tar.gz" -C "$payload"
+        lib="$payload/usr/lib/forkop"
+        for manager in opkg apk; do
+            fixture "lite-$manager"
+            if [ "$manager" = apk ]; then
+                cp "$WORK/apk/bin/apk" "$ROOT/bin/apk"
+                mkdir -p "$ROOT/etc/apk/repositories.d" "$ROOT/etc/apk/keys"
+                printf '%s\n' https://mirror.51343.ru/forkop/mirror/current/x86_64/packages.adb \
+                    > "$ROOT/etc/apk/repositories.d/forkop.list"
+                touch "$ROOT/etc/apk/keys/forkop-mirror.pem"
+            fi
+            for package in forkop-lite luci-app-forkop-lite luci-i18n-forkop-lite-ru rust-x-lite; do
+                touch "$ROOT/packages/$package"
+            done
+            FORKOP_UNINSTALL_ROOT="$ROOT" FORKOP_LIB="$lib" PATH="$ROOT/bin:$PATH" \
+                ucode -L "$lib" "$payload/usr/bin/forkop" full_uninstall > "$ROOT/response"
+            grep -Fq '"success":true' "$ROOT/response"
+            wait_result complete
+            for package in forkop-lite luci-app-forkop-lite luci-i18n-forkop-lite-ru rust-x-lite; do
+                [ ! -e "$ROOT/packages/$package" ]
+            done
+            for package in forkop rust-x sing-box tailscale; do
+                [ -f "$ROOT/packages/$package" ]
+            done
+            [ ! -e "$ROOT/etc/config/forkop" ] && [ ! -e "$ROOT/etc/forkop" ]
+            [ ! -e "$ROOT/etc/apk/repositories.d/forkop.list" ] && [ ! -e "$ROOT/etc/apk/keys/forkop-mirror.pem" ]
+            grep -qx dnsmasq_restore "$ROOT/service-calls"
+            grep -qx 'forkop stop internal=1' "$ROOT/service-calls"
+            ! grep -Eq 'torrserver|support|standalone sing-box' "$ROOT/service-calls"
+            [ -x "$ROOT/etc/init.d/forkop-support" ] && [ -x "$ROOT/etc/init.d/forkop-torrserver-direct" ]
+            grep -qx 'user backup' "$ROOT/etc/forkop-backups/manual.tar.gz"
+            printf 'Lite full uninstall through packaged CLI passed (%s)\n' "$manager"
+        done
+    fi
+
     lifecycle="$REPO/forkop/files/usr/lib/service/lifecycle.uc"
     cat > "$WORK/legacy-uninstall.uc" <<'UCODE'
 const SERVICE_INIT = "/fixture/forkop";

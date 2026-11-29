@@ -40,10 +40,10 @@ class LiteReleaseTests(unittest.TestCase):
         (directory / 'forkop-apk.pem').write_bytes(KEY)
         (directory / 'SHA256SUMS').write_text(''.join(f'{a["sha256"]}  {a["file"]}\n' for a in assets))
 
-    def make_core(self):
+    def make_core(self, architectures=signer.LITE_ARCHES):
         version = '0.0.53'
         assets = []
-        for arch in sorted(signer.LITE_ARCHES):
+        for arch in sorted(architectures):
             for fmt in ('apk', 'ipk'):
                 revision = version + ('-r1' if fmt == 'apk' else '-1')
                 name = f'rust-x-lite_{revision}_{arch}.{fmt}'
@@ -65,16 +65,28 @@ class LiteReleaseTests(unittest.TestCase):
                              source_commit='c' * 40, xrust_version='0.0.53', xrust_revision=revision)
         return directory
 
-    def verify(self, app):
+    def verify(self, app, expected_apks=6):
         with (patch.object(signer, 'check_apk_identity') as identity,
               patch.object(publisher.subprocess, 'run') as verify):
             result = publisher.verify_signed_inputs(app, self.core, KEY, 'fixture-apk')
-        self.assertEqual(identity.call_count, 6)
+        self.assertEqual(identity.call_count, expected_apks)
         self.assertEqual(verify.call_count, 2)
         for call in verify.call_args_list:
             self.assertEqual(call.args[0][3], 'verify')
             self.assertTrue(call.kwargs['check'])
         return result
+
+    def test_extended_core_packages_and_architecture_pairing(self):
+        app = self.make_app('3.2.0')
+        self.make_core(signer.LITE_EXTENDED_ARCHES)
+        verified = self.verify(app, expected_apks=8)
+        publisher.publish_locked(app, self.core, self.root, verified)
+        core = json.loads((self.root / 'lite/rust-x/releases/0.0.53/manifest.json').read_text())
+        self.assertEqual({asset['architecture'] for asset in core['assets']}, signer.LITE_EXTENDED_ARCHES)
+        manifest = json.loads((self.core / 'openwrt-manifest.json').read_text())
+        manifest['assets'].pop()
+        with self.assertRaisesRegex(ValueError, 'Incomplete'):
+            signer.validate_lite_core(self.core, manifest, signed=True)
 
     def test_lite_canary_and_stable_publish_with_same_pinned_core(self):
         full = self.root / 'updates'

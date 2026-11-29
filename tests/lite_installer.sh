@@ -97,14 +97,16 @@ expect_failure() {
     grep -Fq "$reason" "$WORK/error"
 }
 
-(main --edition lite)
+for arch in aarch64_cortex-a53 x86_64 mipsel_24kc; do
+    (CORE_ARCH=$arch; CORE_FILE="rust-x-lite_$CORE_VERSION-3_$CORE_ARCH.ipk"; main --edition lite)
+done
 grep -Fxq "clean rust-x-lite forkop-lite_$VERSION.ipk luci-app-forkop-lite_$VERSION.ipk luci-i18n-forkop-lite-ru_$VERSION.ipk" "$EVENTS"
 PIN_REVISION=2 expect_failure 'Xrust is unavailable for this architecture' main --edition lite
 ASSET_PREFIX="/forkop/updates/releases/$VERSION" expect_failure 'does not contain a forkop-lite' main --edition lite
 MANIFEST_EDITION=full expect_failure 'does not contain a forkop-lite' main --edition lite
 INSTALLED_PACKAGE=forkop expect_failure 'Remove the existing forkop installation' main --edition lite
 INSTALLED_PACKAGE=forkop-lite expect_failure 'Remove the existing forkop-lite installation' main
-TARGET_ARCH=x86_64 expect_failure 'available for supported ARM64' main --edition lite
+TARGET_ARCH=mips_24kc expect_failure 'supports ARM64, x86_64 and mipsel_24kc' main --edition lite
 
 make_package forkop "$WORK/forkop-lite_$VERSION.ipk"
 expect_failure 'forkop-lite archive does not match' main --edition lite

@@ -14,6 +14,7 @@ import tempfile
 PACKAGES = ('forkop', 'luci-app-forkop', 'luci-i18n-forkop-ru')
 LITE_PACKAGES = ('forkop-lite', 'luci-app-forkop-lite', 'luci-i18n-forkop-lite-ru')
 LITE_ARCHES = {'aarch64_cortex-a53', 'aarch64_cortex-a73', 'aarch64_generic'}
+LITE_EXTENDED_ARCHES = LITE_ARCHES | {'x86_64', 'mipsel_24kc'}
 
 
 def apk_version(version):
@@ -103,10 +104,13 @@ def validate_lite_core(directory, manifest, signed=False):
             not re.fullmatch(r'[0-9a-f]{40}', manifest['binary_source_commit']) or
             not re.fullmatch(r'[0-9a-f]{64}', manifest['packaging_script_sha256'])):
         raise ValueError('Invalid Xrust Lite release metadata')
-    expected = {(arch, fmt) for arch in LITE_ARCHES for fmt in ('apk', 'ipk')}
     assets = manifest['assets']
-    if len(assets) != len(expected) or {(a['architecture'], a['format']) for a in assets} != expected:
-        raise ValueError('Expected the six ARM64 Xrust Lite packages')
+    architectures = {asset['architecture'] for asset in assets}
+    expected = {(arch, fmt) for arch in architectures for fmt in ('apk', 'ipk')}
+    # Signed ARM64-only archives remain valid for rollback and earlier release sources.
+    if (architectures not in (LITE_ARCHES, LITE_EXTENDED_ARCHES) or len(assets) != len(expected) or
+            {(asset['architecture'], asset['format']) for asset in assets} != expected):
+        raise ValueError('Incomplete or unsupported Xrust Lite package set')
 
     revisions = set()
     for asset in assets:

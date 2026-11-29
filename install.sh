@@ -119,7 +119,7 @@ Proxy core policy:
 
 Options:
   --channel stable|canary      Release channel (stable is the default)
-  --edition lite               Install or update Forkop X Lite on ARM64
+  --edition lite               Install or update Forkop X Lite
   --repair-xrust              Restore the pinned Xrust on installed Forkop 3.x
 EOF
 }
@@ -3792,8 +3792,8 @@ check_edition() {
     local package
     if [ "$FORKOP_EDITION" = lite ]; then
         case "$(read_openwrt_release_value DISTRIB_ARCH)" in
-            aarch64|aarch64_generic|aarch64_cortex-a53|aarch64_cortex-a73) ;;
-            *) fail "Forkop X Lite is available for supported ARM64 OpenWrt architectures" ;;
+            aarch64|aarch64_generic|aarch64_cortex-a53|aarch64_cortex-a73|x86_64|mipsel_24kc) ;;
+            *) fail "Forkop X Lite supports ARM64, x86_64 and mipsel_24kc on OpenWrt" ;;
         esac
         for package in forkop luci-app-forkop luci-i18n-forkop-ru rust-x "$LEGACY_BACKEND_PACKAGE"; do
             if pkg_is_installed "$package"; then

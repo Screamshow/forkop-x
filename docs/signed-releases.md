@@ -117,7 +117,7 @@ native Xrust archive before activating their pointers.
 
 The Forkop workflow builds the standard packages and the
 `lite-files-<version>` artifact. The Xrust workflow builds
-`xrust-lite-openwrt-<version>` for ARM64 from the same tagged source as the
+`xrust-lite-openwrt-<version>` for ARM64, x86_64 and mipsel_24kc from the same tagged source as the
 standard binaries. The regular release command automatically signs and
 publishes the corresponding Lite artifacts when the release source includes
 Lite. Forkop 3.x publishes the matching Lite channel. An Xrust release archives
