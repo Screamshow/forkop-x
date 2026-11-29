@@ -296,6 +296,16 @@ function queue_zapret_manager_migration() {
         command_success_from_args([ "sh", "/usr/share/forkop/zapret-manager-upgrade.sh", "queue" ]);
 }
 
+function clean_lite_yacd() {
+    if (PACKAGE_TEST_MODE || !constants.FORKOP_LITE)
+        return;
+    let workdir = uci_core.get(CONFIG_NAME + ".settings.xrust_workdir") || "/usr/share/xrust";
+    if (replace(workdir, /\/+$/, "") != "/usr/share/xrust")
+        return;
+    command_success_from_args([ "sh", LIB_DIR + "/service/yacd-cleanup.sh",
+        "/usr/share/xrust/ui", LIB_DIR + "/service/yacd-stock.sha256" ]);
+}
+
 function postinst_restore() {
     if (env("IPKG_INSTROOT", "") != "")
         return true;
@@ -331,6 +341,7 @@ function postinst_restore() {
     if (!path_exists(PACKAGE_UPGRADE_STATE)) {
         clear_upgrade_quiesce();
 
+        clean_lite_yacd();
         queue_zapret_manager_migration();
         return true;
     }
@@ -352,6 +363,7 @@ function postinst_restore() {
     unlink_if_exists(PACKAGE_UPGRADE_STATE);
     clear_upgrade_quiesce();
 
+    clean_lite_yacd();
     queue_zapret_manager_migration();
     return true;
 }

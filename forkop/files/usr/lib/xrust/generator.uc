@@ -500,7 +500,7 @@ function clash_api_config(settings) {
     let result = {
         external_controller: clash_api.listen_address() + ":9090"
     };
-    if (bool_option(settings, "enable_yacd", false))
+    if (!constants.FORKOP_LITE && bool_option(settings, "enable_yacd", false))
         result.external_ui = "ui";
     return result;
 }

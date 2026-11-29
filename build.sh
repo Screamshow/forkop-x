@@ -262,11 +262,13 @@ build_backend_root() {
 
   if [[ "$FORKOP_EDITION" == lite ]]; then
     printf '%s\n' lite > "$output_root/usr/share/forkop/edition"
+    install -m 0644 "$ROOT_DIR/forkop/lite/yacd-cleanup.sh" "$ROOT_DIR/forkop/lite/yacd-stock.sha256" \
+      "$output_root/usr/lib/forkop/service/"
     rm -rf -- "$output_root/usr/lib/forkop/"{support,tailscale,torrserver}
     rm -f -- "$output_root/etc/init.d/forkop-"{support,tailscale,torrserver-direct} \
       "$output_root/usr/lib/forkop/service/proxy_transport.uc" \
       "$output_root/usr/share/forkop/zapret-manager-"{migrate,upgrade}.sh
-    sed -i -E '/[[:space:]]option (support_operator_ip|direct_proxy_enabled|direct_proxy_port|torrserver_direct_enabled)[[:space:]]/d' \
+    sed -i -E '/[[:space:]]option (enable_yacd|support_operator_ip|direct_proxy_enabled|direct_proxy_port|torrserver_direct_enabled)[[:space:]]/d' \
       "$output_root/etc/config/forkop" "$output_root/usr/share/forkop/defaults/forkop"
   fi
   sed -i -e "s/@FORKOP_EDITION@/$FORKOP_EDITION/g" "$output_root/usr/share/forkop/upgrade-recovery"

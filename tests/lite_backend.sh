@@ -24,7 +24,7 @@ case_fixture() {
             peers: [{address: "127.0.0.1", port: 51820,
                 public_key: "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=", allowed_ips: ["0.0.0.0/0"]}]
         });
-        print(sprintf("%J", {settings:{dns_server:"1.1.1.1", direct_proxy_enabled:"1"}, section:[main,tunnel]}));
+        print(sprintf("%J", {settings:{dns_server:"1.1.1.1", direct_proxy_enabled:"1", enable_yacd:"1"}, section:[main,tunnel]}));
     ' "$1" "$2" >"$WORK/fixture.json"
 }
 
@@ -40,6 +40,9 @@ ucode -e '
     let fs = require("fs"), full = json(fs.readfile(ARGV[0])), lite = json(fs.readfile(ARGV[1]));
     assert(length(filter(full.inbounds, i => i.tag == "direct-proxy-in")) == 1, "full Direct Proxy missing");
     assert(length(filter(lite.inbounds, i => i.tag == "direct-proxy-in")) == 0, "Lite emitted Direct Proxy");
+    assert(full.experimental.clash_api.external_ui == "ui", "full YACD missing");
+    assert(lite.experimental.clash_api.external_ui == null, "Lite emitted YACD");
+    assert(lite.experimental.clash_api.external_controller != "", "Lite lost Clash API");
     assert(length(filter(lite.outbounds, o => o.type == "hysteria2")) == 1, "Lite lost Hysteria2");
     assert(length(filter(lite.outbounds, o => o.type == "hysteria2" && o.routing_mark == 0x08000000)) == 1,
         "Lite should keep the core bypass mark without the Zapret guard bit");

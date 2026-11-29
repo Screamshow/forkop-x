@@ -687,14 +687,16 @@ function createSettingsContent(section) {
     return true;
   };
 
-  o = section.option(
-    form.Flag,
-    "enable_yacd",
-    _("Enable YACD"),
-    `<a href="${main.getClashUIUrl()}" target="_blank">${main.getClashUIUrl()}</a>`,
-  );
-  o.default = "0";
-  o.rmempty = false;
+  if (!main.IS_FORKOP_LITE) {
+    o = section.option(
+      form.Flag,
+      "enable_yacd",
+      _("Enable YACD"),
+      `<a href="${main.getClashUIUrl()}" target="_blank">${main.getClashUIUrl()}</a>`,
+    );
+    o.default = "0";
+    o.rmempty = false;
+  }
 
   o = section.option(
     form.Flag,
