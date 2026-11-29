@@ -18,7 +18,7 @@ wget -qO- https://mirror.51343.ru/forkop/install.sh | sh -s -- --channel canary
 ### Lite ветка
 
 ```sh
-curl -fsSL https://mirror.51343.ru/forkop/install-lite.sh -o /tmp/forkop-install-lite.sh &&
+wget -O /tmp/forkop-install-lite.sh https://mirror.51343.ru/forkop/install-lite.sh &&
 sh /tmp/forkop-install-lite.sh
 ```
 OpenWrt SNAPSHOT и 25.12-SNAPSHOT поддерживаются условно.
