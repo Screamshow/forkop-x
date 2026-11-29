@@ -1,5 +1,9 @@
 export const FORKOP_UCI_PACKAGE = 'forkop';
 export const FORKOP_LUCI_APP_VERSION = '__COMPILED_VERSION_VARIABLE__';
+const edition: string = '__FORKOP_EDITION_VARIABLE__';
+export const IS_FORKOP_LITE = edition === 'lite';
+export const FORKOP_NAME = IS_FORKOP_LITE ? 'Forkop X Lite' : 'Forkop X';
+export const XRUST_NAME = IS_FORKOP_LITE ? 'Xrust Lite' : 'Xrust';
 export const FAKEIP_CHECK_DOMAIN = 'fakeip.podkop.fyi';
 export const IP_CHECK_DOMAIN = 'ip.podkop.fyi';
 export const DEFAULT_LATENCY_TEST_URL = 'https://www.gstatic.com/generate_204';

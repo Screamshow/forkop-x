@@ -3,6 +3,7 @@ set -eu
 
 package_root=$1
 www_root=$2
+edition=${3:-full}
 view=luci-static/resources/view/forkop
 manifest="$package_root/generated/source.sha256"
 
@@ -29,3 +30,13 @@ while read -r digest source; do
   [ -n "$digest" ]
   cp -p "$package_root/generated/$view/$name" "$www_root/$view/$name"
 done < "$manifest"
+
+case "$edition" in
+  full|lite) ;;
+  *) printf 'Invalid Forkop LuCI edition: %s\n' "$edition" >&2; exit 1 ;;
+esac
+
+sed -i "s/__FORKOP_EDITION_VARIABLE__/$edition/g" "$www_root/$view/main.js"
+if [ "$edition" = lite ]; then
+  rm -f "$www_root/$view/tailscale.js"
+fi

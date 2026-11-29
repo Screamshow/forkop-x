@@ -12,6 +12,7 @@ import sys
 import tempfile
 
 BASE = 'https://mirror.51343.ru/forkop/rust-x'
+LITE_BASE = 'https://mirror.51343.ru/forkop/lite/rust-x'
 
 
 def atomic_json(path, data):
@@ -106,6 +107,17 @@ def publish_native_archive(source, target, catalog):
             verify_existing()
 
 
+def publish_lite_archive(source, destination, manifest, revision):
+    """Archive the exact Lite packages already verified by the paired publisher."""
+    version = manifest['version']
+    assets = [dict(asset, name=asset['file'],
+                   url=f'{LITE_BASE}/releases/{version}/{asset["file"]}')
+              for asset in manifest['assets']]
+    assets.sort(key=lambda asset: (asset['architecture'], asset['format']))
+    catalog = dict(manifest, schema=1, name='rust-x-lite', package_revision=revision, assets=assets)
+    publish_native_archive(source, destination / 'releases' / version, catalog)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('source', type=Path)
@@ -118,6 +130,8 @@ def main():
         return
     source = args.source
     m = json.loads((source / 'openwrt-manifest.json').read_text())
+    if m.get('edition', 'full') != 'full':
+        raise ValueError('Use the paired Lite publisher for Xrust Lite releases')
     minimum_forkop_major = m.get('minimum_forkop_major', 2)
     if type(minimum_forkop_major) is not int or minimum_forkop_major not in (2, 3):
         raise ValueError('Unsupported minimum Forkop major in Xrust manifest')

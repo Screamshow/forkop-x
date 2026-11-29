@@ -8,6 +8,18 @@ boot_link="$root/etc/rc.d/S98forkop-upgrade-recovery"
 init="$root/etc/init.d/forkop"
 prepare_lock="$root/tmp/forkop-upgrade-recovery.lock"
 tab="$(printf '\t')"
+backend_package=forkop
+app_package=luci-app-forkop
+i18n_package=luci-i18n-forkop-ru
+core_package=rust-x
+# The retained recovery script runs from its own archive even if package
+# installation was interrupted before the files on the overlay were restored.
+if [ "@FORKOP_EDITION@" = lite ]; then
+    backend_package=forkop-lite
+    app_package=luci-app-forkop-lite
+    i18n_package=luci-i18n-forkop-lite-ru
+    core_package=rust-x-lite
+fi
 
 prepare() {
     local manager="$1" enabled="$2" core_version="$3" config="$4" adapter="$5" archives="$6" core_mode="${7:-native}"
@@ -33,7 +45,7 @@ prepare() {
     chmod 700 "$draft/recover" "$draft/package-init"
     printf '%s\n' "$manager" "$enabled" "$core_version" "$core_mode" "$running" > "$draft/state"
     while IFS="$tab" read -r name version archive; do
-        case "$name" in forkop|luci-app-forkop|luci-i18n-forkop-ru|rust-x) ;; *) return 1 ;; esac
+        case "$name" in "$backend_package"|"$app_package"|"$i18n_package"|"$core_package") ;; *) return 1 ;; esac
         extension="${archive##*.}"
         case "$manager:$extension" in apk:apk|opkg:ipk) ;; *) return 1 ;; esac
         cp "$archive" "$draft/$name.$extension"
@@ -81,7 +93,7 @@ package_set_matches() {
     while IFS="$tab" read -r name version extension; do
         [ "$(installed_version "$name")" = "$version" ] || return 1
     done < "$state/plan"
-    for name in luci-i18n-forkop-ru luci-app-forkop; do
+    for name in "$i18n_package" "$app_package"; do
         version="$(installed_version "$name")" || return 1
         [ -z "$version" ] || grep -q "^$name$tab" "$state/plan" || return 1
     done
@@ -89,7 +101,7 @@ package_set_matches() {
 
 restore_packages() {
     local name version extension archive
-    for name in luci-i18n-forkop-ru luci-app-forkop; do
+    for name in "$i18n_package" "$app_package"; do
         version="$(installed_version "$name")" || return 1
         if [ -n "$version" ] && ! grep -q "^$name$tab" "$state/plan"; then
             if [ "$manager" = apk ]; then
@@ -120,11 +132,14 @@ restore_packages() {
 
 core_matches() {
     local banner version
-    [ "$(installed_version rust-x)" = "$core_version" ] || return 1
+    [ "$(installed_version "$core_package")" = "$core_version" ] || return 1
     case "$core_mode" in
         native)
             banner="$("$root/usr/bin/xrust" version)" || return 1
             version="$(printf '%s\n' "$banner" | sed -n '1s/^xrust version //p')"
+            if [ "$core_package" = rust-x-lite ]; then
+                printf '%s\n' "$banner" | grep -qx 'Edition: lite' || return 1
+            fi
             ;;
         legacy)
             banner="$("$root/usr/lib/rust-x/sing-box" version)" || return 1
@@ -161,7 +176,8 @@ commit_restored() {
 
 verify_preinst() {
     [ "$core_mode" = native ] && [ "$core_version" = "$2" ] &&
-        awk -F '\t' -v version="$1" '$1 == "forkop" && $2 == version { found = 1 } END { exit !found }' "$state/plan"
+        awk -F '\t' -v package="$backend_package" -v version="$1" \
+            '$1 == package && $2 == version { found = 1 } END { exit !found }' "$state/plan"
 }
 
 confirm_boot() {

@@ -15,7 +15,7 @@ endif
 PKG_VERSION:=$(if $(CONFIG_USE_APK),$(subst -canary.,_rc,$(or $(FORKOP_HAS_RELEASE_VERSION),0.0.0)),$(or $(FORKOP_HAS_RELEASE_VERSION),0.0.0))
 PKG_RELEASE:=
 FORKOP_CORE_PIN:=$(file <$(CURDIR)/xrust-pin)
-FORKOP_CORE_PREINST:=$(subst @FORKOP_VERSION@,$(PKG_VERSION),$(subst @XRUST_REVISION@,$(word 2,$(FORKOP_CORE_PIN)),$(subst @XRUST_VERSION@,$(word 1,$(FORKOP_CORE_PIN)),$(file <$(CURDIR)/package-preinst.sh))))
+FORKOP_CORE_PREINST:=$(subst @FORKOP_EDITION@,full,$(subst @FORKOP_VERSION@,$(PKG_VERSION),$(subst @XRUST_REVISION@,$(word 2,$(FORKOP_CORE_PIN)),$(subst @XRUST_VERSION@,$(word 1,$(FORKOP_CORE_PIN)),$(file <$(CURDIR)/package-preinst.sh)))))
 
 PKG_MAINTAINER:=Screamshow <235684779+Screamshow@users.noreply.github.com>
 PKG_LICENSE:=GPL-2.0-or-later
@@ -26,7 +26,7 @@ define Package/forkop
 	SECTION:=net
 	CATEGORY:=Network
 	DEPENDS:=+ca-bundle +kmod-inet-diag +kmod-tun +curl +ucode +ucode-mod-fs +ucode-mod-uci +kmod-nft-tproxy +bind-dig +nftables-json +kmod-nft-nat +ip-full
-	CONFLICTS:=https-dns-proxy nextdns luci-app-passwall luci-app-passwall2
+	CONFLICTS:=https-dns-proxy nextdns luci-app-passwall luci-app-passwall2 forkop-lite
 	TITLE:=Forkop backend service
 	URL:=https://github.com/Screamshow/forkop-x
 	PKGARCH:=all
@@ -99,6 +99,8 @@ define Package/forkop/install
 	$(INSTALL_BIN) ./files/usr/share/forkop/upgrade-recovery $(1)/usr/share/forkop/upgrade-recovery
 
 	sed -i -e 's/__COMPILED_VERSION_VARIABLE__/$(FORKOP_COMPILED_VERSION)/g' $(1)/usr/lib/forkop/core/constants.uc
+	sed -i -e 's/__COMPILED_EDITION_VARIABLE__/full/g' $(1)/usr/lib/forkop/core/constants.uc
+	sed -i -e 's/@FORKOP_EDITION@/full/g' $(1)/usr/share/forkop/upgrade-recovery
 endef
 
 $(eval $(call BuildPackage,forkop))

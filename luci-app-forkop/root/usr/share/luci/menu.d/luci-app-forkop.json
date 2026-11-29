@@ -98,7 +98,10 @@
     "depends": {
       "acl": [
         "luci-app-forkop"
-      ]
+      ],
+      "fs": {
+        "/etc/init.d/forkop-support": "executable"
+      }
     },
     "leaf": true
   },

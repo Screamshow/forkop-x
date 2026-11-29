@@ -125,6 +125,73 @@ class SignatureGateTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'source changed'):
                 release.wait_run('example/repo', 1, 'a' * 40, 1)
 
+    def test_normal_forkop_release_publishes_lite_with_the_exact_source(self):
+        operation = SimpleNamespace(version='3.2.0-canary.1', repo='Screamshow/forkop-x', source='a' * 40)
+        args = SimpleNamespace(resume=False, lite=None, lite_app_source=None, lite_app_run=None, lite_core_run=None)
+        with patch.object(release, 'gh', return_value=[{'name': 'install-lite.sh'}]), \
+                patch.object(release, 'lite_artifact_run', return_value=123) as artifact, \
+                patch.object(release, 'publish_lite') as publish:
+            release.publish_automatic_lite(args, operation)
+        artifact.assert_called_once_with(operation.repo, operation.source, 'lite-files-3.2.0-canary.1')
+        publish.assert_called_once_with(args)
+        self.assertEqual((args.lite, args.lite_app_source, args.lite_app_run, args.lite_core_run),
+                         (operation.version, operation.source, 123, None))
+
+    def test_paired_command_automatically_publishes_both_lite_components(self):
+        finalizer = self.directory / 'finalizer.py'
+        finalizer.touch()
+        operations = []
+
+        def make_release(args, project, version):
+            return SimpleNamespace(project=project, version=version, preflight=lambda: None,
+                                   build=lambda: None, finalize=lambda: None,
+                                   sync=lambda: operations.append((project, version)))
+
+        def published(args, operation):
+            self.assertIsNone(args.lite)
+            operations.append((operation.project + '-lite', operation.version))
+
+        argv = ['release.py', '--forkop', '3.2.0', '--rust', '0.0.54']
+        with patch.object(release.sys, 'argv', argv), patch.object(release, 'XRUST_FINALIZE', finalizer), \
+                patch.object(release, 'Release', side_effect=make_release), \
+                patch.object(release, 'publish_automatic_lite', side_effect=published), \
+                patch.object(release, 'publish_automatic_xrust_lite', side_effect=published):
+            release.main()
+        self.assertEqual(operations, [('rust-x', '0.0.54'), ('rust-x-lite', '0.0.54'),
+                                     ('forkop', '3.2.0'), ('forkop-lite', '3.2.0')])
+
+    def test_historical_forkop_without_lite_skips_publication(self):
+        operation = SimpleNamespace(version='3.1.0', repo='Screamshow/forkop-x', source='a' * 40)
+        with patch.object(release, 'gh', return_value=[{'name': 'install.sh'}]), \
+                patch.object(release, 'publish_lite') as publish:
+            release.publish_automatic_lite(SimpleNamespace(resume=False), operation)
+        publish.assert_not_called()
+
+    def test_existing_lite_release_resumes_without_workflow_artifacts(self):
+        operation = SimpleNamespace(version='3.2.0', repo='Screamshow/forkop-x', source='a' * 40)
+        with patch.object(release, 'gh', return_value=[{'name': 'install-lite.sh'}]), \
+                patch.object(release, 'verify_existing_lite', return_value=True), \
+                patch.object(release, 'lite_artifact_run') as artifact:
+            release.publish_automatic_lite(SimpleNamespace(resume=True), operation)
+        artifact.assert_not_called()
+
+    def test_lite_run_search_ignores_expired_and_different_source_artifacts(self):
+        name = 'xrust-lite-openwrt-0.0.54'
+        def artifact(run_id, source, expired=False):
+            return {'name': name, 'expired': expired, 'workflow_run': {'id': run_id, 'head_sha': source}}
+        rows = [{'artifacts': [artifact(1, 'a' * 40, expired=True), artifact(2, 'b' * 40)]},
+                {'artifacts': [artifact(3, 'a' * 40)]}]
+        with patch.object(release, 'gh', return_value=rows):
+            self.assertEqual(release.lite_artifact_run('Screamshow/xrust', 'a' * 40, name), 3)
+
+    def test_forkop_only_reuses_an_exact_signed_core_revision(self):
+        manifest = dict(schema=1, name='rust-x-lite', edition='lite', version='0.0.53',
+                        package_revision=1, apk_signed=True, binary_source_commit='b' * 40)
+        with patch.object(release, 'optional_public_json', return_value=manifest):
+            self.assertEqual(release.archived_lite_core('0.0.53', 1), manifest)
+            with self.assertRaisesRegex(ValueError, 'signed pin'):
+                release.archived_lite_core('0.0.53', 2)
+
     def test_canary_version_order(self):
         self.assertLess(release.version_key('2.2.3-canary.2'), release.version_key('2.2.3-canary.10'))
         self.assertLess(release.version_key('2.2.3-canary.10'), release.version_key('2.2.3'))

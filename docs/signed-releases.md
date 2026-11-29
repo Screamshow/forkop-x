@@ -113,6 +113,44 @@ because a system-wide APK upgrade cannot coordinate Forkop's exact Xrust pin.
 Both 3.x channel publishers verify the six Forkop packages and the referenced
 native Xrust archive before activating their pointers.
 
+### Forkop X Lite
+
+The Forkop workflow builds the standard packages and the
+`lite-files-<version>` artifact. The Xrust workflow builds
+`xrust-lite-openwrt-<version>` for ARM64, x86_64 and mipsel_24kc from the same tagged source as the
+standard binaries. The regular release command automatically signs and
+publishes the corresponding Lite artifacts when the release source includes
+Lite. Forkop 3.x publishes the matching Lite channel. An Xrust release archives
+its Lite core, and a Forkop-only release reuses the signed Lite core at its
+exact version and revision.
+
+```powershell
+python scripts/release.py --lite FORKOP_VERSION --lite-app-run FORKOP_RUN_ID --lite-core-run XRUST_RUN_ID
+```
+
+The `--lite` command above is for an independent publication or recovery. A
+paired `--forkop FORKOP_VERSION --rust XRUST_VERSION` command already publishes
+both editions. If a Lite step fails after the standard release is published,
+resume the regular command with `--resume` to finish Lite.
+
+The command reads the Xrust version and revision from the Forkop build commit,
+validates the pinned Xrust source, signs both package sets on the mirror, and
+verifies the uploaded archives and catalogs. Lite has separate stable and
+canary pointers under `/forkop/lite/updates`. Its core archive is under
+`/forkop/lite/rust-x`.
+
+For a standalone Lite release, build both package sets from exact verified
+source commits and pass `--lite-app-dir`, `--lite-core-dir`,
+`--lite-app-source` and `--lite-core-source`. The Lite package names and
+archives allow a release without rebuilding or publishing the standard
+editions. A Lite core version is immutable within its own archive.
+
+Stable Lite publication also serves the wrapper at `/forkop/install-lite.sh`
+and the shared implementation at `/forkop/lite/install.sh`. The wrapper
+selects the Lite edition and accepts the stable and canary options. The
+packages declare conflicts because the editions use the same service and
+configuration paths.
+
 ### Verify an upgrade from the previous stable release
 
 For the first stable 3.x release, start from the signed Forkop 2.7.6 and

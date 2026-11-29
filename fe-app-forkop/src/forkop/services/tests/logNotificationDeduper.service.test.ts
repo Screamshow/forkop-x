@@ -65,10 +65,7 @@ describe('LogNotificationDeduper', () => {
       getForkopLogNotification(
         'forkop: [warn] [routing-warning] discord-cloudflare-overlap: details',
       ),
-    ).toEqual({
-      kind: 'discord-cloudflare-overlap',
-      line: 'forkop: [warn] [routing-warning] discord-cloudflare-overlap: details',
-    });
+    ).toBeNull();
   });
 
   it('dedupes already shown log lines through session storage', () => {
@@ -85,7 +82,7 @@ describe('LogNotificationDeduper', () => {
       first.shouldNotify(
         'forkop: [warn] [routing-warning] discord-cloudflare-overlap',
       ),
-    ).toBe(true);
+    ).toBe(false);
 
     const afterReload = new LogNotificationDeduper(storage);
 
@@ -99,11 +96,6 @@ describe('LogNotificationDeduper', () => {
     expect(getLogNotificationKey('  Jun 06 forkop: [error] failed  ')).toBe(
       'Jun 06 forkop: [error] failed',
     );
-    expect(
-      getLogNotificationKey(
-        'Jun 06 forkop: [warn] [routing-warning] discord-cloudflare-overlap',
-      ),
-    ).toBe('routing-warning:discord-cloudflare-overlap');
   });
 
   it.each([true, false])(

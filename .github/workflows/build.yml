@@ -120,6 +120,23 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
+      - name: Build Forkop X Lite from the same source
+        if: startsWith(needs.preparation.outputs.version, '3.')
+        id: lite
+        env:
+          FORKOP_EDITION: lite
+          VERSION: ${{ needs.preparation.outputs.version }}
+        run: ./build.sh "$VERSION" "$PWD/filtered-bin/lite"
+
+      - name: Upload Lite artifacts for separate signing
+        if: steps.lite.outcome == 'success'
+        uses: actions/upload-artifact@v4.6.2
+        with:
+          name: lite-files-${{ needs.preparation.outputs.version }}
+          path: ./filtered-bin/lite/*
+          retention-days: 30
+          if-no-files-found: error
+
   release:
     name: Create Release
     if: github.event_name == 'push' || inputs.publish_release

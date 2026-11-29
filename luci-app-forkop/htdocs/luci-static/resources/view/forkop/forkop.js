@@ -5,7 +5,6 @@
 "require uci";
 "require ui";
 "require view.forkop.main as main";
-"require view.forkop.tailscale as tailscale";
 
 // Global settings
 "require view.forkop.settings as settings";
@@ -370,7 +369,11 @@ const EntryPoint = {
 
       return uiCapabilitiesPromise;
     };
-    const forkopMap = new form.Map(UCI_PACKAGE, _("Forkop X Settings"), null);
+    const forkopMap = new form.Map(
+      UCI_PACKAGE,
+      main.IS_FORKOP_LITE ? main.FORKOP_NAME : _("Forkop X Settings"),
+      null,
+    );
     whatsapp.configureMap(forkopMap);
     configureRegexValidation(forkopMap);
     forkopMap.tabbed = true;
@@ -451,15 +454,18 @@ const EntryPoint = {
     };
     updates.createUpdatesContent(updatesSection);
 
-    const tailscaleSection = forkopMap.section(
-      form.TypedSection,
-      "tailscale_native",
-      "Tailscale",
-    );
-    tailscaleSection.anonymous = true;
-    tailscaleSection.addremove = false;
-    tailscaleSection.cfgsections = () => ["tailscale_native"];
-    tailscale.createTailscaleContent(tailscaleSection);
+    if (!main.IS_FORKOP_LITE) {
+      const tailscale = await L.require("view.forkop.tailscale");
+      const tailscaleSection = forkopMap.section(
+        form.TypedSection,
+        "tailscale_native",
+        "Tailscale",
+      );
+      tailscaleSection.anonymous = true;
+      tailscaleSection.addremove = false;
+      tailscaleSection.cfgsections = () => ["tailscale_native"];
+      tailscale.createTailscaleContent(tailscaleSection);
+    }
 
     const rendered = await forkopMap.render();
     // Render the page before checking the core's capabilities.

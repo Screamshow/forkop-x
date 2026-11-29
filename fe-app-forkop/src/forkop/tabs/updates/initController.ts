@@ -1,4 +1,5 @@
 import { onMount, preserveScrollForPage } from '../../../helpers';
+import { FORKOP_NAME, IS_FORKOP_LITE, XRUST_NAME } from '../../../constants';
 import { normalizeCompiledVersion } from '../../../helpers/normalizeCompiledVersion';
 import { showToast } from '../../../helpers/showToast';
 import { copyToClipboard } from '../../../helpers/copyToClipboard';
@@ -772,11 +773,11 @@ function getComponentCards(): ComponentCard[] {
         },
       ];
 
-  return [
+  const cards: ComponentCard[] = [
     {
       component: 'forkop',
       column: 0,
-      title: 'Forkop X',
+      title: FORKOP_NAME,
       version: systemInfoLoading
         ? _('Loading...')
         : normalizeCompiledVersion(systemInfo.forkop_version),
@@ -786,7 +787,7 @@ function getComponentCards(): ComponentCard[] {
     },
     {
       column: 0,
-      title: 'Xrust',
+      title: XRUST_NAME,
       version: systemInfoLoading
         ? _('Loading...')
         : systemInfo.xrust_version || _('unknown'),
@@ -889,6 +890,14 @@ function getComponentCards(): ComponentCard[] {
       ],
     },
   ];
+  return IS_FORKOP_LITE
+    ? cards.filter(
+        (card) =>
+          card.component !== 'zapret_manager' &&
+          card.component !== 'direct_proxy' &&
+          card.component !== 'torrserver_direct',
+      )
+    : cards;
 }
 
 function renderComponentCard(card: ComponentCard) {

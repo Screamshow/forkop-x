@@ -21,6 +21,9 @@ ops/deployed-nginx/
 !/tests/
 /tests/*
 !/tests/xrust_path_migration.sh
+!/tests/lite_backend.sh
+!/tests/lite_yacd_cleanup.sh
+!/tests/lite_installer.sh
 !/tests/forkop_upgrade_recovery.sh
 !/tests/vless_encryption_capabilities.sh
 !/tests/subscription_recovery.uc

@@ -3,6 +3,7 @@
 let fs = require("fs");
 let uci_core = require("core.uci");
 let common = require("core.common");
+let constants = require("core.constants");
 let xrust = require("xrust.binary");
 let connections = require("config.connections");
 let runtime_dns = require("xrust.dns");
@@ -245,8 +246,8 @@ function configure_service(config_path_override) {
     // The pinned package still owns the old init script for 2.7.6 rollback.
     // Forkop's core must never autostart through both procd services.
     let legacy_init = "/etc/init.d/sing-box";
-    if (file_exists("/etc/rc.d/S99sing-box") &&
-        module_success([ LIB_DIR + "/core/packages.uc", "installed", "rust-x" ]) &&
+    if (!constants.FORKOP_LITE && file_exists("/etc/rc.d/S99sing-box") &&
+        module_success([ LIB_DIR + "/core/packages.uc", "installed", constants.XRUST_PACKAGE ]) &&
         !command_success_from_args([ legacy_init, "disable" ])) {
         log_message("Failed to disable the Xrust package's legacy boot service", "fatal");
         exit(1);

@@ -8,7 +8,8 @@ usage() {
   cat <<EOF
 Usage: $(basename "$0") <version> [output-directory]
 
-Build Forkop IPK and APK packages. The version must use $RELEASE_VERSION_FORMAT.
+Build Forkop IPK and APK packages. Set FORKOP_EDITION=lite for Forkop X Lite.
+The version must use $RELEASE_VERSION_FORMAT.
 EOF
 }
 
@@ -56,6 +57,12 @@ else
   APK_INTERNAL_VERSION="$RELEASE_VERSION"
 fi
 
+FORKOP_EDITION="${FORKOP_EDITION:-full}"
+case "$FORKOP_EDITION" in
+  full) BACKEND_PACKAGE=forkop; APP_PACKAGE=luci-app-forkop; I18N_PACKAGE=luci-i18n-forkop-ru ;;
+  lite) BACKEND_PACKAGE=forkop-lite; APP_PACKAGE=luci-app-forkop-lite; I18N_PACKAGE=luci-i18n-forkop-lite-ru ;;
+  *) echo "Invalid Forkop edition: $FORKOP_EDITION" >&2; exit 2 ;;
+esac
 BUILD_DIR="${BUILD_DIR:-$ROOT_DIR/.build}"
 SDK_CACHE_BASE="${XDG_CACHE_HOME:-${HOME:-/var/cache}}"
 SDK_CACHE_DIR="${SDK_CACHE_DIR:-$SDK_CACHE_BASE/forkop/openwrt-sdk}"
@@ -71,8 +78,28 @@ PROJECT_URL="https://github.com/Screamshow/forkop-x"
 BACKEND_DEPENDS_IPK="libc, ca-bundle, kmod-inet-diag, kmod-tun, curl, ucode, ucode-mod-fs, ucode-mod-uci, kmod-nft-tproxy, bind-dig, nftables-json, kmod-nft-nat, ip-full"
 BACKEND_DEPENDS_APK="bind-dig ca-bundle curl ip-full kmod-inet-diag kmod-nft-nat kmod-nft-tproxy kmod-tun libc nftables-json ucode ucode-mod-fs ucode-mod-uci !https-dns-proxy !nextdns !luci-app-passwall !luci-app-passwall2"
 BACKEND_CONFLICTS_IPK="https-dns-proxy, nextdns, luci-app-passwall, luci-app-passwall2"
-APP_DEPENDS_IPK="libc, luci-base, forkop, jsonfilter"
-APP_DEPENDS_APK="libc luci-base forkop jsonfilter"
+APP_DEPENDS_IPK="libc, luci-base, $BACKEND_PACKAGE, jsonfilter"
+APP_DEPENDS_APK="libc luci-base $BACKEND_PACKAGE jsonfilter"
+APP_CONFLICT_IPK=""
+I18N_CONFLICT_IPK=""
+I18N_DEPENDS_APK="libc $APP_PACKAGE"
+if [[ "$FORKOP_EDITION" == lite ]]; then
+  BACKEND_DESCRIPTION="Forkop X Lite backend with Xrust Lite orchestration"
+  APP_DESCRIPTION="LuCI app for Forkop X Lite"
+  BACKEND_CONFLICTS_IPK+=", forkop"
+  BACKEND_DEPENDS_APK+=" !forkop"
+  APP_CONFLICT_IPK="luci-app-forkop"
+  APP_DEPENDS_APK+=" !$APP_CONFLICT_IPK"
+  I18N_CONFLICT_IPK="luci-i18n-forkop-ru"
+  I18N_DEPENDS_APK+=" !$I18N_CONFLICT_IPK"
+else
+  BACKEND_CONFLICTS_IPK+=", forkop-lite"
+  BACKEND_DEPENDS_APK+=" !forkop-lite"
+  APP_CONFLICT_IPK="luci-app-forkop-lite"
+  APP_DEPENDS_APK+=" !$APP_CONFLICT_IPK"
+  I18N_CONFLICT_IPK="luci-i18n-forkop-lite-ru"
+  I18N_DEPENDS_APK+=" !$I18N_CONFLICT_IPK"
+fi
 
 ensure_host_deps() {
   local missing=()
@@ -213,6 +240,7 @@ build_backend_root() {
   cp -a "$ROOT_DIR/forkop/files/usr/lib/." "$output_root/usr/lib/forkop/"
 
   sed -i -e "s/__COMPILED_VERSION_VARIABLE__/${RELEASE_VERSION}/g" \
+    -e "s/__COMPILED_EDITION_VARIABLE__/$FORKOP_EDITION/g" \
     "$output_root/usr/lib/forkop/core/constants.uc"
 
   normalize_package_root_modes "$output_root"
@@ -231,6 +259,19 @@ build_backend_root() {
     "$output_root/usr/share/forkop/zapret-manager-upgrade.sh" \
     "$output_root/usr/share/forkop/package-init" \
     "$output_root/usr/share/forkop/upgrade-recovery"
+
+  if [[ "$FORKOP_EDITION" == lite ]]; then
+    printf '%s\n' lite > "$output_root/usr/share/forkop/edition"
+    install -m 0644 "$ROOT_DIR/forkop/lite/yacd-cleanup.sh" "$ROOT_DIR/forkop/lite/yacd-stock.sha256" \
+      "$output_root/usr/lib/forkop/service/"
+    rm -rf -- "$output_root/usr/lib/forkop/"{support,tailscale,torrserver}
+    rm -f -- "$output_root/etc/init.d/forkop-"{support,tailscale,torrserver-direct} \
+      "$output_root/usr/lib/forkop/service/proxy_transport.uc" \
+      "$output_root/usr/share/forkop/zapret-manager-"{migrate,upgrade}.sh
+    sed -i -E '/[[:space:]]option (enable_yacd|support_operator_ip|direct_proxy_enabled|direct_proxy_port|torrserver_direct_enabled)[[:space:]]/d' \
+      "$output_root/etc/config/forkop" "$output_root/usr/share/forkop/defaults/forkop"
+  fi
+  sed -i -e "s/@FORKOP_EDITION@/$FORKOP_EDITION/g" "$output_root/usr/share/forkop/upgrade-recovery"
 }
 
 build_app_root() {
@@ -240,8 +281,10 @@ build_app_root() {
   make_dir "$output_root/www"
 
   cp -a "$ROOT_DIR/luci-app-forkop/htdocs/." "$output_root/www/"
-  sh "$ROOT_DIR/luci-app-forkop/stage-compact-assets.sh" "$ROOT_DIR/luci-app-forkop" "$output_root/www"
+  sh "$ROOT_DIR/luci-app-forkop/stage-compact-assets.sh" "$ROOT_DIR/luci-app-forkop" "$output_root/www" "$FORKOP_EDITION"
   cp -a "$ROOT_DIR/luci-app-forkop/root/." "$output_root/"
+  sed -i -e "s/__FORKOP_EDITION_VARIABLE__/$FORKOP_EDITION/g" \
+    "$output_root/usr/share/ucode/luci/controller/forkop.uc"
   sed -i -e "s/__COMPILED_VERSION_VARIABLE__/${RELEASE_VERSION}/g" \
     "$output_root/www/luci-static/resources/view/forkop/main.js"
 
@@ -258,7 +301,7 @@ build_i18n_root() {
   make_dir "$output_root/etc/uci-defaults"
   make_dir "$(dirname "$lmo_path")"
 
-  cat > "$output_root/etc/uci-defaults/luci-i18n-forkop-ru" <<'EOF'
+  cat > "$output_root/etc/uci-defaults/$I18N_PACKAGE" <<'EOF'
 uci set luci.languages.ru='Русский (Russian)'; uci commit luci
 EOF
 
@@ -303,7 +346,8 @@ write_backend_preinst() {
     return 1
   fi
   sed -e "s/@XRUST_VERSION@/$pin/g" -e "s/@XRUST_REVISION@/$revision/g" \
-    -e "s/@FORKOP_VERSION@/$1/g" "$ROOT_DIR/forkop/package-preinst.sh"
+    -e "s/@FORKOP_VERSION@/$1/g" -e "s/@FORKOP_EDITION@/$FORKOP_EDITION/g" \
+    "$ROOT_DIR/forkop/package-preinst.sh"
 }
 
 write_backend_ipk_control() {
@@ -314,7 +358,7 @@ write_backend_ipk_control() {
   make_dir "$control_dir"
 
   cat > "$control_dir/control" <<EOF
-Package: forkop
+Package: ${BACKEND_PACKAGE}
 Version: ${RELEASE_VERSION}
 Depends: ${BACKEND_DEPENDS_IPK}
 Conflicts: ${BACKEND_CONFLICTS_IPK}
@@ -363,7 +407,7 @@ write_app_ipk_control() {
   make_dir "$control_dir"
 
   cat > "$control_dir/control" <<EOF
-Package: luci-app-forkop
+Package: ${APP_PACKAGE}
 Version: ${RELEASE_VERSION}
 Depends: ${APP_DEPENDS_IPK}
 License: GPL-2.0-or-later
@@ -374,6 +418,9 @@ Architecture: all
 Installed-Size: ${installed_size}
 Description: ${APP_DESCRIPTION}
 EOF
+  if [[ -n "$APP_CONFLICT_IPK" ]]; then
+    printf 'Conflicts: %s\n' "$APP_CONFLICT_IPK" >> "$control_dir/control"
+  fi
 
   cat > "$control_dir/postinst" <<'EOF'
 #!/bin/sh
@@ -401,9 +448,9 @@ write_i18n_ipk_control() {
   make_dir "$control_dir"
 
   cat > "$control_dir/control" <<EOF
-Package: luci-i18n-forkop-ru
+Package: ${I18N_PACKAGE}
 Version: ${RELEASE_VERSION}
-Depends: libc, luci-app-forkop
+Depends: libc, ${APP_PACKAGE}
 License: GPL-2.0-or-later
 Section: luci
 URL: ${PROJECT_URL}
@@ -412,6 +459,9 @@ Architecture: all
 Installed-Size: ${installed_size}
 Description: ${I18N_DESCRIPTION}
 EOF
+  if [[ -n "$I18N_CONFLICT_IPK" ]]; then
+    printf 'Conflicts: %s\n' "$I18N_CONFLICT_IPK" >> "$control_dir/control"
+  fi
 
   cat > "$control_dir/postinst" <<'EOF'
 #!/bin/sh
@@ -552,6 +602,7 @@ add_group_and_user
 default_postinst
 EOF
 
+  sed -i -e "s/pkgname=\"luci-app-forkop\"/pkgname=\"$APP_PACKAGE\"/" "$scripts_dir"/app-*.sh
   chmod 0755 "$scripts_dir"/app-*.sh
 }
 
@@ -602,6 +653,7 @@ add_group_and_user
 default_postinst
 EOF
 
+  sed -i -e "s/pkgname=\"luci-i18n-forkop-ru\"/pkgname=\"$I18N_PACKAGE\"/" "$scripts_dir"/i18n-*.sh
   chmod 0755 "$scripts_dir"/i18n-*.sh
 }
 
@@ -636,7 +688,7 @@ build_apk_package() {
     -I "description:${description}" \
     -I "arch:noarch" \
     -I "license:GPL-2.0-or-later" \
-    -I "origin:forkop" \
+    -I "origin:$BACKEND_PACKAGE" \
     -I "maintainer:${maintainer}" \
     -I "url:${PROJECT_URL}" \
     -I "depends:${depends}" \
@@ -658,7 +710,7 @@ verify_ipk_metadata() {
   tar -xzf "$tmp_dir/control.tar.gz" -C "$tmp_dir"
   grep -q "^Package: ${expected_package}$" "$tmp_dir/control"
   grep -q "^Version: ${expected_version}$" "$tmp_dir/control"
-  if [[ "$expected_package" == "forkop" ]]; then
+  if [[ "$expected_package" == "$BACKEND_PACKAGE" ]]; then
     grep -q "^Conflicts: ${BACKEND_CONFLICTS_IPK}$" "$tmp_dir/control"
   fi
   rm -rf "$tmp_dir"
@@ -675,8 +727,8 @@ verify_apk_metadata() {
   "$apk_bin" adbdump "$package_file" > "$dump_file"
   grep -q "^  name: ${expected_package}$" "$dump_file"
   grep -q "^  version: ${expected_version}$" "$dump_file"
-  if [[ "$expected_package" == "forkop" ]]; then
-    for conflict in https-dns-proxy nextdns luci-app-passwall luci-app-passwall2; do
+  if [[ "$expected_package" == "$BACKEND_PACKAGE" ]]; then
+    for conflict in ${BACKEND_CONFLICTS_IPK//,/}; do
       grep -q "^[[:space:]]*- '!${conflict}'$" "$dump_file"
     done
   fi
@@ -754,74 +806,74 @@ main() (
 
   build_ipk_package \
     "$ipkg_build_bin" \
-    "forkop" \
+    "${BACKEND_PACKAGE}" \
     "$backend_root" \
     "$backend_control" \
-    "$output_dir/forkop_${RELEASE_VERSION}.ipk"
+    "$output_dir/${BACKEND_PACKAGE}_${RELEASE_VERSION}.ipk"
 
   build_ipk_package \
     "$ipkg_build_bin" \
-    "luci-app-forkop" \
+    "${APP_PACKAGE}" \
     "$app_root" \
     "$app_control" \
-    "$output_dir/luci-app-forkop_${RELEASE_VERSION}.ipk"
+    "$output_dir/${APP_PACKAGE}_${RELEASE_VERSION}.ipk"
 
   build_ipk_package \
     "$ipkg_build_bin" \
-    "luci-i18n-forkop-ru" \
+    "${I18N_PACKAGE}" \
     "$i18n_root" \
     "$i18n_control" \
-    "$output_dir/luci-i18n-forkop-ru_${RELEASE_VERSION}.ipk"
+    "$output_dir/${I18N_PACKAGE}_${RELEASE_VERSION}.ipk"
 
-  generate_apk_metadata_files "forkop" "$backend_root" "/etc/config/forkop"
-  generate_apk_metadata_files "luci-app-forkop" "$app_root"
-  generate_apk_metadata_files "luci-i18n-forkop-ru" "$i18n_root"
+  generate_apk_metadata_files "${BACKEND_PACKAGE}" "$backend_root" "/etc/config/forkop"
+  generate_apk_metadata_files "${APP_PACKAGE}" "$app_root"
+  generate_apk_metadata_files "${I18N_PACKAGE}" "$i18n_root"
   write_backend_apk_scripts "$apk_scripts"
   write_app_apk_scripts "$apk_scripts"
   write_i18n_apk_scripts "$apk_scripts"
 
   build_apk_package \
     "$apk_bin" \
-    "forkop" \
+    "${BACKEND_PACKAGE}" \
     "$APK_INTERNAL_VERSION" \
     "$BACKEND_DESCRIPTION" \
     "$BACKEND_DEPENDS_APK" \
     "$backend_root" \
     "$apk_scripts" \
     "backend" \
-    "$output_dir/forkop_${RELEASE_VERSION}.apk" \
+    "$output_dir/${BACKEND_PACKAGE}_${RELEASE_VERSION}.apk" \
     "$MAINTAINER"
 
   build_apk_package \
     "$apk_bin" \
-    "luci-app-forkop" \
+    "${APP_PACKAGE}" \
     "$APK_INTERNAL_VERSION" \
     "$APP_DESCRIPTION" \
     "$APP_DEPENDS_APK" \
     "$app_root" \
     "$apk_scripts" \
     "app" \
-    "$output_dir/luci-app-forkop_${RELEASE_VERSION}.apk" \
+    "$output_dir/${APP_PACKAGE}_${RELEASE_VERSION}.apk" \
     "$MAINTAINER"
 
   build_apk_package \
     "$apk_bin" \
-    "luci-i18n-forkop-ru" \
+    "${I18N_PACKAGE}" \
     "$APK_INTERNAL_VERSION" \
     "$I18N_DESCRIPTION" \
-    "libc luci-app-forkop" \
+    "$I18N_DEPENDS_APK" \
     "$i18n_root" \
     "$apk_scripts" \
     "i18n" \
-    "$output_dir/luci-i18n-forkop-ru_${RELEASE_VERSION}.apk" \
+    "$output_dir/${I18N_PACKAGE}_${RELEASE_VERSION}.apk" \
     "$MAINTAINER"
 
-  verify_ipk_metadata "$output_dir/forkop_${RELEASE_VERSION}.ipk" "forkop" "$RELEASE_VERSION"
-  verify_ipk_metadata "$output_dir/luci-app-forkop_${RELEASE_VERSION}.ipk" "luci-app-forkop" "$RELEASE_VERSION"
-  verify_ipk_metadata "$output_dir/luci-i18n-forkop-ru_${RELEASE_VERSION}.ipk" "luci-i18n-forkop-ru" "$RELEASE_VERSION"
-  verify_apk_metadata "$apk_bin" "$output_dir/forkop_${RELEASE_VERSION}.apk" "forkop" "$APK_INTERNAL_VERSION"
-  verify_apk_metadata "$apk_bin" "$output_dir/luci-app-forkop_${RELEASE_VERSION}.apk" "luci-app-forkop" "$APK_INTERNAL_VERSION"
-  verify_apk_metadata "$apk_bin" "$output_dir/luci-i18n-forkop-ru_${RELEASE_VERSION}.apk" "luci-i18n-forkop-ru" "$APK_INTERNAL_VERSION"
+  verify_ipk_metadata "$output_dir/${BACKEND_PACKAGE}_${RELEASE_VERSION}.ipk" "${BACKEND_PACKAGE}" "$RELEASE_VERSION"
+  verify_ipk_metadata "$output_dir/${APP_PACKAGE}_${RELEASE_VERSION}.ipk" "${APP_PACKAGE}" "$RELEASE_VERSION"
+  verify_ipk_metadata "$output_dir/${I18N_PACKAGE}_${RELEASE_VERSION}.ipk" "${I18N_PACKAGE}" "$RELEASE_VERSION"
+  verify_apk_metadata "$apk_bin" "$output_dir/${BACKEND_PACKAGE}_${RELEASE_VERSION}.apk" "${BACKEND_PACKAGE}" "$APK_INTERNAL_VERSION"
+  verify_apk_metadata "$apk_bin" "$output_dir/${APP_PACKAGE}_${RELEASE_VERSION}.apk" "${APP_PACKAGE}" "$APK_INTERNAL_VERSION"
+  verify_apk_metadata "$apk_bin" "$output_dir/${I18N_PACKAGE}_${RELEASE_VERSION}.apk" "${I18N_PACKAGE}" "$APK_INTERNAL_VERSION"
 
   # All six packages have passed verification. Keep artifacts of other
   # versions, and leave the existing release untouched if building fails.

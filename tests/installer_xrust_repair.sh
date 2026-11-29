@@ -111,12 +111,12 @@ release_xrust_repair_locks
 
     repair_xrust
     [ -f "$work/installed-binary" ]
-    [ ! -f "$REPAIR_RUNNING_FILE" ]
+    [ -f "$REPAIR_RUNNING_FILE" ]
     release_xrust_repair_locks
     [ ! -d "$UPDATES_LOCK_DIR" ]
     [ ! -f "$work/quiesced" ]
 
-    rm "$work/installed-binary"
+    rm "$work/installed-binary" "$REPAIR_RUNNING_FILE"
     if (
         trap release_xrust_repair_locks EXIT
         START_DURING_DOWNLOAD=1 repair_xrust
@@ -135,10 +135,13 @@ release_xrust_repair_locks
 )
 
 trace="$work/repair-trace"
+export FORKOP_INSTALLER_LOCK_DIR="$work/installer-lock"
 check_root() { :; }
 init_tmp_dir() { :; }
 detect_fetcher() { :; }
-cleanup() { :; }
+cleanup() {
+    [ -z "$INSTALLER_CLAIM" ] || rmdir "$INSTALLER_CLAIM"
+}
 check_system() { :; }
 forkop_needs_xrust_repair() { return 0; }
 repair_xrust() { printf 'repair\n' >> "$trace"; }
@@ -147,5 +150,9 @@ sync_time() { printf 'normal upgrade\n' >> "$trace"; exit 0; }
 printf 'repair\n' | cmp - "$trace"
 : > "$trace"
 (main)
-printf 'repair\nnormal upgrade\n' | cmp - "$trace"
-echo 'Xrust repair checks the exact package, shares locks, and preserves service state during a normal update'
+printf 'repair\n' | cmp - "$trace"
+: > "$trace"
+forkop_needs_xrust_repair() { return 1; }
+(main)
+printf 'normal upgrade\n' | cmp - "$trace"
+echo 'Xrust repair checks the exact package, shares locks, verifies service startup, and exits before a normal update'
