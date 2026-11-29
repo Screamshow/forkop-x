@@ -123,7 +123,6 @@ jobs:
       - name: Build Forkop X Lite from the same source
         if: startsWith(needs.preparation.outputs.version, '3.')
         id: lite
-        continue-on-error: true
         env:
           FORKOP_EDITION: lite
           VERSION: ${{ needs.preparation.outputs.version }}
@@ -131,12 +130,11 @@ jobs:
 
       - name: Upload Lite artifacts for separate signing
         if: steps.lite.outcome == 'success'
-        continue-on-error: true
         uses: actions/upload-artifact@v4.6.2
         with:
           name: lite-files-${{ needs.preparation.outputs.version }}
           path: ./filtered-bin/lite/*
-          retention-days: 7
+          retention-days: 30
           if-no-files-found: error
 
   release:

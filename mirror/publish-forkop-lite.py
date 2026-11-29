@@ -26,6 +26,22 @@ catalog_writer = load_helper('write-release-catalog.py',
 UPDATES = '/forkop/lite/updates'
 
 
+def verify_apks(directory, manifest, trusted_key, apk_tool):
+    if (directory / 'forkop-apk.pem').read_bytes() != trusted_key:
+        raise ValueError('Unexpected Lite APK signing public key')
+    if (directory / 'SHA256SUMS').read_text() != signer.checksums(manifest):
+        raise ValueError('Lite SHA256SUMS disagrees with the signed manifest')
+    packages = []
+    for asset in manifest['assets']:
+        if asset['format'] == 'apk':
+            package = directory / asset['file']
+            signer.check_apk_identity(apk_tool, package, asset)
+            packages.append(str(package.resolve()))
+    with tempfile.TemporaryDirectory(prefix='forkop-lite-keys-') as temporary:
+        (Path(temporary) / 'forkop-apk.pem').write_bytes(trusted_key)
+        subprocess.run([apk_tool, '--keys-dir', temporary, 'verify', *packages], check=True)
+
+
 def verify_signed_inputs(app, core, trusted_key, apk_tool):
     app_manifest = json.loads((app / 'forkop-manifest.json').read_text())
     core_manifest = json.loads((core / 'openwrt-manifest.json').read_text())
@@ -34,23 +50,17 @@ def verify_signed_inputs(app, core, trusted_key, apk_tool):
     if (app_manifest['xrust_version'] != core_manifest['version'] or
             app_manifest['xrust_revision'] != revision):
         raise ValueError('Forkop Lite and Xrust Lite pins disagree')
-
-    with tempfile.TemporaryDirectory(prefix='forkop-lite-keys-') as temporary:
-        (Path(temporary) / 'forkop-apk.pem').write_bytes(trusted_key)
-        for directory, manifest in ((app, app_manifest), (core, core_manifest)):
-            if (directory / 'forkop-apk.pem').read_bytes() != trusted_key:
-                raise ValueError('Unexpected Lite APK signing public key')
-            assets = manifest['assets']
-            if (directory / 'SHA256SUMS').read_text() != signer.checksums(manifest):
-                raise ValueError('Lite SHA256SUMS disagrees with the signed manifest')
-            packages = []
-            for asset in assets:
-                if asset['format'] == 'apk':
-                    package = directory / asset['file']
-                    signer.check_apk_identity(apk_tool, package, asset)
-                    packages.append(str(package.resolve()))
-            subprocess.run([apk_tool, '--keys-dir', temporary, 'verify', *packages], check=True)
+    verify_apks(app, app_manifest, trusted_key, apk_tool)
+    verify_apks(core, core_manifest, trusted_key, apk_tool)
     return app_manifest, core_manifest, revision
+
+
+def publish_signed_core(core, root, trusted_key, apk_tool):
+    manifest = json.loads((core / 'openwrt-manifest.json').read_text())
+    revision = signer.validate_lite_core(core, manifest, signed=True)
+    verify_apks(core, manifest, trusted_key, apk_tool)
+    core_publisher.publish_lite_archive(core, root / 'lite/rust-x', manifest, revision)
+    print(f'Archived Xrust Lite {manifest["version"]}')
 
 
 def make_release(manifest):
@@ -125,13 +135,18 @@ def main():
     import fcntl
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('app', type=Path)
+    parser.add_argument('app', type=Path, nargs='?')
     parser.add_argument('core', type=Path)
     parser.add_argument('--root', type=Path, default=Path('/srv/mirror/public/forkop'))
     parser.add_argument('--apk-tool', default='/root/.cache/forkop/openwrt-sdk/extracted/apk/staging_dir/host/bin/apk')
     parser.add_argument('--verify-only', action='store_true')
     args = parser.parse_args()
     trusted_key = (args.root / 'forkop-apk.pem').read_bytes()
+    if args.app is None:
+        if args.verify_only:
+            parser.error('--verify-only requires the paired Forkop Lite directory')
+        publish_signed_core(args.core, args.root, trusted_key, args.apk_tool)
+        return
     verified = verify_signed_inputs(args.app, args.core, trusted_key, args.apk_tool)
     if args.verify_only:
         print(f'Verified signed Lite pair {verified[0]["version"]} / {verified[1]["version"]}')

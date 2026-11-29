@@ -118,15 +118,20 @@ native Xrust archive before activating their pointers.
 The Forkop workflow builds the standard packages and the
 `lite-files-<version>` artifact. The Xrust workflow builds
 `xrust-lite-openwrt-<version>` for ARM64 from the same tagged source as the
-standard binaries. The Lite artifacts go through separate signing.
+standard binaries. The regular release command automatically signs and
+publishes the corresponding Lite artifacts when the release source includes
+Lite. Forkop 3.x publishes the matching Lite channel. An Xrust release archives
+its Lite core, and a Forkop-only release reuses the signed Lite core at its
+exact version and revision.
 
 ```powershell
 python scripts/release.py --lite FORKOP_VERSION --lite-app-run FORKOP_RUN_ID --lite-core-run XRUST_RUN_ID
 ```
 
-When building both editions in the same invocation, add `--lite FORKOP_VERSION`
-to the paired `--forkop FORKOP_VERSION --rust XRUST_VERSION` command. The
-publisher will reuse those workflow run IDs.
+The `--lite` command above is for an independent publication or recovery. A
+paired `--forkop FORKOP_VERSION --rust XRUST_VERSION` command already publishes
+both editions. If a Lite step fails after the standard release is published,
+resume the regular command with `--resume` to finish Lite.
 
 The command reads the Xrust version and revision from the Forkop build commit,
 validates the pinned Xrust source, signs both package sets on the mirror, and
