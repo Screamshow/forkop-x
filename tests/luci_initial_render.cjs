@@ -8,11 +8,12 @@ function loadLuciEntry(assetDir, name, context) {
   return vm.runInContext(`(function () { ${source}\n})()`, context);
 }
 
-async function checkInitialRender(assetDir, { saved, supported, readonly = false }) {
+async function checkInitialRender(assetDir, { saved, supported, readonly = false, lite = false }) {
   let calls = 0;
   let resolveCapabilities;
   let coreOptions;
   let bitTorrent;
+  const modules = [];
   const writes = [];
   const scheduled = [];
   const pending = new Promise(resolve => { resolveCapabilities = resolve; });
@@ -44,9 +45,11 @@ async function checkInitialRender(assetDir, { saved, supported, readonly = false
     },
   };
   const context = vm.createContext({
-    main: { FORKOP_UCI_PACKAGE: 'forkop', translateForkop: value => value, injectGlobalStyles() {},
+    main: { FORKOP_UCI_PACKAGE: 'forkop', IS_FORKOP_LITE: lite, FORKOP_NAME: 'Forkop X Lite',
+      translateForkop: value => value, injectGlobalStyles() {},
       DNS_SERVER_OPTIONS: {}, BOOTSTRAP_DNS_SERVER_OPTIONS: {}, getClashUIUrl: () => '',
       ForkopShellMethods: { getUiCapabilities: probe }, coreService: options => { coreOptions = options; } },
+    L: { require: async name => { modules.push(name); return { createTailscaleContent() {} }; } },
     fs: { exec: probe },
     form: { Map: function () { return map; } },
     ui: { changes: { forkopHoldoffConfigured: true } },
@@ -54,7 +57,7 @@ async function checkInitialRender(assetDir, { saved, supported, readonly = false
     widgets: {}, E: (_tag, _attrs, text) => ({ text, replaceChildren(...children) { this.children = children; } }),
     window: { setTimeout: fn => scheduled.push(fn) },
     section: tab, dashboard: tab, monitoring: tab, whatsapp: tab,
-    diagnostic: tab, updates: tab, tailscale: tab,
+    diagnostic: tab, updates: tab,
     console,
   });
   context.settings = loadLuciEntry(assetDir, 'settings', context);
@@ -65,6 +68,7 @@ async function checkInitialRender(assetDir, { saved, supported, readonly = false
     new Promise((_, reject) => { timeout = setTimeout(() => reject(Error('initial render waited for RPC')), 200); }),
   ]).finally(() => clearTimeout(timeout));
   assert.equal(calls, 0, 'no capability probe before rendering');
+  assert.deepEqual(modules, lite ? [] : ['view.forkop.tailscale']);
   assert.deepEqual(widget.children[0], { value: saved ?? '0', readonly: true });
   scheduled[0]();
   const capabilities = coreOptions.waitForLogWatcherStart();
@@ -249,6 +253,7 @@ function checkEditorScroll() {
     await checkInitialRender(assetDir, { saved: '0', supported: true });
     await checkInitialRender(assetDir, { saved: '1', supported: false });
     await checkInitialRender(assetDir, { supported: true, readonly: true });
+    await checkInitialRender(assetDir, { supported: true, lite: true });
     await checkTailscaleStatusOrder(assetDir);
   }
   checkDownloadChoices();

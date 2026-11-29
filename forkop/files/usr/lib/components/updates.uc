@@ -2,6 +2,7 @@
 
 let fs = require("fs");
 let common = require("core.common");
+let constants = require("core.constants");
 let duration = require("core.duration");
 let uci_core = require("core.uci");
 let connections = require("config.connections");
@@ -2080,8 +2081,8 @@ function component_running_job_state_value(component, action, started_at) {
 }
 
 function valid_component_name(component) {
-    return component == "forkop" || component == "zapret_manager" ||
-        component == "packet_steering" || component == "direct_proxy" || component == "torrserver_direct";
+    return component == "forkop" || component == "packet_steering" ||
+        (!constants.FORKOP_LITE && index([ "zapret_manager", "direct_proxy", "torrserver_direct" ], component) >= 0);
 }
 
 function component_update_check_cache_path(component) {

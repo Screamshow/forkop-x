@@ -35,6 +35,7 @@ FORKOP_RELEASE_TAG=""
 FORKOP_BRIDGE_VERSION=2.7.6
 FORKOP_BRIDGE_XRUST_VERSION=0.0.44
 FORKOP_XRUST_VERSION=""
+FORKOP_XRUST_REVISION=""
 FRESH_PINNED_PACKAGES=""
 XRUST_PACKAGE_FILE=""
 FORKOP_BACKEND_URL=""
@@ -54,6 +55,13 @@ FORKOP_CONFIG_READY=1
 FORKOP_CONFIG_VALIDATION_ERROR=""
 INSTALL_MODE="clean"
 FORKOP_CHANNEL="${FORKOP_CHANNEL:-stable}"
+FORKOP_EDITION=full
+FORKOP_BACKEND_PACKAGE=forkop
+FORKOP_APP_PACKAGE=luci-app-forkop
+FORKOP_I18N_PACKAGE=luci-i18n-forkop-ru
+FORKOP_CORE_PACKAGE=rust-x
+FORKOP_RELEASE_PATH=/forkop/updates
+FORKOP_CORE_PATH=/forkop/rust-x
 LEGACY_BRAND="$(printf '\160\157\144\153\157\160')"
 LEGACY_BACKEND_PACKAGE="${LEGACY_BRAND}-plus"
 LEGACY_CONFIG_PACKAGE_ALT="${LEGACY_BRAND}_plus"
@@ -111,6 +119,7 @@ Proxy core policy:
 
 Options:
   --channel stable|canary      Release channel (stable is the default)
+  --edition lite               Install or update Forkop X Lite on ARM64
   --repair-xrust              Restore the pinned Xrust on installed Forkop 3.x
 EOF
 }
@@ -133,6 +142,11 @@ parse_args() {
             --channel=*)
                 FORKOP_CHANNEL="${1#--channel=}"
                 ;;
+            --edition)
+                shift
+                [ "${1:-}" = lite ] || fail "--edition requires lite"
+                FORKOP_EDITION=lite
+                ;;
             --repair-xrust)
                 REPAIR_XRUST=1
                 ;;
@@ -147,6 +161,15 @@ parse_args() {
         stable|canary) ;;
         *) fail "Unsupported Forkop release channel: $FORKOP_CHANNEL" ;;
     esac
+    if [ "$FORKOP_EDITION" = lite ]; then
+        FORKOP_BACKEND_PACKAGE=forkop-lite
+        FORKOP_APP_PACKAGE=luci-app-forkop-lite
+        FORKOP_I18N_PACKAGE=luci-i18n-forkop-lite-ru
+        FORKOP_CORE_PACKAGE=rust-x-lite
+        FORKOP_RELEASE_PATH=/forkop/lite/updates
+        FORKOP_CORE_PATH=/forkop/lite/rust-x
+    fi
+    export FORKOP_EDITION FORKOP_BACKEND_PACKAGE FORKOP_APP_PACKAGE FORKOP_I18N_PACKAGE FORKOP_RELEASE_PATH
 }
 
 cleanup() {
@@ -1287,17 +1310,18 @@ function installer_deactivate_legacy_base() {
 }
 
 function installer_cleanup_legacy() {
-    let forkop_installed = installer_package_installed("forkop");
-    let legacy_installed = LEGACY_BRAND != "" && installer_package_installed(LEGACY_BACKEND_PACKAGE);
+    let full_edition = env("FORKOP_EDITION", "full") == "full";
+    let forkop_installed = installer_package_installed(env("FORKOP_BACKEND_PACKAGE", "forkop"));
+    let legacy_installed = full_edition && LEGACY_BRAND != "" && installer_package_installed(LEGACY_BACKEND_PACKAGE);
     let active_init = legacy_installed ? INSTALLER_LEGACY_INIT : INSTALLER_FORKOP_INIT;
     let active_bin = legacy_installed ? INSTALLER_LEGACY_BIN : INSTALLER_FORKOP_BIN;
 
-    installer_recover_interrupted_cleanup([
+    installer_recover_interrupted_cleanup(full_edition ? [
         active_init,
         INSTALLER_FORKOP_INIT,
         INSTALLER_LEGACY_INIT,
         INSTALLER_LEGACY_BASE_INIT
-    ]);
+    ] : [ INSTALLER_FORKOP_INIT ]);
 
     let enabled = installer_service_enabled_state(active_init);
     let running = installer_service_running_state(active_init);
@@ -1342,7 +1366,7 @@ function installer_cleanup_legacy() {
             packages_removed = false;
     }
 
-    if (!forkop_installed) {
+    if (full_edition && !forkop_installed) {
         if (!installer_remove_package_prefix("luci-i18n-forkop"))
             packages_removed = false;
         if (!installer_remove_package("luci-app-forkop"))
@@ -1687,18 +1711,19 @@ function asset_matches(name, kind, ext, version) {
         return false;
 
     if (kind == "backend")
-        return name == "forkop_" + version + "." + ext;
+        return name == env("FORKOP_BACKEND_PACKAGE", "forkop") + "_" + version + "." + ext;
     if (kind == "app")
-        return name == "luci-app-forkop_" + version + "." + ext;
+        return name == env("FORKOP_APP_PACKAGE", "luci-app-forkop") + "_" + version + "." + ext;
     if (kind == "i18n")
-        return name == "luci-i18n-forkop-ru_" + version + "." + ext;
+        return name == env("FORKOP_I18N_PACKAGE", "luci-i18n-forkop-ru") + "_" + version + "." + ext;
     return false;
 }
 
 // Mirror catalog of a core package (rust-x or sing-box-x) -> download plan.
-function core_package_plan(name, arch, format, base, version) {
-    if (name != "rust-x" && name != "sing-box-x")
+function core_package_plan(name, arch, format, base, version, revision) {
+    if (name != "rust-x" && name != "sing-box-x" && name != "rust-x-lite")
         exit(1);
+    let path = name == "rust-x-lite" ? "/forkop/lite/rust-x" : "/forkop/" + name;
     let catalog = read_stdin_json();
     if (catalog?.schema != 1 || catalog?.name != name ||
         match(as_string(catalog.version), /^[0-9]+[.][0-9]+[.][0-9]+$/) == null ||
@@ -1706,13 +1731,19 @@ function core_package_plan(name, arch, format, base, version) {
         exit(1);
     if (version != null && version != "" && catalog.minimum_forkop_major !== 3)
         exit(1);
+    if (name == "rust-x-lite" && (catalog.apk_signed !== true || catalog.minimum_forkop_major !== 3 ||
+        type(catalog.package_revision) != "int" || catalog.package_revision <= 0 ||
+        (as_string(revision) != "" && as_string(catalog.package_revision) != as_string(revision))))
+        exit(1);
     for (let asset in catalog.assets || []) {
-        if (asset.package != name || asset.format != format ||
-            (asset.architecture != arch && !(format == "apk" && (arch == "aarch64" || arch == "aarch64_cortex-a73") && asset.architecture == "aarch64_cortex-a53")))
+        let compatible = asset.architecture == arch || (format == "apk" &&
+            (arch == "aarch64" || (name != "rust-x-lite" && arch == "aarch64_cortex-a73")) &&
+            asset.architecture == "aarch64_cortex-a53");
+        if (asset.package != name || asset.format != format || !compatible)
             continue;
         if (index(as_string(asset.name), name + "_") != 0 ||
             match(as_string(asset.name), /^[a-z-]+_[A-Za-z0-9_.+-]+[.](apk|ipk)$/) == null ||
-            asset.url != base + "/forkop/" + name + "/releases/" + catalog.version + "/" + asset.name ||
+            asset.url != base + path + "/releases/" + catalog.version + "/" + asset.name ||
             match(as_string(asset.sha256), /^[a-f0-9]{64}$/) == null || int(asset.installed_size) <= 0 || int(asset.size) <= 0)
             exit(1);
         if (version != null && version != "") {
@@ -1733,16 +1764,21 @@ function release_tag() {
         print(as_string(release.tag_name), "\n");
 }
 
-function release_xrust_version() {
+function release_xrust_pin(field) {
     let release = read_stdin_json();
     if (type(release?.tag_name) != "string" || !release_version_valid(release.tag_name))
+        exit(1);
+    if (env("FORKOP_EDITION", "full") == "lite" &&
+        (release.edition != "lite" || int(split(release.tag_name, ".")[0]) < 3 ||
+         release.channel != (match(release.tag_name, /-canary[.]/) != null ? "canary" : "stable") ||
+         type(release.xrust_revision) != "int" || release.xrust_revision <= 0))
         exit(1);
     if (int(split(release.tag_name, ".")[0]) < 3)
         return;
     if (type(release.xrust_version) != "string" ||
         match(release.xrust_version, /^[0-9]+[.][0-9]+[.][0-9]+$/) == null)
         exit(1);
-    print(release.xrust_version, "\n");
+    print(field == "revision" ? release.xrust_revision : release.xrust_version, "\n");
 }
 
 function release_asset_url(kind, ext) {
@@ -1754,6 +1790,14 @@ function release_asset_url(kind, ext) {
         return;
     for (let asset in release.assets) {
         if (type(asset) == "object" && asset_matches(asset.name, kind, ext, version)) {
+            if (env("FORKOP_EDITION", "full") == "lite") {
+                let archive = match(version, /-canary[.]/) != null ? "/canary/releases/" : "/releases/";
+                let expected = env("FORKOP_RELEASE_PATH", "/forkop/lite/updates") + archive + version + "/" + asset.name;
+                let mirror = replace(env("FORKOP_MIRROR_BASE_URL", "https://mirror.51343.ru"), /\/+$/, "");
+                if (release.edition != "lite" ||
+                    (asset.browser_download_url != expected && asset.browser_download_url != mirror + expected))
+                    exit(1);
+            }
             print(as_string(asset.browser_download_url || ""), "\n");
             return;
         }
@@ -1782,7 +1826,9 @@ let mode = ARGV[0] || "";
 if (mode == "release-tag")
     release_tag();
 else if (mode == "release-xrust-version")
-    release_xrust_version();
+    release_xrust_pin("version");
+else if (mode == "release-xrust-revision")
+    release_xrust_pin("revision");
 else if (mode == "release-before-bridge")
     release_before_bridge(ARGV[1], ARGV[2]);
 else if (mode == "release-asset-url")
@@ -1841,7 +1887,7 @@ else if (mode == "installer-stop-current")
 else if (mode == "managed-upgrade-sing-box-marker")
     managed_upgrade_sing_box_marker(ARGV[1]);
 else if (mode == "core-package-plan")
-    core_package_plan(ARGV[1], ARGV[2], ARGV[3], ARGV[4], ARGV[5]);
+    core_package_plan(ARGV[1], ARGV[2], ARGV[3], ARGV[4], ARGV[5], ARGV[6]);
 else if (mode == "xrust-update-unsupported") {
     let result = read_stdin_json();
     exit(result?.success === false && result.kind == "component" &&
@@ -2429,24 +2475,25 @@ prepare_current_update_rollback() {
     UPDATE_HAD_I18N=0
     UPDATE_HAD_APP=0
     rollback_original_catalog=""
-    rollback_catalog="$(http_get "$MIRROR_BASE_URL/forkop/updates/releases.json")" ||
+    rollback_catalog="$(http_get "$MIRROR_BASE_URL${FORKOP_RELEASE_PATH:-/forkop/updates}/releases.json")" ||
         fail "Cannot obtain exact previous Forkop packages for rollback"
     mkdir -p "$TMP_DIR/rollback" || fail "Cannot prepare update rollback"
     UPDATE_ROLLBACK_MANIFEST="$TMP_DIR/rollback/packages.tsv"
     : > "$UPDATE_ROLLBACK_MANIFEST"
     rollback_ext=ipk
     [ "$PKG_IS_APK" -eq 0 ] || rollback_ext=apk
-    for rollback_name in luci-app-forkop luci-i18n-forkop-ru forkop; do
+    for rollback_name in "${FORKOP_APP_PACKAGE:-luci-app-forkop}" "${FORKOP_I18N_PACKAGE:-luci-i18n-forkop-ru}" "${FORKOP_BACKEND_PACKAGE:-forkop}"; do
         rollback_version="$(installed_forkop_package_version "$rollback_name")" ||
             fail "Cannot determine installed $rollback_name version"
         if [ -z "$rollback_version" ]; then
-            [ "$rollback_name" != forkop ] && continue
+            [ "$rollback_name" != "${FORKOP_BACKEND_PACKAGE:-forkop}" ] && continue
             fail "Cannot cache missing $rollback_name for rollback"
         fi
-        [ "$rollback_name" != luci-i18n-forkop-ru ] || UPDATE_HAD_I18N=1
-        [ "$rollback_name" != luci-app-forkop ] || UPDATE_HAD_APP=1
+        [ "$rollback_name" != "${FORKOP_I18N_PACKAGE:-luci-i18n-forkop-ru}" ] || UPDATE_HAD_I18N=1
+        [ "$rollback_name" != "${FORKOP_APP_PACKAGE:-luci-app-forkop}" ] || UPDATE_HAD_APP=1
         rollback_tag="$(printf '%s' "$rollback_version" | sed 's/_rc\([0-9][0-9]*\)$/-canary.\1/')"
         if ! rollback_release="$(printf '%s' "$rollback_catalog" | install_json_ucode release-catalog-entry "$rollback_tag")"; then
+            [ "${FORKOP_EDITION:-full}" = full ] || fail "Previous $rollback_name release is not available for safe rollback"
             # Original Forkop uses the same package names. Its immutable
             # archives have a separate catalog so mirror sync cannot replace
             # them with Forkop X packages carrying the same version number.
@@ -2459,8 +2506,8 @@ prepare_current_update_rollback() {
             msg "Caching original Forkop $rollback_version $rollback_name for rollback"
         fi
         case "$rollback_name" in
-            forkop) rollback_kind=backend ;;
-            luci-app-forkop) rollback_kind=app ;;
+            "${FORKOP_BACKEND_PACKAGE:-forkop}") rollback_kind=backend ;;
+            "${FORKOP_APP_PACKAGE:-luci-app-forkop}") rollback_kind=app ;;
             *) rollback_kind=i18n ;;
         esac
         rollback_url="$(printf '%s' "$rollback_release" | install_json_ucode release-asset-url "$rollback_kind" "$rollback_ext")"
@@ -2470,6 +2517,9 @@ prepare_current_update_rollback() {
         download_with_retry "$(mirror_asset_url "$rollback_url")" "$rollback_file" "$rollback_name rollback" ||
             fail "Cannot download previous $rollback_name package"
         verify_download_sha256 "$rollback_file" "$rollback_hash" "$rollback_name rollback"
+        if [ "${FORKOP_EDITION:-full}" = lite ]; then
+            verify_lite_release_package "$rollback_file" "$rollback_name" "$rollback_version"
+        fi
         printf '%s\t%s\t%s\n' "$rollback_name" "$rollback_version" "$rollback_file" >> "$UPDATE_ROLLBACK_MANIFEST"
     done
     cp "${FORKOP_INSTALLER_BACKUP_DIR:-/etc/forkop-backups}/configuration.tar.gz" "$TMP_DIR/rollback/configuration.tar.gz" ||
@@ -2547,11 +2597,11 @@ rollback_current_update() {
         else
             opkg_with_lock_retry install --force-overwrite --force-reinstall --force-downgrade "$@" || rollback_ok=0
         fi
-        if [ "$UPDATE_HAD_I18N" -eq 0 ] && pkg_is_installed luci-i18n-forkop-ru; then
-            pkg_remove_name luci-i18n-forkop-ru || rollback_ok=0
+        if [ "$UPDATE_HAD_I18N" -eq 0 ] && pkg_is_installed "${FORKOP_I18N_PACKAGE:-luci-i18n-forkop-ru}"; then
+            pkg_remove_name "${FORKOP_I18N_PACKAGE:-luci-i18n-forkop-ru}" || rollback_ok=0
         fi
-        if [ "$UPDATE_HAD_APP" -eq 0 ] && pkg_is_installed luci-app-forkop; then
-            pkg_remove_name luci-app-forkop || rollback_ok=0
+        if [ "$UPDATE_HAD_APP" -eq 0 ] && pkg_is_installed "${FORKOP_APP_PACKAGE:-luci-app-forkop}"; then
+            pkg_remove_name "${FORKOP_APP_PACKAGE:-luci-app-forkop}" || rollback_ok=0
         fi
         while IFS="$(printf '\t')" read -r rollback_name rollback_version rollback_file; do
             [ "$(installed_forkop_package_version "$rollback_name")" = "$rollback_version" ] || rollback_ok=0
@@ -2636,7 +2686,7 @@ detect_installer_language() {
     luci_lang="$(get_luci_main_lang)"
 
     INSTALLER_LANG="en"
-    if pkg_is_installed "luci-i18n-forkop-ru"; then
+    if pkg_is_installed "$FORKOP_I18N_PACKAGE"; then
         INSTALLER_LANG="ru"
         return 0
     fi
@@ -2653,7 +2703,7 @@ get_luci_main_lang() {
 }
 
 fetch_forkop_latest_release_json() {
-    response="$(http_get "$MIRROR_BASE_URL/forkop/updates/${FORKOP_CHANNEL}.json" 2>/dev/null || true)"
+    response="$(http_get "$MIRROR_BASE_URL$FORKOP_RELEASE_PATH/${FORKOP_CHANNEL}.json" 2>/dev/null || true)"
     [ -n "$response" ] || fail "Failed to query Forkop release metadata from $MIRROR_BASE_URL"
     printf '%s' "$response"
 }
@@ -2688,7 +2738,9 @@ resolve_forkop_release() {
     [ "$PKG_IS_APK" -eq 1 ] && asset_ext="apk"
 
     if [ -n "${1:-}" ]; then
-        FORKOP_RELEASE_JSON="$(http_get "$MIRROR_BASE_URL/forkop/updates/releases/$1/release.json")" ||
+        local archive=releases
+        case "$1" in *-canary.*) archive=canary/releases ;; esac
+        FORKOP_RELEASE_JSON="$(http_get "$MIRROR_BASE_URL$FORKOP_RELEASE_PATH/$archive/$1/release.json")" ||
             fail "Failed to query the archived Forkop $1 release"
     else
         FORKOP_RELEASE_JSON="$(fetch_forkop_latest_release_json)" || exit 1
@@ -2697,24 +2749,32 @@ resolve_forkop_release() {
     [ -n "$FORKOP_RELEASE_TAG" ] || fail "Failed to detect the Forkop release tag"
     [ -z "${1:-}" ] || [ "$FORKOP_RELEASE_TAG" = "$1" ] ||
         fail "The archived Forkop release does not match $1"
+    if [ "$FORKOP_EDITION" = lite ] && [ -z "${1:-}" ]; then
+        case "$FORKOP_CHANNEL:$FORKOP_RELEASE_TAG" in
+            stable:*-canary.*) fail "Received a canary release from the Lite stable channel" ;;
+            canary:*-canary.*|stable:*) ;;
+            *) fail "Received a stable release from the Lite canary channel" ;;
+        esac
+    fi
 
-    resolve_release_asset backend forkop
+    resolve_release_asset backend "$FORKOP_BACKEND_PACKAGE"
     FORKOP_BACKEND_URL="$RELEASE_ASSET_URL"
     FORKOP_BACKEND_SHA256="$RELEASE_ASSET_SHA256"
     FORKOP_BACKEND_NAME="$(basename "$FORKOP_BACKEND_URL")"
 
-    resolve_release_asset app luci-app-forkop
+    resolve_release_asset app "$FORKOP_APP_PACKAGE"
     FORKOP_APP_URL="$RELEASE_ASSET_URL"
     FORKOP_APP_SHA256="$RELEASE_ASSET_SHA256"
     FORKOP_APP_NAME="$(basename "$FORKOP_APP_URL")"
 
     # The Russian package is always installed; LuCI keeps its own language.
-    resolve_release_asset i18n luci-i18n-forkop-ru
+    resolve_release_asset i18n "$FORKOP_I18N_PACKAGE"
     FORKOP_I18N_URL="$RELEASE_ASSET_URL"
     FORKOP_I18N_SHA256="$RELEASE_ASSET_SHA256"
     FORKOP_I18N_NAME="$(basename "$FORKOP_I18N_URL")"
 
-    FORKOP_PACKAGE_VERSION="$(printf '%s\n' "$FORKOP_BACKEND_NAME" | sed 's/^forkop_//;s/\.ipk$//;s/\.apk$//')"
+    FORKOP_PACKAGE_VERSION="${FORKOP_BACKEND_NAME#"${FORKOP_BACKEND_PACKAGE}_"}"
+    FORKOP_PACKAGE_VERSION="${FORKOP_PACKAGE_VERSION%.*}"
 }
 
 sing_box_is_present() {
@@ -2806,7 +2866,7 @@ upgrade_forkop_with_pinned_xrust() {
     msg "Updating Forkop $FORKOP_RELEASE_TAG with Xrust $FORKOP_XRUST_VERSION"
     while :; do
         if ! forkop_component_action_in_progress; then
-            installed_release="$(installed_forkop_package_version forkop 2>/dev/null)" ||
+            installed_release="$(installed_forkop_package_version "${FORKOP_BACKEND_PACKAGE:-forkop}" 2>/dev/null)" ||
                 fail "Cannot determine the installed Forkop release for recovery"
             recovery_hook=""
             case "$installed_release" in
@@ -2924,8 +2984,8 @@ prepare_legacy_upgrade_recovery() (
 # verifies its hash and size against the same catalog.
 prepare_core_package_plan() {
     case "$SING_BOX_INSTALL_VARIANT" in
-        rust-x) core_package=rust-x; core_label=Xrust ;;
-        x) core_package=sing-box-x; core_label="sing-box X" ;;
+        rust-x) core_package="$FORKOP_CORE_PACKAGE"; core_catalog_path="$FORKOP_CORE_PATH"; core_label=Xrust ;;
+        x) core_package=sing-box-x; core_catalog_path=/forkop/sing-box-x; core_label="sing-box X" ;;
         *) return 0 ;;
     esac
     format=ipk
@@ -2934,10 +2994,10 @@ prepare_core_package_plan() {
     if [ -n "$FORKOP_XRUST_VERSION" ]; then
         core_catalog="releases/$FORKOP_XRUST_VERSION/manifest.json"
     fi
-    http_get "$MIRROR_BASE_URL/forkop/$core_package/$core_catalog" > "$TMP_DIR/core-catalog.json" ||
+    http_get "$MIRROR_BASE_URL$core_catalog_path/$core_catalog" > "$TMP_DIR/core-catalog.json" ||
         fail "Cannot read the $core_label mirror catalog"
     install_json_ucode core-package-plan "$core_package" "$(read_openwrt_release_value DISTRIB_ARCH)" "$format" "$MIRROR_BASE_URL" \
-        "$FORKOP_XRUST_VERSION" \
+        "$FORKOP_XRUST_VERSION" "$FORKOP_XRUST_REVISION" \
         < "$TMP_DIR/core-catalog.json" > "$TMP_DIR/core-plan.tsv" ||
         fail "$core_label is unavailable for this architecture in the Forkop mirror"
     IFS="$(printf '\t')" read -r core_url core_hash core_archive_bytes core_installed_bytes < "$TMP_DIR/core-plan.tsv"
@@ -2950,15 +3010,21 @@ prepare_core_package_plan() {
 }
 
 pinned_xrust_binary_matches() {
-    [ -x /usr/bin/xrust ] &&
-        [ "$(/usr/bin/xrust version | head -n 1)" = "xrust version $FORKOP_XRUST_VERSION" ]
+    local banner
+    [ -x /usr/bin/xrust ] && banner="$(/usr/bin/xrust version)" &&
+        [ "$(printf '%s\n' "$banner" | head -n 1)" = "xrust version $FORKOP_XRUST_VERSION" ] || return 1
+    if [ "$FORKOP_EDITION" = lite ]; then
+        printf '%s\n' "$banner" | grep -qx 'Edition: lite'
+    else
+        ! printf '%s\n' "$banner" | grep -qx 'Edition: lite'
+    fi
 }
 
 pinned_xrust_installed_version() {
-    installed_forkop_package_version rust-x
+    installed_forkop_package_version "$FORKOP_CORE_PACKAGE"
 }
 
-verify_pinned_xrust_package() (
+verify_package_identity() (
     archive="$1"
     if [ "$PKG_IS_APK" -eq 1 ]; then
         if apk verify "$archive" >/dev/null 2>&1; then
@@ -2985,21 +3051,39 @@ verify_pinned_xrust_package() (
             END { print name, version, arch }
         ')"
     else
-        identity="$( (tar -xzOf "$archive" ./control.tar.gz 2>/dev/null ||
-            tar -xzOf "$archive" control.tar.gz 2>/dev/null) |
-            tar -xzOf - control 2>/dev/null | awk '
+        control_archive() {
+            tar -xzOf "$archive" ./control.tar.gz 2>/dev/null ||
+                tar -xzOf "$archive" control.tar.gz 2>/dev/null
+        }
+        metadata="$(control_archive | tar -xzOf - control 2>/dev/null ||
+            control_archive | tar -xzOf - ./control 2>/dev/null)" || return 1
+        identity="$(printf '%s\n' "$metadata" | awk '
                 /^Package: / { name=$2 } /^Version: / { version=$2 }
                 /^Architecture: / { arch=$2 } END { print name, version, arch }
             ')"
     fi
-    [ "$identity" = "rust-x $core_package_version $core_package_arch" ]
+    [ "$identity" = "$2 $3 $4" ]
 )
+
+verify_pinned_xrust_package() {
+    verify_package_identity "$1" "$FORKOP_CORE_PACKAGE" "$core_package_version" "$core_package_arch"
+}
+
+verify_lite_release_package() {
+    local package_version="$3" package_arch=all
+    if [ "$PKG_IS_APK" -eq 1 ]; then
+        package_arch=noarch
+        package_version="$(printf '%s\n' "$package_version" | sed 's/-canary[.]\([0-9][0-9]*\)$/_rc\1/')"
+    fi
+    verify_package_identity "$1" "$2" "$package_version" "$package_arch" ||
+        fail "The $2 archive does not match $package_version ($package_arch)"
+}
 
 set_xrust_package_identity() {
     local core_filename="${core_url##*/}"
-    core_package_version="${core_filename#rust-x_}"
+    core_package_version="${core_filename#"${FORKOP_CORE_PACKAGE}_"}"
     core_package_version="${core_package_version%%_*}"
-    core_package_arch="${core_filename#"rust-x_${core_package_version}_"}"
+    core_package_arch="${core_filename#"${FORKOP_CORE_PACKAGE}_${core_package_version}_"}"
     core_package_arch="${core_package_arch%.*}"
 }
 
@@ -3014,7 +3098,7 @@ download_xrust_archive() {
 
 stage_fresh_pinned_xrust() {
     set_xrust_package_identity
-    if pkg_is_installed rust-x; then
+    if pkg_is_installed "$FORKOP_CORE_PACKAGE"; then
         [ "$(pinned_xrust_installed_version)" = "$core_package_version" ] && pinned_xrust_binary_matches ||
             fail "The existing standalone Xrust installation must be $core_package_version for this Forkop release."
         CORE_PACKAGE_SPACE_KB=0
@@ -3035,14 +3119,14 @@ install_repair_xrust_archive() {
         if ! apk add --no-network --allow-untrusted --force-reinstall "$1" </dev/null; then
             # APK also counts failures already recorded for other packages.
             # Require a clean record for this exact package before accepting the transaction.
-            awk -v version="$2" '
-                /^P:/ { target = ($0 == "P:rust-x"); matching = 0 }
+            awk -v version="$2" -v package="$FORKOP_CORE_PACKAGE" '
+                /^P:/ { target = ($0 == "P:" package); matching = 0 }
                 target && /^V:/ { matching = ($0 == "V:" version); found += matching }
                 target && /^f:/ && $0 !~ /^f:S?$/ { broken = 1 }
                 /^$/ { target = 0 }
                 END { exit !(found == 1 && !broken) }
             ' "${FORKOP_APK_DB_PATH:-/lib/apk/db/installed}" || return 1
-            warn "APK reported an error. The requested rust-x package is installed without APK failure flags."
+            warn "APK reported an error. The requested $FORKOP_CORE_PACKAGE package is installed without APK failure flags."
         fi
     else
         opkg_with_lock_retry --force-reinstall --force-downgrade install "$1" </dev/null
@@ -3058,7 +3142,7 @@ rollback_xrust_repair() {
             warn "Restored the previous rust-x package $REPAIR_XRUST_PREVIOUS"
             return 0
         fi
-    elif ! pkg_is_installed rust-x || pkg_remove_name rust-x; then
+    elif ! pkg_is_installed "$FORKOP_CORE_PACKAGE" || pkg_remove_name "$FORKOP_CORE_PACKAGE"; then
         return 0
     fi
     UPDATE_ROLLBACK_FAILED=1
@@ -3071,8 +3155,8 @@ stage_xrust_repair_rollback() {
     printf '%s\n' "$REPAIR_XRUST_PREVIOUS" | grep -Eq '^[0-9]+[.][0-9]+[.][0-9]+-r?[1-9][0-9]*$' ||
         fail "Cannot identify the previously installed rust-x package"
     rollback_release="${REPAIR_XRUST_PREVIOUS%-*}"
-    http_get "$MIRROR_BASE_URL/forkop/rust-x/releases/$rollback_release/manifest.json" > "$TMP_DIR/repair-rollback.json" &&
-        install_json_ucode core-package-plan rust-x "$repair_arch" "$repair_format" "$MIRROR_BASE_URL" \
+    http_get "$MIRROR_BASE_URL$FORKOP_CORE_PATH/releases/$rollback_release/manifest.json" > "$TMP_DIR/repair-rollback.json" &&
+        install_json_ucode core-package-plan "$FORKOP_CORE_PACKAGE" "$repair_arch" "$repair_format" "$MIRROR_BASE_URL" \
             < "$TMP_DIR/repair-rollback.json" > "$TMP_DIR/repair-rollback.tsv" ||
         fail "Cannot stage the exact installed Xrust package for rollback"
     IFS="$(printf '\t')" read -r core_url core_hash core_archive_bytes _ < "$TMP_DIR/repair-rollback.tsv"
@@ -3089,7 +3173,7 @@ stage_xrust_repair_rollback() {
 
 installed_native_forkop_tag() {
     local tag
-    tag="$(installed_forkop_package_version forkop)" || return 1
+    tag="$(installed_forkop_package_version "$FORKOP_BACKEND_PACKAGE")" || return 1
     tag="$(printf '%s\n' "$tag" | sed 's/_rc\([0-9][0-9]*\)$/-canary.\1/')"
     printf '%s\n' "$tag" | grep -Eq '^3[.][0-9]+[.][0-9]+(-canary[.][0-9]+)?$' || return 1
     printf '%s\n' "$tag"
@@ -3102,15 +3186,15 @@ xrust_pin_for_installed_release() {
         3.*) release_archive=releases ;;
         *) return 1 ;;
     esac
-    release_json="$(http_get "$MIRROR_BASE_URL/forkop/updates/$release_archive/$tag/release.json")" || return 1
+    release_json="$(http_get "$MIRROR_BASE_URL$FORKOP_RELEASE_PATH/$release_archive/$tag/release.json")" || return 1
     [ "$(printf '%s' "$release_json" | install_json_ucode release-tag)" = "$tag" ] || return 1
-    printf '%s' "$release_json" | install_json_ucode release-xrust-version
+    printf '%s' "$release_json" | install_json_ucode "${2:-release-xrust-version}"
 }
 
 forkop_needs_xrust_repair() {
-    local tag installed_core plan format=ipk FORKOP_XRUST_VERSION
+    local tag installed_core plan format=ipk FORKOP_XRUST_VERSION FORKOP_XRUST_REVISION=""
     local core_url core_package_version core_package_arch MIRROR_BASE_URL="${MIRROR_BASE_URL%/}"
-    pkg_is_installed forkop || return 1
+    pkg_is_installed "$FORKOP_BACKEND_PACKAGE" || return 1
     tag="$(installed_native_forkop_tag)" || return 1
     installed_core="$(pinned_xrust_installed_version)" || return 1
     FORKOP_XRUST_VERSION="${installed_core%-*}"
@@ -3122,11 +3206,14 @@ forkop_needs_xrust_repair() {
     # coordinates the service stop and recovery across both packages.
     "${FORKOP_INSTALLER_INIT:-/etc/init.d/forkop}" status >/dev/null 2>&1 && return 1
     FORKOP_XRUST_VERSION="$(xrust_pin_for_installed_release "$tag")" && [ -n "$FORKOP_XRUST_VERSION" ] || return 1
+    if [ "$FORKOP_EDITION" = lite ]; then
+        FORKOP_XRUST_REVISION="$(xrust_pin_for_installed_release "$tag" release-xrust-revision)" || return 1
+    fi
     [ "${installed_core%-*}" = "$FORKOP_XRUST_VERSION" ] || return 0
     [ "$PKG_IS_APK" -eq 0 ] || format=apk
-    plan="$(http_get "$MIRROR_BASE_URL/forkop/rust-x/releases/$FORKOP_XRUST_VERSION/manifest.json" |
-        install_json_ucode core-package-plan rust-x "$(read_openwrt_release_value DISTRIB_ARCH)" "$format" \
-            "$MIRROR_BASE_URL" "$FORKOP_XRUST_VERSION")" || return 1
+    plan="$(http_get "$MIRROR_BASE_URL$FORKOP_CORE_PATH/releases/$FORKOP_XRUST_VERSION/manifest.json" |
+        install_json_ucode core-package-plan "$FORKOP_CORE_PACKAGE" "$(read_openwrt_release_value DISTRIB_ARCH)" "$format" \
+            "$MIRROR_BASE_URL" "$FORKOP_XRUST_VERSION" "$FORKOP_XRUST_REVISION")" || return 1
     IFS="$(printf '\t')" read -r core_url _ <<EOF
 $plan
 EOF
@@ -3217,6 +3304,10 @@ repair_xrust() {
     FORKOP_RELEASE_TAG="$repair_tag"
     FORKOP_XRUST_VERSION="$(xrust_pin_for_installed_release "$repair_tag")" &&
         [ -n "$FORKOP_XRUST_VERSION" ] || fail "Cannot read the exact Xrust pin for installed Forkop $repair_tag"
+    if [ "$FORKOP_EDITION" = lite ]; then
+        FORKOP_XRUST_REVISION="$(xrust_pin_for_installed_release "$repair_tag" release-xrust-revision)" ||
+            fail "Cannot read the exact Xrust Lite package revision for installed Forkop $repair_tag"
+    fi
     SING_BOX_INSTALL_VARIANT=rust-x
     prepare_core_package_plan
     set_xrust_package_identity
@@ -3392,7 +3483,7 @@ detect_legacy_installation() {
 detect_install_mode() {
     if [ "$FORKOP_LEGACY_DETECTED" -eq 1 ]; then
         INSTALL_MODE="legacy"
-    elif pkg_is_installed "forkop"; then
+    elif pkg_is_installed "$FORKOP_BACKEND_PACKAGE"; then
         INSTALL_MODE="update"
     else
         INSTALL_MODE="clean"
@@ -3485,7 +3576,7 @@ remove_legacy_backup() {
 decide_i18n_installation() {
     detect_installer_language
 
-    if pkg_is_installed "luci-i18n-forkop-ru"; then
+    if pkg_is_installed "$FORKOP_I18N_PACKAGE"; then
         msg "$(installer_text i18n_installed)"
         return 0
     fi
@@ -3502,11 +3593,18 @@ download_forkop_packages() {
     download_with_retry "$FORKOP_APP_URL" "$FORKOP_APP_FILE" "$FORKOP_APP_NAME" || fail "Failed to download $FORKOP_APP_NAME"
     verify_download_sha256 "$FORKOP_BACKEND_FILE" "$FORKOP_BACKEND_SHA256" "$FORKOP_BACKEND_NAME"
     verify_download_sha256 "$FORKOP_APP_FILE" "$FORKOP_APP_SHA256" "$FORKOP_APP_NAME"
+    if [ "$FORKOP_EDITION" = lite ]; then
+        verify_lite_release_package "$FORKOP_BACKEND_FILE" "$FORKOP_BACKEND_PACKAGE" "$FORKOP_RELEASE_TAG"
+        verify_lite_release_package "$FORKOP_APP_FILE" "$FORKOP_APP_PACKAGE" "$FORKOP_RELEASE_TAG"
+    fi
 
     if [ -n "$FORKOP_I18N_URL" ]; then
         FORKOP_I18N_FILE="$TMP_DIR/$FORKOP_I18N_NAME"
         download_with_retry "$FORKOP_I18N_URL" "$FORKOP_I18N_FILE" "$FORKOP_I18N_NAME" || fail "Failed to download $FORKOP_I18N_NAME"
         verify_download_sha256 "$FORKOP_I18N_FILE" "$FORKOP_I18N_SHA256" "$FORKOP_I18N_NAME"
+        if [ "$FORKOP_EDITION" = lite ]; then
+            verify_lite_release_package "$FORKOP_I18N_FILE" "$FORKOP_I18N_PACKAGE" "$FORKOP_RELEASE_TAG"
+        fi
     fi
 }
 
@@ -3531,8 +3629,8 @@ preinstall_release_dependencies() {
     }
     # apk: "(1/2) Installing flock (2.40-r1)"; opkg: "Installing flock (2.40-1) to root..."
     for dependency in $(sed -n -E 's/^(\([0-9]+\/[0-9]+\) )?Installing ([A-Za-z0-9][A-Za-z0-9._+-]*) \(.*/\2/p' "$dependency_check" | sort -u); do
-        case "$dependency" in forkop|luci-app-forkop|luci-i18n-forkop-ru) continue ;; esac
-        if [ "$dependency" = "rust-x" ] && [ -n "$XRUST_PACKAGE_FILE" ]; then
+        case "$dependency" in "$FORKOP_BACKEND_PACKAGE"|"$FORKOP_APP_PACKAGE"|"$FORKOP_I18N_PACKAGE") continue ;; esac
+        if [ "$dependency" = "$FORKOP_CORE_PACKAGE" ] && [ -n "$XRUST_PACKAGE_FILE" ]; then
             continue
         fi
         msg "Installing new Forkop dependency before stopping Forkop: $dependency"
@@ -3619,6 +3717,7 @@ main() {
     parse_args "$@"
     check_root
     acquire_installer_claim || { warn "Cannot acquire the Forkop installer lock. Check for another running installer."; exit 1; }
+    check_edition
     normalize_mirror_base_url
     export FORKOP_MIRROR_BASE_URL="$MIRROR_BASE_URL"
     init_tmp_dir
@@ -3633,7 +3732,7 @@ main() {
     check_system
     configure_package_mirror
 
-    detect_legacy_installation
+    [ "$FORKOP_EDITION" = lite ] || detect_legacy_installation
     detect_install_mode
     decide_i18n_installation
     select_sing_box_installation
@@ -3644,20 +3743,26 @@ main() {
     resolve_forkop_release
     FORKOP_XRUST_VERSION="$(printf '%s' "$FORKOP_RELEASE_JSON" | install_json_ucode release-xrust-version 2>/dev/null)" ||
         fail "Missing or invalid Xrust version for Forkop $FORKOP_RELEASE_TAG"
+    if [ "$FORKOP_EDITION" = lite ]; then
+        FORKOP_XRUST_REVISION="$(printf '%s' "$FORKOP_RELEASE_JSON" | install_json_ucode release-xrust-revision)" ||
+            fail "Missing or invalid Xrust Lite package revision for Forkop $FORKOP_RELEASE_TAG"
+    fi
     if [ -n "$FORKOP_XRUST_VERSION" ]; then
         if [ "$INSTALL_MODE" != "clean" ]; then
             needs_bridge=1
             if [ "$INSTALL_MODE" = "update" ]; then
-                installed_release="$(installed_forkop_package_version forkop 2>/dev/null)" ||
+                installed_release="$(installed_forkop_package_version "$FORKOP_BACKEND_PACKAGE" 2>/dev/null)" ||
                     fail "Cannot determine the installed Forkop release"
                 needs_bridge="$(install_json_ucode release-before-bridge "$installed_release" "$FORKOP_BRIDGE_VERSION")" ||
                     fail "Cannot determine the upgrade path for installed Forkop $installed_release"
             fi
             if [ "$needs_bridge" = 1 ]; then
+                [ "$FORKOP_EDITION" = full ] || fail "Cannot migrate legacy installations to Forkop X Lite"
                 install_forkop_upgrade_bridge || exit 1
                 INSTALL_MODE=update
             fi
             upgrade_forkop_with_pinned_xrust
+            [ "$FORKOP_EDITION" != lite ] || persist_release_channel
             return 0
         fi
         SING_BOX_INSTALL_VARIANT="rust-x"
@@ -3681,6 +3786,35 @@ main() {
         esac
     fi
     install_resolved_forkop_release
+}
+
+check_edition() {
+    local package
+    if [ "$FORKOP_EDITION" = lite ]; then
+        case "$(read_openwrt_release_value DISTRIB_ARCH)" in
+            aarch64|aarch64_generic|aarch64_cortex-a53|aarch64_cortex-a73) ;;
+            *) fail "Forkop X Lite is available for supported ARM64 OpenWrt architectures" ;;
+        esac
+        for package in forkop luci-app-forkop luci-i18n-forkop-ru rust-x "$LEGACY_BACKEND_PACKAGE"; do
+            if pkg_is_installed "$package"; then
+                fail "Remove the existing $package installation before installing Forkop X Lite"
+            fi
+        done
+        if [ -e "/etc/config/$LEGACY_BACKEND_PACKAGE" ] || [ -e "/etc/config/$LEGACY_CONFIG_PACKAGE_ALT" ]; then
+            fail "Forkop X Lite cannot import an existing legacy installation"
+        fi
+        if ! pkg_is_installed "$FORKOP_BACKEND_PACKAGE" &&
+            { [ -e "${FORKOP_INSTALLER_BIN:-/usr/bin/forkop}" ] || [ -e "${FORKOP_INSTALLER_INIT:-/etc/init.d/forkop}" ] ||
+                [ -e "${FORKOP_INSTALLER_CONFIG_DIR:-/etc/config}/forkop" ]; }; then
+            fail "Existing Forkop files have no owning Lite package. Back up the configuration and remove the old installation first."
+        fi
+    else
+        for package in forkop-lite luci-app-forkop-lite luci-i18n-forkop-lite-ru rust-x-lite; do
+            if pkg_is_installed "$package"; then
+                fail "Remove the existing $package installation before installing Forkop X"
+            fi
+        done
+    fi
 }
 
 install_forkop_upgrade_bridge() (
@@ -3716,14 +3850,14 @@ install_resolved_forkop_release() {
     ensure_flash_space
     preinstall_release_dependencies
     if [ -n "$FORKOP_XRUST_VERSION" ]; then
-        for fresh_package in luci-i18n-forkop-ru luci-app-forkop forkop; do
+        for fresh_package in "$FORKOP_I18N_PACKAGE" "$FORKOP_APP_PACKAGE" "$FORKOP_BACKEND_PACKAGE"; do
             if pkg_is_installed "$fresh_package"; then
                 fail "Unexpected existing $fresh_package package on a fresh Forkop install"
             fi
         done
-        FRESH_PINNED_PACKAGES="luci-i18n-forkop-ru luci-app-forkop forkop"
+        FRESH_PINNED_PACKAGES="$FORKOP_I18N_PACKAGE $FORKOP_APP_PACKAGE $FORKOP_BACKEND_PACKAGE"
         if [ -n "$XRUST_PACKAGE_FILE" ]; then
-            FRESH_PINNED_PACKAGES="$FRESH_PINNED_PACKAGES rust-x"
+            FRESH_PINNED_PACKAGES="$FRESH_PINNED_PACKAGES $FORKOP_CORE_PACKAGE"
             pkg_install_files "$XRUST_PACKAGE_FILE" || fail "Failed to install the pinned Xrust package"
             [ "$(pinned_xrust_installed_version)" = "$core_package_version" ] && pinned_xrust_binary_matches ||
                 fail "Installed Xrust does not match Forkop $FORKOP_RELEASE_TAG"
@@ -3741,6 +3875,16 @@ install_resolved_forkop_release() {
         install_backend_package
     fi
     install_ui_packages
+    if [ "$FORKOP_EDITION" = lite ]; then
+        local expected="$FORKOP_RELEASE_TAG"
+        if [ "$PKG_IS_APK" -eq 1 ]; then
+            expected="$(printf '%s\n' "$expected" | sed 's/-canary[.]\([0-9][0-9]*\)$/_rc\1/')"
+        fi
+        for package in "$FORKOP_BACKEND_PACKAGE" "$FORKOP_APP_PACKAGE" "$FORKOP_I18N_PACKAGE"; do
+            [ "$(installed_forkop_package_version "$package")" = "$expected" ] ||
+                fail "Installed $package does not match the requested Lite release"
+        done
+    fi
     if [ -n "${1:-}" ]; then
         for bridge_package in forkop luci-app-forkop luci-i18n-forkop-ru; do
             [ "$(installed_forkop_package_version "$bridge_package")" = "$1" ] ||

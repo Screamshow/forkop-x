@@ -626,7 +626,7 @@ function dnsmasq_has_forkop_managed_state() {
 }
 
 function validate_start_config() {
-    if (module_status(LIB_DIR + "/service/proxy_transport.uc", [ "prepare" ]) != 0) {
+    if (!constants.FORKOP_LITE && module_status(LIB_DIR + "/service/proxy_transport.uc", [ "prepare" ]) != 0) {
         log_message("Cannot protect Connection transport from zapret; runtime apply refused", "fatal");
         return 1;
     }
@@ -2493,8 +2493,8 @@ function uninstall() {
         command_success_from_args([ canonical_service, "disable" ]);
     dnsmasq_restore_fail_safe();
 
-    package_manager_remove_if_installed("luci-i18n-forkop-ru");
-    package_manager_remove_if_installed("luci-app-forkop");
+    package_manager_remove_if_installed(constants.FORKOP_I18N_PACKAGE);
+    package_manager_remove_if_installed(constants.FORKOP_LUCI_PACKAGE);
 
     command_success_from_args([ "rm", "-rf", "/usr/lib/forkop" ]);
     // The precompiled copy of the library the sources above fed.  It can no

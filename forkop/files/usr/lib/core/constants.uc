@@ -32,6 +32,14 @@ function constants_map() {
     let c = {};
 
     c.FORKOP_VERSION = env("FORKOP_VERSION", "__COMPILED_VERSION_VARIABLE__");
+    c.FORKOP_EDITION = "__COMPILED_EDITION_VARIABLE__" == "lite" ? "lite" : "full";
+    c.FORKOP_LITE = c.FORKOP_EDITION == "lite";
+    c.FORKOP_PACKAGE = c.FORKOP_LITE ? "forkop-lite" : "forkop";
+    c.FORKOP_LUCI_PACKAGE = c.FORKOP_LITE ? "luci-app-forkop-lite" : "luci-app-forkop";
+    c.FORKOP_I18N_PACKAGE = c.FORKOP_LITE ? "luci-i18n-forkop-lite-ru" : "luci-i18n-forkop-ru";
+    c.XRUST_PACKAGE = c.FORKOP_LITE ? "rust-x-lite" : "rust-x";
+    c.FORKOP_RELEASE_PATH = c.FORKOP_LITE ? "/forkop/lite/updates" : "/forkop/updates";
+    c.XRUST_RELEASE_PATH = c.FORKOP_LITE ? "/forkop/lite/rust-x" : "/forkop/rust-x";
     c.FORKOP_CONFIG_NAME = env("FORKOP_CONFIG_NAME", "forkop");
     c.FORKOP_CONFIG = env("FORKOP_CONFIG", "/etc/config/" + c.FORKOP_CONFIG_NAME);
     c.FORKOP_BIN = env("FORKOP_BIN", "/usr/bin/forkop");

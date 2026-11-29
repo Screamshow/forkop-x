@@ -233,6 +233,10 @@ function command_spec(command) {
 
 function run_spec(command, spec, user_args) {
     let module = module_path(spec[0]);
+    if (spec[0] == "tailscale/action.uc" && !file_readable(module)) {
+        warn("Native Tailscale is unavailable in this build\n");
+        return 1;
+    }
     if (!file_readable(module)) {
         warn("Error: required file '", module, "' is missing or not readable\n");
         restore_dnsmasq_failsafe_on_loader_failure(command);

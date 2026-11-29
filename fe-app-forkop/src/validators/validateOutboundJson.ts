@@ -1,3 +1,4 @@
+import { IS_FORKOP_LITE } from '../constants';
 import { ValidationResult } from './types';
 
 const SERVER_OUTBOUND_TYPES = new Set([
@@ -40,6 +41,17 @@ function validateOutbounds(value: unknown): boolean {
   );
 }
 
+function usesXhttpHttp3(transport: Record<string, unknown>, tls: unknown) {
+  const params = transport.quic_params;
+  if (isPlainObject(params) && Object.keys(params).length > 0) return true;
+  if (!isPlainObject(tls) || tls.enabled !== true) return false;
+  if (isPlainObject(tls.reality) && tls.reality.enabled === true) return false;
+  return (
+    tls.alpn === 'h3' ||
+    (Array.isArray(tls.alpn) && tls.alpn.length === 1 && tls.alpn[0] === 'h3')
+  );
+}
+
 export function validateOutboundJson(
   value: string,
   usedTags: string[] = [],
@@ -76,6 +88,24 @@ export function validateOutboundJson(
   }
 
   const type = parsed.type.trim().toLowerCase();
+
+  if (IS_FORKOP_LITE) {
+    if (type === 'masque' || type === 'tailscale') {
+      return invalid(_('Unsupported outbound type'));
+    }
+    const transport = parsed.transport;
+    if (isPlainObject(transport) && transport.type === 'xhttp') {
+      const download = transport.download_settings;
+      if (
+        usesXhttpHttp3(transport, parsed.tls) ||
+        (isPlainObject(download) &&
+          isPlainObject(download.transport) &&
+          usesXhttpHttp3(download.transport, download.tls))
+      ) {
+        return invalid(_('XHTTP over HTTP/3 is unavailable in Xrust Lite'));
+      }
+    }
+  }
 
   if (
     (type === 'selector' || type === 'urltest') &&

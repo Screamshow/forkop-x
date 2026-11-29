@@ -6,17 +6,21 @@ verify_forkop_pin() {
     pin="@XRUST_VERSION@"
     revision="@XRUST_REVISION@"
     expected_forkop="@FORKOP_VERSION@"
+    core_package="rust-x"
+    if [ "@FORKOP_EDITION@" = lite ]; then
+        core_package="rust-x-lite"
+    fi
     if [ -r "$root/lib/apk/db/installed" ] || { [ -z "$root" ] && command -v apk >/dev/null 2>&1; }; then
         expected_core="$pin-r$revision"
-        installed="$(awk -F: '
+        installed="$(awk -F: -v want="$core_package" '
             /^P:/ { package = $2 }
-            /^V:/ && package == "rust-x" { print $2; exit }
+            /^V:/ && package == want { print $2; exit }
         ' "$root/lib/apk/db/installed" 2>/dev/null)"
     else
         expected_core="$pin-$revision"
-        installed="$(awk -F '\n' '
+        installed="$(awk -F '\n' -v want="$core_package" '
             BEGIN { RS = "" }
-            /(^|\n)Package: rust-x(\n|$)/ && /(^|\n)Status: [^\n]* installed(\n|$)/ {
+            $0 ~ ("(^|\n)Package: " want "(\n|$)") && /(^|\n)Status: [^\n]* installed(\n|$)/ {
                 for (i = 1; i <= NF; i++) if ($i ~ /^Version: /) {
                     sub(/^Version: /, "", $i); print $i; exit
                 }
@@ -27,7 +31,11 @@ verify_forkop_pin() {
     if [ "$installed" = "$expected_core" ] &&
         banner="$("$root/usr/bin/xrust" version 2>/dev/null)" &&
         [ "$(printf '%s\n' "$banner" | head -n 1)" = "xrust version $pin" ]; then
-        return 0
+        if [ "$core_package" = rust-x-lite ]; then
+            printf '%s\n' "$banner" | grep -qx 'Edition: lite' && return 0
+        else
+            printf '%s\n' "$banner" | grep -qx 'Edition: lite' || return 0
+        fi
     fi
 
     # APK may run the Forkop hook before unpacking the core in a rollback.
@@ -37,7 +45,9 @@ verify_forkop_pin() {
         return 0
     fi
 
-    printf '%s\n' "Forkop 3 requires native Xrust $expected_core. Run the official Forkop installer to upgrade the packages together: https://mirror.51343.ru/forkop/install.sh" >&2
+    installer="https://mirror.51343.ru/forkop/install.sh"
+    [ "$core_package" != rust-x-lite ] || installer="https://mirror.51343.ru/forkop/install-lite.sh"
+    printf '%s\n' "Forkop 3 requires $core_package $expected_core. Run the official Forkop installer to upgrade the packages together: $installer" >&2
     # opkg has already run the old prerm. Its abort path does not run postinst.
     if [ "${PKG_UPGRADE:-}" = 1 ] && [ "${1:-}" = upgrade ] && [ -x "$root/usr/bin/forkop" ]; then
         FORKOP_LIB="$root/usr/lib/forkop" "$root/usr/bin/forkop" package_postinst ||

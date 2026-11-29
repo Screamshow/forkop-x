@@ -1,6 +1,7 @@
 #!/usr/bin/env ucode
 
 let fs = require("fs");
+let constants = require("core.constants");
 let xrust = require("xrust.binary");
 let locks = require("core.locks");
 let process_memory = require("core.process_memory");
@@ -17,9 +18,9 @@ const SERVICE_NAME = getenv("FORKOP_SERVICE_NAME") || "forkop";
 // not installed and simply adds nothing.
 const TAILSCALE_SERVICE_NAME = "forkop-tailscale";
 const TORRSERVER_SERVICE_NAME = "forkop-torrserver-direct";
-const CORE_SERVICE_NAMES = [ xrust.SERVICE_NAME, TAILSCALE_SERVICE_NAME ];
+const CORE_SERVICE_NAMES = constants.FORKOP_LITE ? [ xrust.SERVICE_NAME ] : [ xrust.SERVICE_NAME, TAILSCALE_SERVICE_NAME ];
 // Forkop's own workers, each in a procd service of its own.
-const FORKOP_SERVICE_NAMES = [ SERVICE_NAME, TORRSERVER_SERVICE_NAME ];
+const FORKOP_SERVICE_NAMES = constants.FORKOP_LITE ? [ SERVICE_NAME ] : [ SERVICE_NAME, TORRSERVER_SERVICE_NAME ];
 const STATE_UC = LIB_DIR + "/service/state.uc";
 const UI_UC = LIB_DIR + "/service/ui.uc";
 const STATE_DIR = getenv("FORKOP_UI_STATE_DIR") || "/var/run/forkop/ui-state";
@@ -365,7 +366,8 @@ function ui_state_json() {
             }
         },
         capabilities: {
-            xrust_tailscale: arg_number(ARGV[11])
+            forkop_lite: constants.FORKOP_LITE ? 1 : 0,
+            xrust_tailscale: constants.FORKOP_LITE ? 0 : arg_number(ARGV[11])
         },
         actions: action_state
     });
@@ -947,7 +949,9 @@ function sing_box_version_info() {
 function capability_flags() {
     let info = sing_box_version_info();
     return {
-        xrust_tailscale: info != null && match(info.tags, /(^|[,: \t])with_tailscale([, \t]|$)/) != null ? 1 : 0,
+        forkop_lite: constants.FORKOP_LITE ? 1 : 0,
+        xrust_tailscale: !constants.FORKOP_LITE && info != null &&
+            match(info.tags, /(^|[,: \t])with_tailscale([, \t]|$)/) != null ? 1 : 0,
         xrust_bittorrent_direct: info != null &&
             match(info.features, /(^|[, \t])sniff[.]bittorrent-extended([, \t]|$)/) != null ? 1 : 0
     };
@@ -1043,10 +1047,10 @@ function current_ui_state_json() {
             // The two totals above stay totals; these break out the share of
             // each that belongs to a service the dashboard names separately.
             // Disabled optional modules have no row; enabled failures remain visible.
-            tailscale: process_memory.optional_services_state(
+            tailscale: constants.FORKOP_LITE ? null : process_memory.optional_services_state(
                 procd_services, TAILSCALE_SERVICE_NAME, "/proc",
                 fs.stat("/etc/forkop-tailscale/enabled") != null),
-            torrserver_direct: process_memory.optional_services_state(
+            torrserver_direct: constants.FORKOP_LITE ? null : process_memory.optional_services_state(
                 procd_services, TORRSERVER_SERVICE_NAME, "/proc",
                 trim(as_string(uci_core.get(CONFIG_NAME + ".settings.torrserver_direct_enabled"))) == "1")
         },

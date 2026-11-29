@@ -3181,3 +3181,9 @@ msgstr ""
 
 msgid "Forkop X installation failed"
 msgstr ""
+
+msgid "Unsupported outbound type"
+msgstr ""
+
+msgid "XHTTP over HTTP/3 is unavailable in Xrust Lite"
+msgstr ""

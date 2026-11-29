@@ -3,6 +3,7 @@
 let fs = require("fs");
 let xrust = require("xrust.binary");
 let common = require("core.common");
+let constants = require("core.constants");
 let core_ip = require("core.ip");
 let uci_core = require("core.uci");
 let rule_config = require("config.rule");
@@ -778,7 +779,7 @@ function nft_create_runtime_base(table, localv4_set, common_set, port_set, ip_po
 
     // Native Rust X exit clients use the same classifiers as LAN clients.
     // Rebuild membership with each nft candidate; never persist it in UCI.
-    if (fs.stat('/etc/forkop-tailscale/enabled') && fs.stat('/etc/forkop-tailscale/exit-enabled') &&
+    if (!constants.FORKOP_LITE && fs.stat('/etc/forkop-tailscale/enabled') && fs.stat('/etc/forkop-tailscale/exit-enabled') &&
         fs.stat(xrust.PATH) != null &&
         !nft_add_set_elements(table, interface_set, 'forkop-tslan'))
         return false;

@@ -1158,6 +1158,8 @@ function validate_rule(section, sections, context) {
 
     if (connections.is_connections_action(action)) {
         let tunnel = connections.native_tunnel(section);
+        if (tunnel == "warp" && runtime_constants().FORKOP_LITE)
+            fail_validation("WARP is unavailable in Forkop X Lite. Aborted.");
         let profile = option(section, "native_tunnel_profile", "");
         if (tunnel != "" && (!contains([ "warp", "amneziawg" ], tunnel) ||
             profile == "" || (tunnel == "amneziawg" && !valid_wireguard_profile(profile))))

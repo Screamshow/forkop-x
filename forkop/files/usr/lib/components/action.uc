@@ -835,6 +835,11 @@ function valid_xrust_pin(pin) {
     return type(pin) == "string" && match(pin, /^[0-9]+[.][0-9]+[.][0-9]+$/) != null;
 }
 
+function valid_lite_release(release) {
+    return release?.edition == "lite" && forkop_release_requires_xrust(release.tag_name) &&
+        valid_xrust_pin(release.xrust_version) && type(release.xrust_revision) == "int" && release.xrust_revision > 0;
+}
+
 function parse_forkop_release_catalog(response, ext) {
     let catalog;
     try { catalog = json(response); } catch (e) { return []; }
@@ -845,12 +850,14 @@ function parse_forkop_release_catalog(response, ext) {
         if (type(release) != "object" ||
             match(as_string(release.tag_name), /^[0-9]+[.][0-9]+[.][0-9]+(-canary[.][0-9]+)?$/) == null)
             continue;
+        if (constants.FORKOP_LITE && !valid_lite_release(release))
+            continue;
         if (forkop_release_requires_xrust(release.tag_name) && !valid_xrust_pin(release.xrust_version))
             continue;
         if (type(release.assets) != "array") continue;
-        let prefix = "/forkop/updates/" + (match(release.tag_name, /-canary[.]/) != null ? "canary/" : "") + "releases/" + release.tag_name + "/";
+        let prefix = constants.FORKOP_RELEASE_PATH + "/" + (match(release.tag_name, /-canary[.]/) != null ? "canary/" : "") + "releases/" + release.tag_name + "/";
         let complete = true;
-        for (let kind in [ "forkop", "luci-app-forkop", "luci-i18n-forkop-ru" ]) {
+        for (let kind in [ constants.FORKOP_PACKAGE, constants.FORKOP_LUCI_PACKAGE, constants.FORKOP_I18N_PACKAGE ]) {
             let found = false;
             for (let asset in release.assets || []) {
                 if (type(asset) == "object" && asset.name == kind + "_" + release.tag_name + "." + ext &&
@@ -866,7 +873,7 @@ function parse_forkop_release_catalog(response, ext) {
 }
 
 function forkop_release_catalog() {
-    return parse_forkop_release_catalog(http_get(FORKOP_MIRROR_BASE_URL + "/forkop/updates/releases.json"), is_apk() ? "apk" : "ipk");
+    return parse_forkop_release_catalog(http_get(FORKOP_MIRROR_BASE_URL + constants.FORKOP_RELEASE_PATH + "/releases.json"), is_apk() ? "apk" : "ipk");
 }
 
 function forkop_releases() {
@@ -886,13 +893,18 @@ function selected_forkop_release(version) {
 
 function latest_forkop_release_json() {
     if (FORKOP_MIRROR_BASE_URL != "") {
-        let response = http_get(FORKOP_MIRROR_BASE_URL + "/forkop/updates/" + forkop_update_channel() + ".json");
+        let channel = forkop_update_channel();
+        let response = http_get(FORKOP_MIRROR_BASE_URL + constants.FORKOP_RELEASE_PATH + "/" + channel + ".json");
         let release = parse_json_object(response);
+        if (constants.FORKOP_LITE && (!valid_lite_release(release) || release.channel != channel))
+            return "";
         if (forkop_release_requires_xrust(release.tag_name) && !valid_xrust_pin(release.xrust_version))
             return "";
         return response;
     }
 
+    if (constants.FORKOP_LITE)
+        return "";
     let parts = split(FORKOP_RELEASE_REPO, "/");
     if (length(parts) != 2 || as_string(parts[0]) == "" || as_string(parts[1]) == "")
         return "";
@@ -907,6 +919,8 @@ function forkop_release_url(value) {
 }
 
 function forkop_release_page_url(version, fallback) {
+    if (constants.FORKOP_LITE)
+        return forkop_release_url(fallback);
     let parts = split(FORKOP_RELEASE_REPO, "/");
     version = as_string(version);
     if (length(parts) == 2 &&
@@ -1099,27 +1113,33 @@ function installed_xrust_build(legacy) {
     let binary = legacy ? xrust.LEGACY_PATH : XRUST_BINARY;
     if (!file_exists(binary)) return "";
     let output = command_output_from_args([ binary, "version" ]);
+    if (!legacy && (index(split(output, "\n"), "Edition: lite") >= 0) !== constants.FORKOP_LITE)
+        return "";
     return legacy ? xrust.legacy_version_from_output(output) : xrust.version_from_output(output);
 }
 
-function resolve_xrust_release(version) {
-    let package_name = "rust-x";
+function resolve_xrust_release(version, revision) {
+    let package_name = constants.XRUST_PACKAGE;
     if (FORKOP_MIRROR_BASE_URL == "") return null;
     version = as_string(version);
     if (match(version, /^[0-9]+[.][0-9]+[.][0-9]+$/) == null)
         return null;
-    let base = FORKOP_MIRROR_BASE_URL + "/forkop/" + package_name + "/";
+    let base = FORKOP_MIRROR_BASE_URL + constants.XRUST_RELEASE_PATH + "/";
     let catalog = parse_json_object(http_get(base + "releases/" + version + "/manifest.json"));
     if (catalog.schema != 1 || catalog.name != package_name || catalog.version != version ||
         type(catalog.package_revision) != "int" || catalog.package_revision <= 0 ||
         type(catalog.assets) != "array")
         return null;
+    if (constants.FORKOP_LITE && (catalog.apk_signed !== true || catalog.minimum_forkop_major !== 3 ||
+        (revision != null && catalog.package_revision !== revision)))
+        return null;
     let arch = read_openwrt_release_value("DISTRIB_ARCH");
     let format = is_apk() ? "apk" : "ipk";
     for (let asset in catalog.assets || []) {
         // APK ARM64 and Beam cortex-a73 can use the cortex-a53 baseline build.
-        let compatible = asset.architecture == arch ||
-            (is_apk() && (arch == "aarch64" || arch == "aarch64_cortex-a73") && asset.architecture == "aarch64_cortex-a53");
+        let compatible = asset.architecture == arch || (is_apk() &&
+            (arch == "aarch64" || (!constants.FORKOP_LITE && arch == "aarch64_cortex-a73")) &&
+            asset.architecture == "aarch64_cortex-a53");
         if (asset.package != package_name || asset.format != format || !compatible)
             continue;
         if (asset.name != package_name + "_" + asset.version + "_" + asset.architecture + "." + format ||
@@ -1209,8 +1229,11 @@ function resolve_forkop_release(latest_version, selected) {
     if (release != null) {
         try {
             let metadata = json(release_json);
+            if (constants.FORKOP_LITE && !valid_lite_release(metadata))
+                return null;
             release.assets = type(metadata.assets) == "array" ? metadata.assets : [];
             release.xrust_version = metadata.xrust_version;
+            release.xrust_revision = metadata.xrust_revision;
         }
         catch (e) { return null; }
     }
@@ -1246,7 +1269,7 @@ function forkop_release_version(package_version) {
 }
 
 function check_forkop_xrust_requirement(latest_version) {
-    let installed = installed_package_version("rust-x");
+    let installed = installed_package_version(constants.XRUST_PACKAGE);
     // The package database alone does not detect a manually replaced binary.
     let build = installed_xrust_build();
     if (build == "" || match(installed, /^[0-9]+[.][0-9]+[.][0-9]+-r?[1-9][0-9]*$/) == null ||
@@ -1262,7 +1285,7 @@ function stage_forkop_xrust(release, current_version, latest_version) {
     if (!valid_xrust_pin(pin))
         action_fail("forkop", "install", "The Forkop release does not specify an exact Xrust version",
             FORKOP_VERSION, latest_version);
-    let pinned_release = resolve_xrust_release(pin);
+    let pinned_release = resolve_xrust_release(pin, release.xrust_revision);
     if (pinned_release == null)
         action_fail("forkop", "install", "Xrust " + pin + " is unavailable for this router",
             FORKOP_VERSION, latest_version);
@@ -1282,19 +1305,28 @@ function stage_forkop_xrust(release, current_version, latest_version) {
 
 function stage_forkop_rollback_packages() {
     let staged = [];
-    let current = read_installed_package_version("forkop", forkop_package_version_reader);
+    let current = read_installed_package_version(constants.FORKOP_PACKAGE, forkop_package_version_reader);
     if (current.state != "found")
         return null;
-    let release = selected_forkop_release(forkop_release_version(current.version));
-    for (let name in [ "luci-app-forkop", "luci-i18n-forkop-ru", "forkop" ]) {
-        let installed = name == "forkop" ? current : read_installed_package_version(name, forkop_package_version_reader);
-        if (name != "forkop" && installed.state == "missing")
+    let catalog = constants.FORKOP_LITE ? forkop_release_catalog() : [];
+    let release = constants.FORKOP_LITE ? null : selected_forkop_release(forkop_release_version(current.version));
+    for (let name in [ constants.FORKOP_LUCI_PACKAGE, constants.FORKOP_I18N_PACKAGE, constants.FORKOP_PACKAGE ]) {
+        let installed = name == constants.FORKOP_PACKAGE ? current : read_installed_package_version(name, forkop_package_version_reader);
+        if (name != constants.FORKOP_PACKAGE && installed.state == "missing")
             continue;
         if (installed.state != "found")
             return null;
-        let archive = release != null && installed.version == current.version ?
-            stage_forkop_release_archive(release, name, installed.version) : null;
-        if (archive == null)
+        let candidate = release != null && installed.version == current.version ? release : null;
+        if (constants.FORKOP_LITE) {
+            let tag = forkop_release_version(installed.version);
+            for (let entry in catalog)
+                if (entry.tag_name == tag) {
+                    candidate = entry;
+                    break;
+                }
+        }
+        let archive = candidate != null ? stage_forkop_release_archive(candidate, name, installed.version) : null;
+        if (archive == null && !constants.FORKOP_LITE)
             archive = stage_repository_package(name, installed.version);
         if (archive == null)
             return null;
@@ -1324,8 +1356,8 @@ function forkop_package_space_error(overlay_kib, tmp_kib, target_bytes, rollback
 
 function forkop_package_preflight(backend_file, app_file, i18n_file, rollback_packages, version, xrust) {
     let target_bytes = xrust != null ? xrust.target.size : 0;
-    for (let item in [ [ backend_file, "forkop" ], [ app_file, "luci-app-forkop" ],
-        [ i18n_file, "luci-i18n-forkop-ru" ] ]) {
+    for (let item in [ [ backend_file, constants.FORKOP_PACKAGE ], [ app_file, constants.FORKOP_LUCI_PACKAGE ],
+        [ i18n_file, constants.FORKOP_I18N_PACKAGE ] ]) {
         if (item[0] == "") continue;
         let info = staged_package_info(item[0], item[1], forkop_package_version(version));
         if (info == null) return { error: "Forkop release package is invalid or incompatible: " + item[1] };
@@ -1422,7 +1454,7 @@ function remove_new_forkop_ui_package(staged, name) {
 
 function restore_forkop_packages(staged) {
     let restored = true;
-    for (let name in [ "luci-i18n-forkop-ru", "luci-app-forkop" ])
+    for (let name in [ constants.FORKOP_I18N_PACKAGE, constants.FORKOP_LUCI_PACKAGE ])
         if (!remove_new_forkop_ui_package(staged, name))
             restored = false;
     // Keep the backend last, just as in the normal opkg upgrade. Its postinst
@@ -1459,7 +1491,7 @@ function restore_forkop_packages(staged) {
     if (!restored)
         return false;
     for (let archive in staged) {
-        if (archive.name != "rust-x")
+        if (archive.name != constants.XRUST_PACKAGE)
             continue;
         if (installed_xrust_build() != replace(archive.version, /-r?[0-9]+$/, "")) {
             updates_log("Cannot restore the previous Xrust binary", "error");
@@ -1556,7 +1588,7 @@ function release_dependencies_to_preinstall(files) {
     for (let line in split(last_logged_output, "\n")) {
         // apk: "(1/2) Installing flock (2.40-r1)"; opkg: "Installing flock (2.40-1) to root..."
         let parsed = match(trim(line), /^(\([0-9]+\/[0-9]+\) )?Installing ([A-Za-z0-9][A-Za-z0-9._+-]*) \(/);
-        if (parsed != null && !array_has([ "forkop", "luci-app-forkop", "luci-i18n-forkop-ru", "rust-x" ], parsed[2]) &&
+        if (parsed != null && !array_has([ constants.FORKOP_PACKAGE, constants.FORKOP_LUCI_PACKAGE, constants.FORKOP_I18N_PACKAGE, constants.XRUST_PACKAGE ], parsed[2]) &&
             !array_has(names, parsed[2]))
             push(names, parsed[2]);
     }
@@ -1704,7 +1736,7 @@ function install_forkop(requested_version) {
     if (xrust != null) {
         if (!run_logged("Installing pinned Xrust " + xrust.target.version, pkg_restore_file_command(xrust.target.path)))
             fail_forkop_package_install(rollback_packages, "Failed to install pinned Xrust", latest_version);
-        let mismatch = forkop_installed_version_mismatch(xrust.target.version, [ "rust-x" ], forkop_package_version_reader);
+        let mismatch = forkop_installed_version_mismatch(xrust.target.version, [ constants.XRUST_PACKAGE ], forkop_package_version_reader);
         if (mismatch != "" || installed_xrust_build(xrust.legacy) != xrust.pin)
             fail_forkop_package_install(rollback_packages,
                 mismatch || "Installed Xrust does not match the Forkop release", latest_version);
@@ -1726,9 +1758,9 @@ function install_forkop(requested_version) {
     }
 
     let expected_package_version = forkop_package_version(latest_version);
-    let installed_names = [ "forkop", "luci-app-forkop" ];
+    let installed_names = [ constants.FORKOP_PACKAGE, constants.FORKOP_LUCI_PACKAGE ];
     if (i18n_file != "")
-        push(installed_names, "luci-i18n-forkop-ru");
+        push(installed_names, constants.FORKOP_I18N_PACKAGE);
     let version_mismatch = forkop_installed_version_mismatch(expected_package_version, installed_names, forkop_package_version_reader);
     if (version_mismatch != "")
         fail_forkop_package_install(rollback_packages, version_mismatch, latest_version);
@@ -1763,7 +1795,7 @@ function install_forkop(requested_version) {
     }
     upgrade_recovery_owned = false;
     clear_version_caches();
-    let new_version = installed_package_version("forkop");
+    let new_version = installed_package_version(constants.FORKOP_PACKAGE);
     if (new_version == "")
         new_version = latest_version;
     updates_log("Forkop updated to " + new_version);
@@ -1918,6 +1950,10 @@ function set_torrserver_direct(action) {
 function component_action(component, action, version) {
     component = as_string(component);
     action = as_string(action);
+    if (constants.FORKOP_LITE && index([ "zapret_manager", "direct_proxy", "torrserver_direct" ], component) >= 0) {
+        updates_response(false, component, action, "Component is unavailable in Forkop X Lite", "", "", 0, "", "");
+        exit(1);
+    }
     if (!acquire_component_lock()) {
         // Scheduled maintenance waits for the owning transaction. A busy lock
         // is expected here and must not publish an error or run failure cleanup.

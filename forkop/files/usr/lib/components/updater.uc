@@ -134,6 +134,7 @@ function release_asset_pair(release, expected_name) {
 }
 
 function forkop_release_plan(latest_version, asset_ext, i18n_required) {
+    let constants = require("core.constants");
     let release = object_or_empty(read_stdin_json());
 
     if (as_string(release.tag_name || "") != as_string(latest_version))
@@ -142,16 +143,25 @@ function forkop_release_plan(latest_version, asset_ext, i18n_required) {
     if (match(as_string(latest_version), /^[0-9]+[.][0-9]+[.][0-9]+(-canary[.][0-9]+)?$/) == null)
         exit(1);
 
-    let backend = release_asset_pair(release, "forkop_" + latest_version + "." + asset_ext);
-    let app = release_asset_pair(release, "luci-app-forkop_" + latest_version + "." + asset_ext);
+    let backend = release_asset_pair(release, constants.FORKOP_PACKAGE + "_" + latest_version + "." + asset_ext);
+    let app = release_asset_pair(release, constants.FORKOP_LUCI_PACKAGE + "_" + latest_version + "." + asset_ext);
     if (backend == null || app == null)
         exit(1);
 
     let i18n = { name: "", url: "" };
     if (arg_bool(i18n_required)) {
-        i18n = release_asset_pair(release, "luci-i18n-forkop-ru_" + latest_version + "." + asset_ext);
+        i18n = release_asset_pair(release, constants.FORKOP_I18N_PACKAGE + "_" + latest_version + "." + asset_ext);
         if (i18n == null)
             exit(1);
+    }
+
+    if (constants.FORKOP_LITE) {
+        let channel = index(latest_version, "-canary.") >= 0 ? "/canary" : "";
+        let prefix = constants.FORKOP_RELEASE_PATH + channel + "/releases/" + latest_version + "/";
+        let mirror = replace(constants.FORKOP_MIRROR_BASE_URL, /\/+$/, "");
+        for (let asset in [ backend, app, i18n ])
+            if (asset.name != "" && asset.url != prefix + asset.name && asset.url != mirror + prefix + asset.name)
+                exit(1);
     }
 
     print(as_string(release.html_url || ""), "\t",

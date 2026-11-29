@@ -1,4 +1,5 @@
 import { ValidationResult } from './types';
+import { IS_FORKOP_LITE } from '../constants';
 import { parseQueryString } from '../helpers/parseQueryString';
 import { isValidPort, parseHostPort } from './hostPort';
 
@@ -90,6 +91,19 @@ export function validateVlessUrl(url: string): ValidationResult {
         valid: false,
         message: 'Invalid VLESS URL: unsupported or missing security',
       };
+
+    if (
+      IS_FORKOP_LITE &&
+      transportType === 'xhttp' &&
+      params.security === 'tls' &&
+      !params.pbk &&
+      params.alpn?.trim() === 'h3'
+    ) {
+      return {
+        valid: false,
+        message: _('XHTTP over HTTP/3 is unavailable in Xrust Lite'),
+      };
+    }
 
     if (params.security === 'reality') {
       if (!params.pbk)

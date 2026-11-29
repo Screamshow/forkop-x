@@ -14,7 +14,8 @@ TORRSERVER_DIRECT_UC="$ROOT/usr/lib/forkop/torrserver/direct.uc"
 UCODE_BIN="$ROOT/usr/bin/ucode"
 LOCK="$ROOT/tmp/forkop-full-uninstall.lock"
 COMPONENT_LOCK="$ROOT/var/run/forkop/component-action.lock"
-PACKAGES="luci-i18n-forkop-ru luci-app-forkop forkop"
+EDITION="${FORKOP_UNINSTALL_EDITION:-full}"
+PACKAGES="${FORKOP_UNINSTALL_PACKAGES:-luci-i18n-forkop-ru luci-app-forkop forkop}"
 PHASE=preflight
 
 has_mirror() {
@@ -141,11 +142,11 @@ run() {
         fi
         "$ROOT/etc/init.d/forkop" disable || echo "Forkop service could not be disabled" >&2
     fi
-    if [ -x "$ROOT/etc/init.d/forkop-tailscale" ]; then
+    if [ "$EDITION" = full ] && [ -x "$ROOT/etc/init.d/forkop-tailscale" ]; then
         "$ROOT/etc/init.d/forkop-tailscale" stop || true
         "$ROOT/etc/init.d/forkop-tailscale" disable || true
     fi
-    if [ -x "$ROOT/etc/init.d/forkop-support" ]; then
+    if [ "$EDITION" = full ] && [ -x "$ROOT/etc/init.d/forkop-support" ]; then
         "$ROOT/etc/init.d/forkop-support" stop || true
         "$ROOT/etc/init.d/forkop-support" disable || true
     fi
@@ -157,11 +158,11 @@ run() {
     # stopping Forkop above closes its listener. TorrServer Direct owns a
     # separate service and nftables table: stop both explicitly before its
     # configuration and binaries disappear.
-    if [ -x "$TORRSERVER_DIRECT_INIT" ]; then
+    if [ "$EDITION" = full ] && [ -x "$TORRSERVER_DIRECT_INIT" ]; then
         "$TORRSERVER_DIRECT_INIT" stop || true
         "$TORRSERVER_DIRECT_INIT" disable || true
     fi
-    if [ -x "$UCODE_BIN" ] && [ -f "$TORRSERVER_DIRECT_UC" ]; then
+    if [ "$EDITION" = full ] && [ -x "$UCODE_BIN" ] && [ -f "$TORRSERVER_DIRECT_UC" ]; then
         "$UCODE_BIN" -L "$ROOT/usr/lib/forkop" "$TORRSERVER_DIRECT_UC" remove || true
     fi
     PHASE=repositories
@@ -196,8 +197,8 @@ run() {
 
     PHASE=files
     state running
-    # Lite is a private standalone installation. Never remove system Tailscale.
-    if [ ! -L "$ROOT/usr/lib/forkop-support" ] && \
+    # Remove the private Tailscale executable used by Full support sessions.
+    if [ "$EDITION" = full ] && [ ! -L "$ROOT/usr/lib/forkop-support" ] && \
         [ ! -L "$ROOT/usr/lib/forkop-support/.forkop-lite" ] && \
         [ -f "$ROOT/usr/lib/forkop-support/.forkop-lite" ] && \
         grep -qx 'forkop-tailscale-lite' "$ROOT/usr/lib/forkop-support/.forkop-lite"; then
@@ -207,14 +208,18 @@ run() {
     fi
     # Shared cores and their directories have no exclusive Forkop ownership.
     # Remove only product paths, never a location supplied by a UCI option.
-    for directory in /etc/forkop /etc/forkop-tailscale /usr/lib/forkop \
+    if [ "$EDITION" = full ]; then
+        rm -rf "$ROOT/etc/forkop-tailscale"
+        rm -f "$ROOT/etc/init.d/forkop-tailscale" "$ROOT/etc/init.d/forkop-support" "$TORRSERVER_DIRECT_INIT"
+    fi
+    for directory in /etc/forkop /usr/lib/forkop \
         /usr/share/forkop /www/luci-static/resources/view/forkop; do
         rm -rf "$ROOT$directory"
     done
     for file in /etc/config/forkop /etc/config/forkop.apk-new /etc/config/forkop.apk-old \
         /etc/config/forkop-opkg /etc/config/forkop.opkg-new /etc/config/forkop.opkg-old \
         /etc/config/forkop.opkg-dist /usr/bin/forkop \
-        /etc/init.d/forkop /etc/init.d/forkop-xrust /etc/init.d/forkop-torrserver-direct /etc/init.d/forkop-support /etc/init.d/forkop-tailscale \
+        /etc/init.d/forkop /etc/init.d/forkop-xrust \
         /etc/uci-defaults/50_luci-forkop \
         /usr/share/luci/menu.d/luci-app-forkop.json /usr/share/rpcd/acl.d/luci-app-forkop.json; do
         rm -f "$ROOT$file"

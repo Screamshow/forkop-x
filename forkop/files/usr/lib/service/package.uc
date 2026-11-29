@@ -1,6 +1,7 @@
 #!/usr/bin/env ucode
 
 let fs = require("fs");
+let constants = require("core.constants");
 let xrust = require("xrust.binary");
 let bytecode = require("core.bytecode");
 let uci_core = require("core.uci");
@@ -264,9 +265,9 @@ function prerm_cleanup(action) {
     // library compiled from the old ones.
     bytecode.invalidate_validation_stamp();
     if (!PACKAGE_TEST_MODE) {
-        if (path_exists('/etc/init.d/forkop-tailscale'))
+        if (!constants.FORKOP_LITE && path_exists('/etc/init.d/forkop-tailscale'))
             command_success_from_args([ '/etc/init.d/forkop-tailscale', 'stop' ]);
-        if (path_exists('/etc/init.d/forkop-support'))
+        if (!constants.FORKOP_LITE && path_exists('/etc/init.d/forkop-support'))
             command_success_from_args([ '/etc/init.d/forkop-support', 'stop' ]);
         if (!command_success_from_args([ "env", "FORKOP_INTERNAL_SERVICE_STOP=1", INIT_PATH, "stop" ])) {
             warn("Unable to stop Forkop before package replacement.\n");
@@ -291,7 +292,7 @@ function prerm_cleanup(action) {
 function queue_zapret_manager_migration() {
     // Start only after Forkop recovery succeeded. The worker waits for the
     // parent component action to release its lock before touching the panel.
-    if (!PACKAGE_TEST_MODE)
+    if (!PACKAGE_TEST_MODE && !constants.FORKOP_LITE)
         command_success_from_args([ "sh", "/usr/share/forkop/zapret-manager-upgrade.sh", "queue" ]);
 }
 
@@ -301,7 +302,7 @@ function postinst_restore() {
 
     clear_component_update_check_cache();
     bytecode.invalidate_validation_stamp();
-    if (!PACKAGE_TEST_MODE && path_exists('/etc/forkop-tailscale/enabled') && path_exists('/etc/init.d/forkop-tailscale'))
+    if (!PACKAGE_TEST_MODE && !constants.FORKOP_LITE && path_exists('/etc/forkop-tailscale/enabled') && path_exists('/etc/init.d/forkop-tailscale'))
         command_success_from_args([ '/etc/init.d/forkop-tailscale', 'start' ]);
     let config = fs.readfile(CONFIG_PATH);
     if (config == null || trim(as_string(config)) == "") {
@@ -324,7 +325,7 @@ function postinst_restore() {
 
     // The worker keeps the old module in memory; restart it so an upgrade
     // applies the new rule. The init script does nothing while disabled.
-    if (!PACKAGE_TEST_MODE && path_exists('/etc/init.d/forkop-torrserver-direct'))
+    if (!PACKAGE_TEST_MODE && !constants.FORKOP_LITE && path_exists('/etc/init.d/forkop-torrserver-direct'))
         command_success_from_args([ '/etc/init.d/forkop-torrserver-direct', 'restart' ]);
 
     if (!path_exists(PACKAGE_UPGRADE_STATE)) {

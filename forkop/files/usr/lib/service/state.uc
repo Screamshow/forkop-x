@@ -3,6 +3,7 @@
 let fs = require("fs");
 let xrust = require("xrust.binary");
 let common = require("core.common");
+let constants = require("core.constants");
 let duration = require("core.duration");
 let locks = require("core.locks");
 let uci_core = require("core.uci");
@@ -1664,8 +1665,10 @@ function sing_box_signature_body(settings, sections, mwan3_active) {
     body = signature_add_value(body, "settings.config_path", option(settings, "config_path", ""));
     body = signature_add_value(body, "settings.log_level", option(settings, "log_level", "warn"));
     body = signature_add_value(body, "settings.service_listen_address", option(settings, "service_listen_address", ""));
-    body = signature_add_value(body, "settings.direct_proxy_enabled", bool_option_value(settings, "direct_proxy_enabled", false));
-    body = signature_add_value(body, "settings.direct_proxy_port", option(settings, "direct_proxy_port", "2080"));
+    if (!constants.FORKOP_LITE) {
+        body = signature_add_value(body, "settings.direct_proxy_enabled", bool_option_value(settings, "direct_proxy_enabled", false));
+        body = signature_add_value(body, "settings.direct_proxy_port", option(settings, "direct_proxy_port", "2080"));
+    }
     for (let value in list_option(settings, "subscription_exclude_regex", []))
         body = signature_add_value(body, "settings.subscription_exclude_regex", value);
     body = signature_add_value(body, "runtime.mwan3_active", bool_value(mwan3_active));

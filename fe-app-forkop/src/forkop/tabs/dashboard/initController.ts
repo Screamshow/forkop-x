@@ -3,6 +3,7 @@ import {
   closedConnections,
 } from '../../services/connectionHistory';
 import { isDashboardSnapshot, pollDashboardMetrics } from './metricsPolling';
+import { FORKOP_NAME, IS_FORKOP_LITE, XRUST_NAME } from '../../../constants';
 import { startDirectConnections } from '../monitoring/connectionsTransport';
 import {
   getClashWsUrl,
@@ -1859,7 +1860,7 @@ async function renderServicesInfoWidget() {
     title: _('Services info'),
     items: [
       serviceRow(
-        'Forkop X',
+        FORKOP_NAME,
         Boolean(servicesInfoWidget.data.forkopRunning),
         servicesInfoWidget.data.forkopMemoryBytes,
         {
@@ -1868,13 +1869,15 @@ async function renderServicesInfoWidget() {
           ),
         },
       ),
-      ...nestedServiceRow(
-        _('TorrServer Direct'),
-        servicesInfoWidget.data.torrserverDirect,
-        _('Its own worker; part of the Forkop X total above.'),
-      ),
+      ...(IS_FORKOP_LITE
+        ? []
+        : nestedServiceRow(
+            _('TorrServer Direct'),
+            servicesInfoWidget.data.torrserverDirect,
+            _('Its own worker; part of the Forkop X total above.'),
+          )),
       serviceRow(
-        'Xrust',
+        XRUST_NAME,
         Boolean(servicesInfoWidget.data.xrust),
         servicesInfoWidget.data.xrustMemoryBytes,
         {
@@ -1883,11 +1886,13 @@ async function renderServicesInfoWidget() {
           ),
         },
       ),
-      ...nestedServiceRow(
-        'Tailscale',
-        servicesInfoWidget.data.tailscale,
-        _('Runs the same core binary; part of the core total above.'),
-      ),
+      ...(IS_FORKOP_LITE
+        ? []
+        : nestedServiceRow(
+            'Tailscale',
+            servicesInfoWidget.data.tailscale,
+            _('Runs the same core binary; part of the core total above.'),
+          )),
     ],
   });
 

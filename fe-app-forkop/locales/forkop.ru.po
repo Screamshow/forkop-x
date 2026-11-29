@@ -2275,3 +2275,9 @@ msgstr "Установка Forkop X завершена"
 
 msgid "Forkop X installation failed"
 msgstr "Не удалось установить Forkop X"
+
+msgid "Unsupported outbound type"
+msgstr "Тип исходящего подключения не поддерживается"
+
+msgid "XHTTP over HTTP/3 is unavailable in Xrust Lite"
+msgstr "XHTTP поверх HTTP/3 недоступен в Xrust Lite"

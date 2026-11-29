@@ -23,8 +23,8 @@ const FORKOP_SERVICE_NAME = getenv("FORKOP_SERVICE_NAME") || constants.FORKOP_SE
 // The core's resident memory is spread over two procd services: forkop-tailscale
 // runs the very same core binary. Forkop's own workers likewise sit in more than
 // one service. A name procd does not know is a component that is not installed.
-const CORE_SERVICE_NAMES = [ xrust.SERVICE_NAME, "forkop-tailscale" ];
-const FORKOP_SERVICE_NAMES = [ FORKOP_SERVICE_NAME, "forkop-torrserver-direct" ];
+const CORE_SERVICE_NAMES = constants.FORKOP_LITE ? [ xrust.SERVICE_NAME ] : [ xrust.SERVICE_NAME, "forkop-tailscale" ];
+const FORKOP_SERVICE_NAMES = constants.FORKOP_LITE ? [ FORKOP_SERVICE_NAME ] : [ FORKOP_SERVICE_NAME, "forkop-torrserver-direct" ];
 const FORKOP_LUCI_VIEW_DIR = getenv("FORKOP_LUCI_VIEW_DIR") || constants.FORKOP_LUCI_VIEW_DIR || "/www/luci-static/resources/view/forkop";
 const RUNTIME_STATE_DIR = getenv("FORKOP_RUNTIME_STATE_DIR") || "/var/run/forkop";
 const SYSTEM_INFO_CACHE_FILE = getenv("FORKOP_SYSTEM_INFO_CACHE_FILE") || RUNTIME_STATE_DIR + "/system-info-xrust.json";
@@ -626,6 +626,8 @@ function zapret_manager_launcher_installed(path) {
 }
 
 function zapret_manager_is_installed() {
+    if (constants.FORKOP_LITE)
+        return false;
     return file_executable("/opt/zapret-manager-luci/backend.sh") ||
         zapret_manager_launcher_installed("/usr/bin/zms") ||
         zapret_manager_launcher_installed("/usr/bin/zmsA") ||
@@ -695,12 +697,13 @@ function build_system_info() {
     let zapret_manager_installed = zapret_manager_is_installed() ? 1 : 0;
     let device_model = first_line_value("/tmp/sysinfo/model", "unknown");
     let packet_steering_mode = trim(uci_core.get("network.@globals[0].packet_steering"));
-    let direct_proxy_enabled = bool_option(settings(), "direct_proxy_enabled", false) ? 1 : 0;
+    let direct_proxy_enabled = !constants.FORKOP_LITE && bool_option(settings(), "direct_proxy_enabled", false) ? 1 : 0;
     let direct_proxy_port = option(settings(), "direct_proxy_port", "2080");
     let direct_proxy_address = direct_proxy_enabled
         ? trim(module_output(XRUST_RUNTIME_UC, [ "service-listen-address" ]))
         : "";
-    let torrserver_direct_status = parse_json_or_null(module_output(LIB_DIR + "/torrserver/direct.uc", [ "status" ]));
+    let torrserver_direct_status = constants.FORKOP_LITE ? null :
+        parse_json_or_null(module_output(LIB_DIR + "/torrserver/direct.uc", [ "status" ]));
     if (type(torrserver_direct_status) != "object")
         torrserver_direct_status = {};
 
@@ -711,7 +714,7 @@ function build_system_info() {
         xrust_version,
         xrust_binary_signature: xrust_binary_signature(),
         xrust_bittorrent_direct: xrust.has_feature(version_output, "sniff.bittorrent-extended") ? 1 : 0,
-        xrust_tailscale: xrust.tailscale_supported(version_output) ? 1 : 0,
+        xrust_tailscale: !constants.FORKOP_LITE && xrust.tailscale_supported(version_output) ? 1 : 0,
         zapret_manager_installed,
         packet_steering_mode,
         direct_proxy_enabled,
@@ -1050,7 +1053,7 @@ function check_xrust() {
     let version = installed ? trim(module_output(XRUST_RUNTIME_UC, [ "build-version" ])) : "";
     let service_exists = file_executable(xrust.INIT);
     let legacy_autostart_enabled = file_exists("/etc/rc.d/S99sing-box") &&
-        module_success([ LIB_DIR + "/core/packages.uc", "installed", "rust-x" ]);
+        module_success([ LIB_DIR + "/core/packages.uc", "installed", constants.XRUST_PACKAGE ]);
     let autostart_disabled = service_exists && !legacy_autostart_enabled &&
         !command_success_from_args([ xrust.INIT, "enabled" ]);
     write_json({

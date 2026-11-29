@@ -4,6 +4,7 @@
 import { popen, readfile, stat } from 'fs';
 import * as fs from 'fs';
 
+const IS_FORKOP_LITE = '__FORKOP_EDITION_VARIABLE__' == 'lite';
 const UI_READ_COMMANDS = {
 	check_dns_available: 'check_dns_available',
 	check_fakeip: 'check_fakeip',
@@ -199,7 +200,8 @@ function action_ui_read() {
 		}
 
 		let command = UI_READ_COMMANDS[operation];
-		if (type(command) != 'string' || subject != null) {
+		if (type(command) != 'string' || subject != null ||
+		    (IS_FORKOP_LITE && operation == 'tailscale_native_status')) {
 			http.status(400, 'Invalid Forkop read operation');
 			ui_read_result(1, '', 'Invalid Forkop read operation');
 			return;
@@ -348,7 +350,7 @@ function action_ui_write() {
 		ui_read_result(0, sprintf('%J', validate_ui_regex(http.formvalue('value'))), '');
 		return;
 	}
-	if (http.formvalue('operation') == 'tailscale_connect') {
+	if (!IS_FORKOP_LITE && http.formvalue('operation') == 'tailscale_connect') {
 		stage_tailscale_connect(http.formvalue('value'));
 		return;
 	}
@@ -398,6 +400,11 @@ function action_support_report() {
 function action_remote_support() {
 	http.header('Cache-Control', 'no-store');
 	http.prepare_content('application/json');
+	if (IS_FORKOP_LITE) {
+		http.status(404, 'Not found');
+		http.write('{"success":false,"error":"Not found"}');
+		return;
+	}
 	if (dispatched?.readonly && http.formvalue('operation') != 'status') {
 		http.status(403, 'Forbidden');
 		http.write('{"success":false,"error":"Write permission is required"}');

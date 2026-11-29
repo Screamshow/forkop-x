@@ -530,18 +530,170 @@ class Release:
         print(f'{self.repo} {self.tag}: signed, published, mirror verified', flush=True)
 
 
+def publish_lite(args):
+    version = args.lite
+    app_repo = 'Screamshow/forkop-x'
+    core_repo = 'Screamshow/xrust'
+    local_build = args.lite_app_dir is not None
+    if local_build:
+        app_source = args.lite_app_source
+    else:
+        app_run = gh('run', 'view', args.lite_app_run, '-R', app_repo, '--json', 'headSha,conclusion,workflowName')
+        core_run = gh('run', 'view', args.lite_core_run, '-R', core_repo, '--json', 'conclusion,workflowName')
+        if (app_run['conclusion'] != 'success' or app_run['workflowName'] != 'Build packages' or
+                core_run['conclusion'] != 'success' or core_run['workflowName'] != 'Release'):
+            raise ValueError('Lite publication requires the successful Forkop and Xrust release workflows')
+        app_source = app_run['headSha']
+    if re.fullmatch(r'[0-9a-f]{40}', app_source) is None:
+        raise ValueError('Invalid Forkop source commit')
+    def contents(repo, path, commit):
+        encoded = gh('api', f'repos/{repo}/contents/{path}?ref={commit}')
+        return base64.b64decode(encoded['content'])
+
+    pin, revision = contents(app_repo, 'forkop/xrust-pin', app_source).decode('ascii').split()
+    if re.fullmatch(r'\d+\.\d+\.\d+', pin) is None or re.fullmatch(r'[1-9]\d*', revision) is None:
+        raise ValueError('Invalid Xrust pin in the Forkop build source')
+    if local_build:
+        core_source = args.lite_core_source
+        if gh('api', f'repos/{core_repo}/commits/{core_source}')['sha'] != core_source:
+            raise ValueError('Xrust Lite source must identify an exact published commit')
+        cargo_version = re.search(r'^version = "([^"]+)"$', contents(core_repo, 'Cargo.toml', core_source).decode(), re.M)
+        if cargo_version is None or cargo_version[1] != pin:
+            raise ValueError('Xrust Lite source version does not match the Forkop pin')
+    else:
+        core_source = gh('api', f'repos/{core_repo}/commits/rust-x-v{pin}')['sha']
+    if re.fullmatch(r'[0-9a-f]{40}', core_source) is None:
+        raise ValueError('Invalid Xrust source commit')
+    if not args.ssh_key.is_file():
+        raise ValueError('Mirror SSH identity file is missing')
+    ssh = ['ssh', '-i', args.ssh_key, '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes', HOST]
+    scp = ['scp', '-i', args.ssh_key, '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes']
+    directory = args.output / f'forkop-lite-{version}'
+    directory.mkdir(parents=True, exist_ok=True)
+    channel = 'canary' if '-canary.' in version else 'stable'
+    archive = ('canary/' if channel == 'canary' else '') + f'releases/{version}'
+    with tempfile.TemporaryDirectory(prefix='forkop-lite-release-') as temporary:
+        app, core = Path(temporary) / 'app', Path(temporary) / 'core'
+        if local_build:
+            import shutil
+            shutil.copytree(args.lite_app_dir, app)
+            shutil.copytree(args.lite_core_dir, core)
+        else:
+            run('gh', 'run', 'download', args.lite_app_run, '-R', app_repo, '-n', f'lite-files-{version}', '-D', app)
+            run('gh', 'run', 'download', args.lite_core_run, '-R', core_repo, '-n', f'xrust-lite-openwrt-{pin}', '-D', core)
+        core_manifest = json.loads((core / 'openwrt-manifest.json').read_text())
+        if (core_manifest.get('edition') != 'lite' or core_manifest.get('version') != pin or
+                core_manifest.get('binary_source_commit') != core_source or core_manifest.get('apk_signed') is not False):
+            raise ValueError('Xrust Lite build does not match the pinned release')
+        signer = load(ROOT / 'mirror/sign-forkop-release.py')
+        assets = []
+        for package in ('forkop-lite', 'luci-app-forkop-lite', 'luci-i18n-forkop-lite-ru'):
+            for fmt in ('apk', 'ipk'):
+                name = f'{package}_{version}.{fmt}'
+                artifact = app / name
+                assets.append(dict(file=name, package=package, format=fmt,
+                                   architecture='noarch' if fmt == 'apk' else 'all',
+                                   version=signer.apk_version(version) if fmt == 'apk' else version,
+                                   size=artifact.stat().st_size, sha256=digest(artifact)))
+        manifest_path = app / 'forkop-manifest.json'
+        manifest_path.write_text(json.dumps(dict(edition='lite', version=version, source_commit=app_source,
+                                                 xrust_version=pin, xrust_revision=int(revision),
+                                                 apk_signed=False, assets=assets), indent=2) + '\n')
+        installers = []
+        for name in ('install.sh', 'install-lite.sh'):
+            path = Path(temporary) / name
+            path.write_bytes(contents(app_repo, name, app_source))
+            installers.append(path)
+        remote = run(*ssh, 'umask 077; mktemp -d /srv/mirror/build/forkop-lite.XXXXXXXX', capture=True)
+        if re.fullmatch(r'/srv/mirror/build/forkop-lite\.[A-Za-z0-9]+', remote) is None:
+            raise ValueError('Unexpected mirror staging directory')
+        run(*ssh, f'mkdir {remote}/app {remote}/core')
+        run(*scp, ROOT / 'mirror/sign-forkop-release.py', ROOT / 'mirror/publish-forkop-lite.py',
+            ROOT / 'mirror/publish-rust-x.py', ROOT / 'scripts/write-release-catalog.py', *installers, f'{HOST}:{remote}/')
+        run(*scp, manifest_path, *[app / asset['file'] for asset in assets], f'{HOST}:{remote}/app/')
+        # Enumerate locally by extension and let the signer validate the complete manifest.
+        run(*scp, core / 'openwrt-manifest.json', *sorted(core.glob('rust-x-lite_*.apk')),
+            *sorted(core.glob('rust-x-lite_*.ipk')), f'{HOST}:{remote}/core/')
+        options = f'--edition lite --apk-tool {APK} --sign-key {KEY} --public-key {PUBLIC_KEY}'
+        lite_root = '/srv/mirror/public/forkop/lite'
+        commands = [
+            f'python3 {remote}/sign-forkop-release.py {remote}/app {options}'
+            f' --reuse-signed-from {lite_root}/updates/{archive}',
+            f'python3 {remote}/sign-forkop-release.py {remote}/core {options} --project rust-x'
+            f' --reuse-signed-from {lite_root}/rust-x/releases/{pin}',
+            f'python3 {remote}/publish-forkop-lite.py {remote}/app {remote}/core --apk-tool {APK}',
+        ]
+        if channel == 'stable':
+            # The Lite installer is built from the same source as the full
+            # installer and served on a separate path.
+            for src, target in (('install.sh', f'{lite_root}/install.sh'),
+                                ('install-lite.sh', f'{lite_root}/../install-lite.sh')):
+                commands.append(f'install -m 0755 {remote}/{src} {target}.pending && mv {target}.pending {target}')
+        run(*ssh, f'flock -w {args.timeout} /run/lock/forkop-lite-release.lock sh -c ' +
+            shlex.quote(' && '.join(commands)))
+        for name, metadata in [('app', 'forkop-manifest.json'), ('core', 'openwrt-manifest.json')]:
+            staging = directory / name
+            staging.mkdir(exist_ok=True)
+            run(*scp, f'{HOST}:{remote}/{name}/{metadata}', staging / metadata)
+        if channel == 'stable':
+            for installer, route in zip(installers, ('/forkop/lite/install.sh', '/forkop/install-lite.sh'), strict=True):
+                verify_mirror_asset(BASE + route, installer.stat().st_size, digest(installer))
+    updates = BASE + '/forkop/lite/updates'
+    signed_app = json.loads((directory / 'app/forkop-manifest.json').read_text())
+    signed_core = json.loads((directory / 'core/openwrt-manifest.json').read_text())
+    pointer = wait_mirror(f'{updates}/{channel}.json', version, args.timeout)
+    archived = public_json(f'{updates}/{archive}/release.json')
+    catalog = public_json(f'{updates}/releases.json')
+    if pointer != archived or archived.get('edition') != 'lite' or archived.get('tag_name') != version or not any(
+            release.get('tag_name') == version and release.get('edition') == 'lite' for release in catalog['releases']):
+        raise ValueError('Forkop Lite mirror channel and archive do not match')
+    core_base = BASE + f'/forkop/lite/rust-x/releases/{pin}'
+    published_core = public_json(f'{core_base}/manifest.json')
+    if (published_core.get('name') != 'rust-x-lite' or published_core.get('apk_signed') is not True or
+            published_core.get('package_revision') != int(revision) or published_core.get('version') != pin or
+            published_core.get('binary_source_commit') != core_source or archived.get('xrust_version') != pin):
+        raise ValueError('Xrust Lite mirror archive does not match the release pin')
+    for base, manifest in ((f'{updates}/{archive}', signed_app), (core_base, signed_core)):
+        for asset in manifest['assets']:
+            verify_mirror_asset(f'{base}/{asset["file"]}', asset['size'], asset['sha256'])
+    print(f'Forkop X Lite {version} with Xrust Lite {pin}: signed, mirror verified', flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--forkop', metavar='VERSION')
     parser.add_argument('--rust', metavar='VERSION')
+    parser.add_argument('--lite', metavar='VERSION', help='Publish Lite from the two verified workflow runs')
+    parser.add_argument('--lite-app-run', type=int, help='Forkop Build packages workflow run ID')
+    parser.add_argument('--lite-core-run', type=int, help='Xrust Release workflow run ID')
+    parser.add_argument('--lite-app-dir', type=Path, help='Standalone Lite Forkop packages built from the exact source')
+    parser.add_argument('--lite-core-dir', type=Path, help='Standalone Lite Xrust packages built from the exact source')
+    parser.add_argument('--lite-app-source', help='GitHub commit for a standalone Lite Forkop build')
+    parser.add_argument('--lite-core-source', help='GitHub commit for a standalone Lite Xrust build')
     parser.add_argument('--xrust-version', metavar='VERSION', help='Exact Xrust release for Forkop 3.x')
     parser.add_argument('--ssh-key', type=Path, default=DEFAULT_SSH)
     parser.add_argument('--output', type=Path, default=ROOT / 'artifacts/signed-releases')
     parser.add_argument('--timeout', type=int, default=1800)
     parser.add_argument('--resume', action='store_true', help='Continue a draft, or verify and sync an already signed public release')
     args = parser.parse_args()
-    if not args.forkop and not args.rust:
-        parser.error('Specify --forkop and/or --rust')
+    if not args.forkop and not args.rust and not args.lite:
+        parser.error('Specify --forkop, --rust and/or --lite')
+    local_lite = any(value is not None for value in
+                     (args.lite_app_dir, args.lite_core_dir, args.lite_app_source, args.lite_core_source))
+    if local_lite:
+        if (not args.lite or args.lite_app_run is not None or args.lite_core_run is not None or
+                not args.lite_app_dir or not args.lite_core_dir or
+                any(not re.fullmatch(r'[0-9a-f]{40}', source or '')
+                    for source in (args.lite_app_source, args.lite_core_source))):
+            parser.error('Standalone Lite requires the two package directories and their exact source commits')
+    if args.lite:
+        if (not re.fullmatch(r'3\.\d+\.\d+(?:-canary\.\d+)?', args.lite) or
+                (not local_lite and args.forkop != args.lite and not args.lite_app_run) or
+                (not local_lite and not args.rust and not args.lite_core_run) or
+                any(run_id is not None and run_id <= 0 for run_id in (args.lite_app_run, args.lite_core_run))):
+            parser.error('--lite requires Forkop 3.x and either matching standard builds or both workflow run IDs')
+    elif args.lite_app_run is not None or args.lite_core_run is not None:
+        parser.error('Lite workflow run IDs require --lite')
     if args.timeout <= 0:
         parser.error('--timeout must be positive')
     projects = [('forkop', args.forkop), ('rust-x', args.rust)]
@@ -567,6 +719,18 @@ def main():
         release.build()
         release.finalize()
         release.sync()
+    if args.lite:
+        for release in releases:
+            if not release.build_record.is_file():
+                continue
+            run_id = json.loads(release.build_record.read_text()).get('run_id')
+            if release.project == 'forkop' and release.version == args.lite and args.lite_app_run is None:
+                args.lite_app_run = run_id
+            if release.project == 'rust-x' and args.lite_core_run is None:
+                args.lite_core_run = run_id
+        if not local_lite and (not args.lite_app_run or not args.lite_core_run):
+            parser.error('Supply the Lite workflow run IDs for already published standard releases')
+        publish_lite(args)
 
 
 if __name__ == '__main__':

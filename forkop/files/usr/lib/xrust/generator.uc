@@ -2,6 +2,7 @@
 
 let fs = require("fs");
 let xrust = require("xrust.binary");
+let constants = require("core.constants");
 let common = require("core.common");
 let core_ip = require("core.ip");
 let uci_core = require("core.uci");
@@ -651,7 +652,8 @@ function unsupported_xray_tls(tls) {
 }
 
 function xhttp_needs_http3(tls) {
-    return xhttp_quic.uses_h3(tls) && !has_xray_client_feature("transport.xhttp.http3");
+    return xhttp_quic.uses_h3(tls) &&
+        (constants.FORKOP_LITE || !has_xray_client_feature("transport.xhttp.http3"));
 }
 
 function unsupported_xhttp_finalmask(transport) {
@@ -727,6 +729,8 @@ function outbound_excluded_protocol(outbound) {
     if (type(outbound) != "object")
         return "";
     let t = lc(as_string(outbound.type || ""));
+    if (constants.FORKOP_LITE && (t == "masque" || t == "tailscale"))
+        return t;
     if (t == "trojan" && runtime_supports_trojan)
         return "";
     return RUST_X_EXCLUDED_OUTBOUND_TYPES[t] ? t : "";
@@ -2703,6 +2707,8 @@ function add_connections_outbound(config, section, taken, dns_state) {
 
     let tunnel = connections.native_tunnel(section);
     if (tunnel != "") {
+        if (constants.FORKOP_LITE && tunnel == "warp")
+            runtime_generate_unsupported("WARP is unavailable in Forkop X Lite (section " + section_name + ")");
         if (!runtime_supports_native_tunnels)
             runtime_generate_unsupported("Native WARP and AmneziaWG require Xrust 0.0.36 or newer");
         let profile = parse_outbound_json(option(section, "native_tunnel_profile", ""));
@@ -2748,7 +2754,7 @@ function add_connections_outbound(config, section, taken, dns_state) {
     add_connection_json_outbounds(config, state, section, taken, selector_tags, urltest_candidate_tags);
     // Only Connection-owned dialers. The shared Direct fallback, DNS and other
     // sections retain the ordinary bypass mark and remain eligible for zapret.
-    proxy_transport.protect_range(config, cascade_start, endpoint_start);
+    proxy_transport.protect_range(config, cascade_start, endpoint_start, !constants.FORKOP_LITE);
 
     if (length(selector_tags) == 0) {
         let skipped_protocols = skipped_protocol_summary(section_name);
@@ -3777,7 +3783,8 @@ function generate_config(output_path, service_address, mwan3_active, supports_xh
         add_global_download_service_mixed_proxy(config, settings, "lists");
     }
     else {
-        add_direct_proxy(config, settings, service_address);
+        if (!constants.FORKOP_LITE)
+            add_direct_proxy(config, settings, service_address);
         add_service_route_rules(config, sections);
         for (let section in sections)
             add_route_for_section(config, section);
