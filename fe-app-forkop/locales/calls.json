@@ -418,13 +418,6 @@
     ]
   },
   {
-    "call": "Both built-in lists are enabled. Broad Cloudflare ranges may route unrelated traffic, including torrents, through a proxy or VPN depending on section order.",
-    "key": "Both built-in lists are enabled. Broad Cloudflare ranges may route unrelated traffic, including torrents, through a proxy or VPN depending on section order.",
-    "places": [
-      "src/forkop/services/core.service.ts:61"
-    ]
-  },
-  {
     "call": "Browser FakeIP check could not be completed",
     "key": "Browser FakeIP check could not be completed",
     "places": [
@@ -1070,13 +1063,6 @@
     "places": [
       "src/forkop/tabs/updates/remoteSupport.ts:111",
       "src/forkop/tabs/updates/remoteSupport.ts:135"
-    ]
-  },
-  {
-    "call": "Discord and Cloudflare lists overlap",
-    "key": "Discord and Cloudflare lists overlap",
-    "places": [
-      "src/forkop/services/core.service.ts:57"
     ]
   },
   {

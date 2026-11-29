@@ -260,10 +260,6 @@ msgstr ""
 msgid "Bootstrap DNS Servers"
 msgstr ""
 
-#: src/forkop/services/core.service.ts:61
-msgid "Both built-in lists are enabled. Broad Cloudflare ranges may route unrelated traffic, including torrents, through a proxy or VPN depending on section order."
-msgstr ""
-
 #: src/forkop/tabs/diagnostic/checks/runFakeIPCheck.ts:69
 #: src/forkop/tabs/diagnostic/checks/runFakeIPCheck.ts:97
 msgid "Browser FakeIP check could not be completed"
@@ -653,10 +649,6 @@ msgstr ""
 #: src/forkop/tabs/updates/remoteSupport.ts:111
 #: src/forkop/tabs/updates/remoteSupport.ts:135
 msgid "Disconnected"
-msgstr ""
-
-#: src/forkop/services/core.service.ts:57
-msgid "Discord and Cloudflare lists overlap"
 msgstr ""
 
 #: ../luci-app-forkop/htdocs/luci-static/resources/view/forkop/section.js:2039
