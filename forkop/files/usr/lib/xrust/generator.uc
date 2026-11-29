@@ -3212,6 +3212,13 @@ function add_dns_action_matcher_rule(config, section, matchers, source_ips, rewr
 }
 
 function add_section_ruleset_dns_rules(config, section, query_tags, response_tags, rewrite_ttl, server_tag) {
+    // Keep real DNS answers for subnet-only matches so the connection can
+    // match the same CIDR. Xrust matches rule sets without destination IPs
+    // when evaluating DNS queries, which keeps their domain rules on FakeIP.
+    if (server_tag == runtime_constants.FAKEIP_DNS_SERVER_TAG) {
+        query_tags = [ ...query_tags, ...response_tags ];
+        response_tags = [];
+    }
     if (length(query_tags) > 0) {
         if (server_tag == section_dns_server(section))
             add_section_dns_matcher_rule(config, section, { rule_set: single_or_array(query_tags) }, rewrite_ttl);

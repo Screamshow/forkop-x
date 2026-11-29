@@ -131,10 +131,8 @@ for (let version in [ "0.0.44" ]) {
 let version = "0.0.44";
 let value = config(version);
 for (let rule in rules(value)) no_empty_children(rule);
-let excluded_evaluate = find(value, r => r.action == "evaluate" && r.server == "dns-server");
-assert(excluded_evaluate != null && excluded_evaluate.type == null &&
-    contains(excluded_evaluate.source_ip_cidr, "192.0.2.133/32") && excluded_evaluate.invert === true,
-    version + " unconditional evaluate must preserve the device exclusion without an empty logical child");
+assert(find(value, r => r.action == "evaluate" && r.server == "dns-server") == null,
+    version + " VPN address rules must leave subnet-only DNS queries on real IPs");
 let evaluate_index = index(value, r => r.action == "evaluate" && r.server == "dnsmasq-server" && domain_rule(r));
 let respond_index = index(value, r => r.action == "respond" && r.type == "logical" && domain_rule(r));
 let fallback_index = index(value, r => r.action == "route" && r.server == "dns-server" && domain_rule(r));
@@ -148,6 +146,9 @@ assert(find(value, r => r.action == "evaluate" && r.server == "dns-server" && do
 
 let youtube = find(value, r => ruleset_rule(r, "vpn-youtube-community-ruleset"));
 assert(youtube != null && youtube.match_response == null, version + " must keep domain-only rule-sets on query matching");
+let meta = find(value, r => ruleset_rule(r, "vpn-meta-community-ruleset"));
+assert(meta != null && meta.server == "fakeip-server" && !response_rule(meta),
+    version + " mixed rule sets must use domain matching for FakeIP");
 assert(find(value, r => ruleset_rule(r, "vpn-discord-community-ruleset") && !response_rule(r)) != null,
     version + " must select Discord domains before resolution");
 assert(find(value, r => ruleset_rule(r, "vpn-discord-community-ruleset") && response_rule(r)) == null,
