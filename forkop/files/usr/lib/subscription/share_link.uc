@@ -149,11 +149,18 @@ function add_xray_verification_query(params, tls) {
     add_query(params, "vcn", join(",", tls_values(tls.verify_server_name)));
 }
 
+function xray_finalmask(endpoint) {
+    let finalmask = xhttp_quic.to_finalmask(endpoint.transport?.quic_params);
+    if (endpoint.finalmask?.tcp == null)
+        return finalmask;
+    return { ...(finalmask || {}), tcp: endpoint.finalmask.tcp };
+}
+
 function xhttp_download_stream(download) {
     let transport = download.transport;
     let result = { address: download.server, port: download.server_port, network: "xhttp", security: "none",
         xhttpSettings: { host: transport.host, path: transport.path, extra: xhttp_extra(transport) } };
-    let finalmask = xhttp_quic.to_finalmask(transport.quic_params);
+    let finalmask = xray_finalmask(download);
     if (finalmask != null)
         result.finalmask = finalmask;
     let tls = download.tls;
@@ -211,6 +218,9 @@ function add_tls_query(params, outbound, trojan_default_tls) {
 }
 
 function add_transport_query(params, outbound) {
+    let finalmask = xray_finalmask(outbound);
+    if (finalmask != null)
+        add_query(params, "fm", sprintf("%J", finalmask));
     let transport = type(outbound.transport) == "object" ? outbound.transport : null;
     if (!transport) {
         add_query(params, "type", "tcp");
@@ -241,9 +251,6 @@ function add_transport_query(params, outbound) {
         add_query(params, "path", transport.path);
         add_query(params, "host", transport.host);
         add_query(params, "mode", transport.mode);
-        let finalmask = xhttp_quic.to_finalmask(transport.quic_params);
-        if (finalmask != null)
-            add_query(params, "fm", sprintf("%J", finalmask));
         let extra = xhttp_extra(transport);
         if (type(transport.download_settings) == "object" && type(transport.download_settings.transport) == "object")
             extra.downloadSettings = xhttp_download_stream(transport.download_settings);
@@ -262,7 +269,8 @@ function fragment(outbound) {
 }
 
 function serialize_vless(outbound) {
-    if (as_string(outbound.uuid) == "" || as_string(outbound.server) == "" || outbound.server_port == null)
+    if (as_string(outbound.uuid) == "" || as_string(outbound.server) == "" || outbound.server_port == null ||
+        outbound.__forkop_tcp_finalmask_error != null)
         return "";
     let params = [];
     add_tls_query(params, outbound, false);

@@ -36,6 +36,13 @@ function has_feature(output, feature) {
     return index(feature_list(output, "Features:"), feature) >= 0;
 }
 
+function xray_client_features(output) {
+    let declared = feature_list(output, "Features:");
+    return filter([ "transport.xhttp.split", "transport.xhttp.http3", "transport.grpc.multi",
+        "transport.finalmask.tlshello", "transport.finalmask.tlshello-chain", "tls.xray-pins", "tls.verify-name" ],
+        feature => index(declared, feature) >= 0);
+}
+
 function tailscale_supported(output) {
     return index(feature_list(output, "Tags:"), "with_tailscale") >= 0;
 }
@@ -64,4 +71,4 @@ function is_proxy_cmdline(cmdline) {
 
 return { PATH, LEGACY_PATH, SERVICE_NAME, INIT, CONFIG_PATH, APPLIED_CONFIG_PATH_FILE,
     build_version, version_from_output, legacy_version_from_output,
-    feature_list, has_feature, tailscale_supported, exe_kind, is_legacy_exe, is_proxy_cmdline };
+    feature_list, has_feature, xray_client_features, tailscale_supported, exe_kind, is_legacy_exe, is_proxy_cmdline };

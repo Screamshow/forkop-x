@@ -435,6 +435,17 @@ function json_decode_text(text) {
     }
 }
 
+function apply_xray_tcp_finalmask(endpoint, value, network) {
+    let finalmask = type(value) == "string" ? json_decode_text(value) : value;
+    if (type(finalmask) != "object" || finalmask.tcp == null ||
+        (type(finalmask.tcp) == "array" && length(finalmask.tcp) == 0))
+        return;
+    endpoint.finalmask = { tcp: finalmask.tcp };
+    network = lc(as_string(network));
+    if (endpoint.transport == null && network != "" && network != "tcp" && network != "raw")
+        endpoint.__forkop_tcp_finalmask_error = "requires unsupported FinalMask transport '" + network + "'";
+}
+
 function read_file(path) {
     return fs.readfile(path);
 }
@@ -1021,6 +1032,7 @@ function process_vless(raw, url) {
     let transport = add_transport(url);
     if (transport)
         outbound.transport = transport;
+    apply_xray_tcp_finalmask(outbound, url.query.fm, url.query.type);
     return outbound;
 }
 
@@ -2485,6 +2497,7 @@ xray_xhttp_download = function(download, legacy_download_headers) {
     delete result.transport.mode;
     if (security != "none")
         result.tls = xray_tls_from_stream(download, "xhttp");
+    apply_xray_tcp_finalmask(result, download.finalmask);
     return result;
 };
 
@@ -2559,6 +2572,7 @@ function convert_xray_vless(outbound, tag) {
         result.tls = tls;
     if (transport)
         result.transport = transport;
+    apply_xray_tcp_finalmask(result, stream.finalmask, stream.method || stream.network);
 
     return result;
 }
@@ -3071,14 +3085,23 @@ function repair_cached_outbounds(outbounds) {
                 continue;
             outbound.password = parsed.password;
         }
+        if (outbound.type == "vless" && outbound.finalmask == null && parsed.finalmask != null &&
+            outbound.transport?.type == parsed.transport?.type) {
+            outbound.finalmask = parsed.finalmask;
+            if (parsed.__forkop_tcp_finalmask_error != null)
+                outbound.__forkop_tcp_finalmask_error = parsed.__forkop_tcp_finalmask_error;
+        }
         if (type(outbound.transport) == "object" && outbound.transport.type == "xhttp" &&
             type(parsed.transport) == "object" && parsed.transport.type == "xhttp") {
             repair_cached_xhttp_settings(outbound.transport, parsed.transport, outbound.tls, parsed.tls);
             let down = outbound.transport.download_settings;
             let source_down = parsed.transport.download_settings;
             if (type(down) == "object" && type(source_down) == "object" &&
-                down.server == source_down.server && down.server_port == source_down.server_port)
+                down.server == source_down.server && down.server_port == source_down.server_port) {
                 repair_cached_xhttp_settings(down.transport, source_down.transport, down.tls, source_down.tls);
+                if (down.finalmask == null && source_down.finalmask != null)
+                    down.finalmask = source_down.finalmask;
+            }
             for (let key in ["uplink_http_method", "session_placement", "session_key", "sc_max_buffered_posts",
                 "seq_placement", "seq_key", "uplink_data_placement", "uplink_data_key", "uplink_chunk_size",
                 "x_padding_obfs_mode", "x_padding_key", "x_padding_header", "x_padding_placement",
@@ -3542,6 +3565,7 @@ function module_exports() {
         extract_ui_metadata,
         runtime_outbounds_equal,
         runtime_outbounds_values_equal,
+        apply_xray_tcp_finalmask,
         xhttp_apply_query_settings,
         repair_cached_outbounds,
         legacy_uri_password,
