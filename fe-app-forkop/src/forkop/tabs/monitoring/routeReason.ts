@@ -76,6 +76,7 @@ export function formatRouteReason(
           'ukraine_inside',
           'ads_hagezi_pro',
           'google_play',
+          'google_meet',
           'google_ai',
           'digitalocean',
           'cloudflare',
@@ -102,6 +103,7 @@ export function formatRouteReason(
         const service = services.find((name) =>
           tag.endsWith(`-${name}-community-ruleset`),
         );
+        if (service === 'google_meet') return 'Google Meet';
         if (service)
           return service === 'google_ai'
             ? 'Google AI'

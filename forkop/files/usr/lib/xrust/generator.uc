@@ -662,9 +662,36 @@ function unsupported_xhttp_finalmask(transport) {
     return "";
 }
 
+function unsupported_tcp_finalmask(endpoint) {
+    if (endpoint.__forkop_tcp_finalmask_error != null)
+        return endpoint.__forkop_tcp_finalmask_error;
+    if (endpoint.finalmask == null)
+        return "";
+    let tcp = endpoint.finalmask.tcp;
+    if (type(tcp) != "array" || length(tcp) == 0 || length(tcp) > 2 || tcp[0]?.type != "fragment" ||
+        lc(as_string(tcp[0]?.settings?.packets)) != "tlshello")
+        return "requires unsupported FinalMask TCP masks";
+    let chained = length(tcp) == 2;
+    if (chained && (tcp[1]?.type != "fragment" || tcp[1]?.settings?.packets !== "1-1"))
+        return "requires unsupported FinalMask TCP masks";
+    if (endpoint.type != null && endpoint.type != "vless")
+        return "requires unsupported FinalMask TCP masks for " + endpoint.type;
+    if (endpoint.tls?.enabled !== true || endpoint.transport?.type == "quic" ||
+        (endpoint.transport?.type == "xhttp" && xhttp_quic.uses_h3(endpoint.tls)))
+        return "requires TLS or REALITY over TCP for FinalMask fragment";
+    if (chained && !has_xray_client_feature("transport.finalmask.tlshello-chain"))
+        return "requires FinalMask tlshello and first-write fragmentation";
+    if (!chained && !has_xray_client_feature("transport.finalmask.tlshello"))
+        return "requires FinalMask tlshello fragmentation";
+    return "";
+}
+
 function unsupported_xray_client_option(outbound) {
     let transport = object_or_empty(outbound.transport);
     let reason = unsupported_xray_tls(outbound.tls);
+    if (reason != "")
+        return reason;
+    reason = unsupported_tcp_finalmask(outbound);
     if (reason != "")
         return reason;
     if (transport.type == "xhttp" && xhttp_needs_http3(outbound.tls))
@@ -680,6 +707,9 @@ function unsupported_xray_client_option(outbound) {
         if (xhttp_needs_http3(transport.download_settings.tls))
             return "requires HTTP/3 on the XHTTP download connection";
         let download_error = unsupported_xhttp_finalmask(transport.download_settings.transport);
+        if (download_error != "")
+            return download_error + " on the download connection";
+        download_error = unsupported_tcp_finalmask(transport.download_settings);
         if (download_error != "")
             return download_error + " on the download connection";
         if (transport.download_settings.tls?.xray_pinned_peer_cert_sha256 != null &&
@@ -2342,6 +2372,7 @@ function manual_vless_outbound(link, tag_name) {
         outbound.packet_encoding = packet_encoding;
     apply_link_tls(outbound, "vless", query);
     apply_link_transport(outbound, query);
+    subscription_parser.apply_xray_tcp_finalmask(outbound, query.fm, query.type);
     return outbound;
 }
 

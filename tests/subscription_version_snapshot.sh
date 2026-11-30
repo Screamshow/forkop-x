@@ -18,6 +18,9 @@ if (SUBSCRIPTION_FALLBACK_USER_AGENT != "sing-box/1.14.2" ||
     die("Fallback must use a versioned sing-box profile accepted by the cache\n");
 if (!user_agent_supported("sing-box/1.14.2-rust-x.0.0.44", SUBSCRIPTION_USER_AGENT))
     die("Existing 2.x subscription cache would be lost\n");
+if (!user_agent_supported("xrust/OpenWrt (0.0.46)", "xrust/OpenWrt (0.0.47)") ||
+    !user_agent_supported(ARGV[1], "xrust/OpenWrt (0.0.47)"))
+    die("Existing Xrust or INCY subscription cache would be lost\n");
 if (user_agent_supported("custom/1", SUBSCRIPTION_USER_AGENT))
     die("Unrelated cache profile accepted\n");
 UC

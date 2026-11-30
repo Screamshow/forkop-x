@@ -295,7 +295,8 @@ let community_subnet_lists = {
     digitalocean: true,
     cloudfront: true,
     discord: true,
-    roblox: true
+    roblox: true,
+    google_meet: true
 };
 
 function community_service_has_subnet_list(value) {

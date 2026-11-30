@@ -315,6 +315,123 @@ expect(generate(fixture, trojan_core, work+"/generated.json", "1", xray_features
 let old_h3_nodes = outbounds_of_type(json(fs.readfile(work+"/generated.json")), ["vless"]);
 expect(length(old_h3_nodes) == 1 && old_h3_nodes[0].transport == null, "non-XHTTP node should survive older-core filtering");
 
+let hello_mask = {tcp: [{type: "fragment", settings: {packets: "tlshello", length: "10-20", delay: "0"}}]};
+let hello_fm = replace(sprintf("%J", hello_mask), /./g, function(c) { return sprintf("%%%02X", ord(c)); });
+let hello_link = vless_base + "security=tls&fm=" + hello_fm + "#FinalMask";
+let hello_node = normalize(hello_link)[0];
+expect(hello_node.finalmask.tcp[0].settings.length == "10-20", "VLESS URI lost FinalMask");
+delete hello_node.share_link;
+let hello_export = normalize(link_serializer.serialize_outbound_link(hello_node))[0];
+expect(hello_export.finalmask.tcp[0].settings.delay == "0", "VLESS export lost FinalMask");
+let cached_hello = { ...hello_node, share_link: hello_link };
+delete cached_hello.finalmask;
+parser.repair_cached_outbounds([cached_hello]);
+expect(cached_hello.finalmask.tcp[0].settings.length == "10-20", "cached VLESS link lost FinalMask");
+
+let xray_hello_outbound = {protocol: "vless", tag: "hello-json",
+    settings: {vnext: [{address: "127.0.0.1", port: 9443, users: [{id: uuid, encryption: "none"}]}]},
+    streamSettings: {network: "raw", security: "tls", tlsSettings: {serverName: "front.example"},
+        finalmask: hello_mask}};
+let hello_json = normalize(sprintf("%J", {outbounds: [xray_hello_outbound]}))[0];
+expect(hello_json.finalmask.tcp[0].settings.packets == "tlshello", "Xray JSON lost FinalMask");
+
+let hello_download = { ...download, finalmask: hello_mask };
+let hello_extra = replace(sprintf("%J", {downloadSettings: hello_download}), /./g,
+    function(c) { return sprintf("%%%02X", ord(c)); });
+let hello_split_link = vless_base + "type=xhttp&path=%2Fuplink&extra=" + hello_extra + "#FinalMask-download";
+let hello_split_node = normalize(hello_split_link)[0];
+delete hello_split_node.share_link;
+let hello_split_export = normalize(link_serializer.serialize_outbound_link(hello_split_node))[0];
+expect(hello_split_export.transport.download_settings.finalmask.tcp[0].settings.length == "10-20",
+    "XHTTP split export lost independent download FinalMask");
+let hello_features = xray_features + ",transport.finalmask.tlshello";
+manual.section[0].selector_proxy_links = [hello_link, hello_split_link];
+expect(generate(manual, trojan_core, work+"/generated.json", "1", hello_features) == 0,
+    "FinalMask manual links failed: " + last_log_line());
+let hello_nodes = outbounds_of_type(json(fs.readfile(work+"/generated.json")), ["vless"]);
+expect(length(filter(hello_nodes, node => node.finalmask != null)) == 1 &&
+    length(filter(hello_nodes, node => node.transport?.download_settings?.finalmask != null)) == 1,
+    "generator lost the uplink or download FinalMask");
+if (xray_binary)
+    expect(run([xray_binary, "check", "-c", work+"/generated.json"]) == 0, "Xrust rejected FinalMask");
+
+manual.section[0].selector_proxy_links = [hello_link];
+expect(generate(manual, trojan_core, work+"/kept.json", "1", xray_features) != 0 &&
+    index(last_log_line(), "requires FinalMask tlshello fragmentation") >= 0,
+    "old core silently accepted a FinalMask link");
+write(work+"/cache/probe-subscription-1.json", {outbounds: [vless, hello_json]});
+expect(generate(fixture, trojan_core, work+"/generated.json", "1", xray_features) == 0 &&
+    has_log("requires FinalMask tlshello fragmentation") &&
+    length(outbounds_of_type(json(fs.readfile(work+"/generated.json")), ["vless"])) == 1,
+    "old core should skip only the subscription node that requires FinalMask");
+let unsupported_hello_fm = replace(sprintf("%J", {tcp: [{type: "sudoku"}]}), /./g,
+    function(c) { return sprintf("%%%02X", ord(c)); });
+for (let pair in [
+    [replace(hello_link, hello_fm, unsupported_hello_fm), "requires unsupported FinalMask TCP masks"],
+    [replace(hello_link, "security=tls", "security=none"), "requires TLS or REALITY over TCP for FinalMask fragment"],
+    [replace(hello_link, "security=tls", "security=tls&type=kcp"), "requires unsupported FinalMask transport 'kcp'"]
+]) {
+    manual.section[0].selector_proxy_links = [pair[0]];
+    expect(generate(manual, trojan_core, work+"/kept.json", "1", hello_features) != 0 &&
+        index(last_log_line(), pair[1]) >= 0, "unsupported FinalMask link was not reported: " + last_log_line());
+}
+
+let fragment_chain = {tcp: [
+    {type: "fragment", settings: {delays: ["0"], lengths: ["6-12", "40-80", "20-50"],
+        packets: "tlshello", maxSplit: "12-20"}},
+    {type: "fragment", settings: {delays: ["1"], lengths: ["80-140", "5-15"],
+        packets: "1-1", maxSplit: "6-10"}}
+]};
+let chain_fm = replace(sprintf("%J", fragment_chain), /./g,
+    function(c) { return sprintf("%%%02X", ord(c)); });
+let chain_link = vless_base + "security=tls&fm=" + chain_fm + "#FinalMask-chain";
+let chain_node = normalize(chain_link)[0];
+expect(sprintf("%J", chain_node.finalmask) == sprintf("%J", fragment_chain),
+    "VLESS URI lost or reordered FinalMask layers");
+delete chain_node.share_link;
+let chain_export = normalize(link_serializer.serialize_outbound_link(chain_node))[0];
+expect(sprintf("%J", chain_export.finalmask) == sprintf("%J", fragment_chain),
+    "VLESS URI export lost or reordered FinalMask layers");
+let chain_json = normalize(sprintf("%J", {outbounds: [{...xray_hello_outbound, tag: "chain-json",
+    streamSettings: {...xray_hello_outbound.streamSettings, finalmask: fragment_chain}}]}))[0];
+expect(sprintf("%J", chain_json.finalmask) == sprintf("%J", fragment_chain),
+    "Xray JSON lost or reordered FinalMask layers");
+
+let xrust = require("xrust.binary");
+let chain_features = join(",", xrust.xray_client_features(
+    "xrust version 0.0.54\nFeatures: " + hello_features + ",transport.finalmask.tlshello-chain\n"));
+manual.section[0].selector_proxy_links = [chain_link];
+expect(generate(manual, trojan_core, work+"/kept.json", "1", hello_features) != 0 &&
+    index(last_log_line(), "requires FinalMask tlshello and first-write fragmentation") >= 0,
+    "core supporting only one FinalMask layer must refuse the chain");
+expect(generate(manual, trojan_core, work+"/generated.json", "1", chain_features) == 0,
+    "FinalMask chain failed in manual generation: " + last_log_line());
+let chain_nodes = outbounds_of_type(json(fs.readfile(work+"/generated.json")), ["vless"]);
+expect(length(chain_nodes) == 1 && sprintf("%J", chain_nodes[0].finalmask) == sprintf("%J", fragment_chain),
+    "generator lost or reordered FinalMask layers");
+if (xray_binary)
+    expect(run([xray_binary, "check", "-c", work+"/generated.json"]) == 0, "Xrust rejected FinalMask chain");
+
+write(work+"/cache/probe-subscription-1.json", {outbounds: [vless, chain_json]});
+expect(generate(fixture, trojan_core, work+"/generated.json", "1", hello_features) == 0 &&
+    has_log("requires FinalMask tlshello and first-write fragmentation") &&
+    length(outbounds_of_type(json(fs.readfile(work+"/generated.json")), ["vless"])) == 1,
+    "core supporting only one layer should skip the subscription node that requires the chain");
+expect(generate(fixture, trojan_core, work+"/generated.json", "1", chain_features) == 0,
+    "FinalMask chain failed in subscription generation: " + last_log_line());
+let subscription_chain = filter(outbounds_of_type(json(fs.readfile(work+"/generated.json")), ["vless"]),
+    node => node.finalmask != null);
+expect(length(subscription_chain) == 1 &&
+    sprintf("%J", subscription_chain[0].finalmask) == sprintf("%J", fragment_chain),
+    "subscription generator lost or reordered FinalMask layers");
+
+let reversed_fm = replace(sprintf("%J", {tcp: [fragment_chain.tcp[1], fragment_chain.tcp[0]]}), /./g,
+    function(c) { return sprintf("%%%02X", ord(c)); });
+manual.section[0].selector_proxy_links = [replace(chain_link, chain_fm, reversed_fm)];
+expect(generate(manual, trojan_core, work+"/kept.json", "1", chain_features) != 0 &&
+    index(last_log_line(), "requires unsupported FinalMask TCP masks") >= 0,
+    "generator accepted an unsupported FinalMask layer order");
+
 for (let link in [grpc_multi, replace(grpc_multi, "%2Fsvc%2Fmany", "svc")]) {
     manual.section[0].selector_proxy_links = [link];
     expect(generate(manual, trojan_core, work+"/kept.json", "1") != 0 &&

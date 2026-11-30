@@ -33,6 +33,7 @@ export const DOMAIN_LIST_OPTIONS = {
   cloudflare: 'Cloudflare',
   google_ai: 'Google AI',
   google_play: 'Google Play',
+  google_meet: 'Google Meet',
   hodca: 'H.O.D.C.A',
   roblox: 'Roblox',
   ads_hagezi_pro: 'Ads (Hagezi Pro)',

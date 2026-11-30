@@ -187,11 +187,6 @@ function xrust_version_output() {
     return command_exists(xrust.PATH) ? command_output_from_args([ xrust.PATH, "version" ]) : "";
 }
 
-function xray_client_features(output) {
-    return join(",", filter([ "transport.xhttp.split", "transport.xhttp.http3", "transport.grpc.multi", "tls.xray-pins", "tls.verify-name" ],
-        feature => xrust.has_feature(output, feature)));
-}
-
 function module_command(args) {
     let command_args = [ "ucode", "-L", LIB_DIR ];
     for (let arg in args)
@@ -776,7 +771,7 @@ function init_config(populate_nft, caches_prepared, no_refresh, prepared_deferre
             xrust.has_feature(version_output, "outbound.trojan") ? "1" : "0",
             xrust.has_feature(version_output, "sniff.bittorrent-extended") ? "1" : "0",
             xrust.has_feature(version_output, "outbound.vless.encryption") ? "1" : "0",
-            xray_client_features(version_output)
+            join(",", xrust.xray_client_features(version_output))
         ]) + " >" + shell_quote(runtime_log) + " 2>&1"
     );
     if (SINGBOX_CONFIG_FAIL_PHASE == "generate")
