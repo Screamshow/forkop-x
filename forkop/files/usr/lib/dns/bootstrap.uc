@@ -180,11 +180,21 @@ function lookup_servers(host, settings, timeout_seconds, query_type, deadline, a
     return length(commands) ? read_answer(join(" ", commands), query_type, accept) : "";
 }
 
-function resolve_url(url_value, settings) {
+function download_address_routable(address) {
+    if (ip.ip_family(address) != 6)
+        return true;
+
+    // A fast AAAA response must not win on a router that has no IPv6 route
+    // to the address: curl's --resolve uses only the address we pass it.
+    let ip_command = fs.stat("/usr/libexec/ip-full") != null ? 'PATH="$PATH:/usr/libexec" ip-full' : "ip";
+    return system(ip_command + " -6 route get " + shell_quote(address) + " >/dev/null 2>&1") == 0;
+}
+
+function resolve_url(url_value, settings, timeout, deadline) {
     let host = url.host(url_value);
     if (host == "" || ip.valid_ip(host))
         return null;
-    let address = lookup_servers(host, settings);
+    let address = lookup_servers(host, settings, timeout, null, deadline, download_address_routable);
     return address == "" ? null : {
         host,
         port: url.port(url_value) || (url.scheme(url_value) == "http" ? "80" : "443"),

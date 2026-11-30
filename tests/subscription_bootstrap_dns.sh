@@ -45,6 +45,15 @@ case "$host:$server:$type:$port:$protocol:$tls_hostname" in
     grep -Fxq 'parallel.example 1.1.1.1' "$DIG_LOG" || exit 1
     ip=203.0.113.22 ;;
 
+  parallel-dual.example:1.1.1.1:AAAA:53:udp:) ip=2001:db8::77 ;;
+  parallel-dual.example:8.8.8.8:A:53:udp:)
+    i=0
+    while [ ! -f "$IPV6_ROUTE_PROBED" ] && [ "$i" -lt 40 ]; do
+      sleep 0.025
+      i=$((i + 1))
+    done
+    [ -f "$IPV6_ROUTE_PROBED" ] || exit 1
+    ip=203.0.113.77 ;;
   parallel-v6.example:1.1.1.1:A:53:udp:) exit 0 ;;
   parallel-v6.example:1.1.1.1:AAAA:53:udp:) ip=2001:db8::66 ;;
   parallel-v6.example:8.8.8.8:*) exec sleep 8 ;;
@@ -59,6 +68,14 @@ if [ "$protocol" != udp ] && [ "$tls_ca" != '+tls-ca=/etc/ssl/certs/ca-certifica
   exit 1
 fi
 printf '%s\n' "$ip"
+SH
+cat >"$WORK_DIR/bin/ip" <<'SH'
+#!/bin/sh
+[ "$#" -eq 4 ] && [ "$1 $2 $3" = '-6 route get' ] || exit 1
+if [ "$4" = '2001:db8::77' ]; then
+  touch "$IPV6_ROUTE_PROBED"
+  exit 2
+fi
 SH
 cat >"$WORK_DIR/bin/curl" <<'SH'
 #!/bin/sh
@@ -91,12 +108,14 @@ else
   printf '%s\n' '{"forkop-xrust":{"instances":{"main":{"running":false,"pid":42}}}}'
 fi
 SH
-chmod 0755 "$WORK_DIR/bin/dig" "$WORK_DIR/bin/curl" "$WORK_DIR/bin/logger" "$WORK_DIR/bin/ubus"
+chmod 0755 "$WORK_DIR/bin/dig" "$WORK_DIR/bin/ip" "$WORK_DIR/bin/curl" "$WORK_DIR/bin/logger" "$WORK_DIR/bin/ubus"
+ln -s ip "$WORK_DIR/bin/ip-full"
 
 export PATH="$WORK_DIR/bin:$PATH"
 export DIG_LOG="$WORK_DIR/dig.log"
 export CURL_LOG="$WORK_DIR/curl.log"
 export LOGGER_LOG="$WORK_DIR/logger.log"
+export IPV6_ROUTE_PROBED="$WORK_DIR/ipv6-route-probed"
 UCI_STATE="$WORK_DIR/uci.state"
 export FORKOP_LIB FORKOP_SECTION_CACHE_DIR="$WORK_DIR"
 export FORKOP_DNS_FAILOVER_STATE_FILE="$WORK_DIR/no-failover-state.json"
@@ -124,6 +143,11 @@ grep -Fq 'secret' "$LOGGER_LOG" && fail 'subscription token leaked to logger'
 : >"$DIG_LOG"; : >"$CURL_LOG"
 download '1.1.1.1 8.8.8.8' 0 'https://parallel.example/sub' udp 0 parallel || fail 'parallel bootstrap download failed'
 grep -Fq -- '--resolve parallel.example:443:203.0.113.22' "$CURL_LOG" || fail 'parallel bootstrap did not use the fast answer'
+
+# A fast AAAA without a route must leave the IPv4 query eligible.
+: >"$CURL_LOG"
+download '1.1.1.1 8.8.8.8' 0 'https://parallel-dual.example/sub' udp 0 parallel || fail 'parallel bootstrap rejected the routable IPv4 answer'
+grep -Fq -- '--resolve parallel-dual.example:443:203.0.113.77' "$CURL_LOG" || fail 'parallel bootstrap selected an unroutable address'
 
 # Bootstrap resolution accepts IPv6 DNS targets and answers. --resolve must
 # bracket the IPv6 answer and retain the subscription's custom HTTPS port.

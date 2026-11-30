@@ -611,6 +611,11 @@ def require_lite_artifact(args, repo, source, version):
         raise ValueError('Lite recovery tag does not point to the exact release source')
 
     workflow = 'release.yml' if is_core else 'build.yml'
+    if is_core:
+        definition = github_contents(repo, f'.github/workflows/{workflow}', source)
+        if not re.search(rb'^[ \t]+lite_only:[ \t]*(?:#[^\r\n]*)?\r?$', definition, re.M):
+            raise RuntimeError(f'Xrust {version} predates tagged Lite recovery. '
+                               'Restore the original signed Lite archive from backup.')
     runs = f'repos/{repo}/actions/workflows/{workflow}/runs'
     previous = gh('api', f'{runs}?branch={tag}&head_sha={source}&event=workflow_dispatch&per_page=100')
     run_id = next((item['id'] for item in previous['workflow_runs']
@@ -659,7 +664,7 @@ def verify_existing_lite(release):
         raise ValueError('Existing Forkop Lite release differs from the standard release source or pin')
     core = archived_lite_core(app['xrust_version'], app['xrust_revision'])
     if core is None:
-        raise ValueError('Existing Forkop Lite release has no signed core archive')
+        return False
     catalog = public_json(f'{LITE_BASE}/updates/releases.json')
     if not any(value.get('tag_name') == release.version and value.get('edition') == 'lite'
                for value in catalog['releases']):

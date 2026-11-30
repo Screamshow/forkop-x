@@ -1175,27 +1175,20 @@ function subscription_url_host(url) {
     return core_url.host(url);
 }
 
-function subscription_url_port(url) {
-    let port = core_url.port(url);
-    if (port != "")
-        return port;
-    return core_url.scheme(url) == "http" ? "80" : "443";
-}
-
 function bootstrap_resolve_subscription_host(url, deadline) {
     let host = subscription_url_host(url);
     if (host == "" || core_ip.valid_ip(host))
         return null;
 
     log_message("Resolving subscription host via bootstrap DNS", "info");
-    let address = bootstrap_dns.lookup_servers(host, bootstrap_dns.configured(),
-        SUBSCRIPTION_BOOTSTRAP_SECONDS, null, deadline);
-    if (address == "") {
+    let resolved = bootstrap_dns.resolve_url(url, bootstrap_dns.configured(),
+        SUBSCRIPTION_BOOTSTRAP_SECONDS, deadline);
+    if (resolved == null) {
         log_message("Bootstrap DNS failed to resolve " + host, "warn");
         return null;
     }
-    log_message("Bootstrap DNS resolved " + host + " -> " + address, "info");
-    return { host, port: subscription_url_port(url), address };
+    log_message("Bootstrap DNS resolved " + host + " -> " + resolved.address, "info");
+    return resolved;
 }
 
 function curl_resolve_address(address) {

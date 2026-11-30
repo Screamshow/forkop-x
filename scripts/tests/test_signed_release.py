@@ -175,6 +175,17 @@ class SignatureGateTests(unittest.TestCase):
             release.publish_automatic_lite(SimpleNamespace(resume=True), operation)
         artifact.assert_not_called()
 
+    def test_existing_lite_pointer_with_missing_core_needs_recovery(self):
+        operation = SimpleNamespace(version='3.2.0', repo='Screamshow/forkop-x', source='a' * 40)
+        pointer = {'tag_name': operation.version, 'xrust_version': '0.0.54', 'xrust_revision': 1}
+        app = {**pointer, 'version': operation.version, 'edition': 'lite',
+               'source_commit': operation.source, 'apk_signed': True}
+        with patch.object(release, 'optional_public_json', return_value=pointer), \
+                patch.object(release, 'public_json', side_effect=[app, pointer]), \
+                patch.object(release, 'archived_lite_core', return_value=None) as archived:
+            self.assertFalse(release.verify_existing_lite(operation))
+        archived.assert_called_once_with('0.0.54', 1)
+
     def test_lite_run_search_ignores_expired_and_different_source_artifacts(self):
         name = 'xrust-lite-openwrt-0.0.54'
         def artifact(run_id, source, expired=False):
@@ -217,6 +228,7 @@ class SignatureGateTests(unittest.TestCase):
         ):
             with self.subTest(repo=repo), \
                     patch.object(release, 'lite_artifact_run', side_effect=[(None, None), (321, None)]), \
+                    patch.object(release, 'github_contents', return_value=b'      lite_only:\n'), \
                     patch.object(release, 'gh', side_effect=[
                         {'sha': source}, {'workflow_runs': []}, {'workflow_run_id': 321},
                     ]) as github, patch.object(release, 'wait_run') as wait:
@@ -233,6 +245,7 @@ class SignatureGateTests(unittest.TestCase):
         source = 'a' * 40
         version = '0.0.54'
         with patch.object(release, 'lite_artifact_run', side_effect=[(None, None), (321, None)]), \
+                patch.object(release, 'github_contents', return_value=b'      lite_only:\n'), \
                 patch.object(release, 'gh', side_effect=[
                     {'sha': source}, {'workflow_runs': [
                         {'id': 320, 'head_sha': 'b' * 40, 'status': 'in_progress'},
@@ -247,6 +260,7 @@ class SignatureGateTests(unittest.TestCase):
         args = SimpleNamespace(resume=True, timeout=12)
         repo, source = 'Screamshow/xrust', 'a' * 40
         with patch.object(release, 'lite_artifact_run', side_effect=[(None, 320), (321, None)]), \
+                patch.object(release, 'github_contents', return_value=b'      lite_only:\n'), \
                 patch.object(release, 'gh', side_effect=[
                     {'sha': source}, {'workflow_runs': []}, {'workflow_run_id': 321},
                 ]), patch.object(release, 'wait_run', side_effect=[
@@ -254,6 +268,17 @@ class SignatureGateTests(unittest.TestCase):
                 ]) as wait:
             self.assertEqual(release.require_lite_artifact(args, repo, source, '0.0.54'), 321)
         self.assertEqual([call.args[1] for call in wait.call_args_list], [320, 321])
+
+    def test_lite_resume_does_not_dispatch_a_legacy_core_workflow(self):
+        repo, source = 'Screamshow/xrust', 'a' * 40
+        args = SimpleNamespace(resume=True, timeout=12)
+        with patch.object(release, 'lite_artifact_run', return_value=(None, None)), \
+                patch.object(release, 'gh', return_value={'sha': source}) as github, \
+                patch.object(release, 'github_contents', return_value=b'      tag:\n') as contents:
+            with self.assertRaisesRegex(RuntimeError, 'Restore the original signed Lite archive'):
+                release.require_lite_artifact(args, repo, source, '0.0.53')
+        github.assert_called_once_with('api', 'repos/Screamshow/xrust/commits/rust-x-v0.0.53')
+        contents.assert_called_once_with(repo, '.github/workflows/release.yml', source)
 
     def test_lite_resume_refuses_a_mismatched_tag_before_dispatch(self):
         with patch.object(release, 'lite_artifact_run', return_value=(None, None)), \
