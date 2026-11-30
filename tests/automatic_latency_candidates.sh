@@ -10,8 +10,9 @@ fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 # levels. The startup warm-up must retain only independent outbounds.
 result="$(printf '%s' '{
   "proxies": {
-    "main-selector": { "type": "selector", "all": ["standalone", "provider-urltest", "manual-urltest", "main-priority"] },
+    "main-selector": { "type": "selector", "all": ["standalone", "awg-tunnel", "provider-urltest", "manual-urltest", "main-priority"] },
     "standalone": { "type": "vless" },
+    "awg-tunnel": { "type": "WireGuard" },
     "provider-urltest": { "type": "urltest", "all": ["provider-member"] },
     "provider-member": { "type": "vless" },
     "manual-urltest": { "type": "urltest", "all": ["manual-member"] },
@@ -29,7 +30,7 @@ result="$(printf '%s' '{
   }
 }' | ucode -L "$ROOT/forkop/files/usr/lib" "$RUNTIME" automatic-latency-proxy-tags-fixture)"
 
-ucode -e 'let tags = json(ARGV[0]); exit(type(tags) == "array" && length(tags) == 1 && tags[0] == "standalone" ? 0 : 1);' "$result" ||
+ucode -e 'let tags = json(ARGV[0]); exit(type(tags) == "array" && join(",", sort(tags)) == "awg-tunnel,standalone" ? 0 : 1);' "$result" ||
   fail "automatic latency must exclude URLTest and Priority members: $result"
 
 grep -Fq 'automatic_latency_priority_groups()' "$RUNTIME" ||

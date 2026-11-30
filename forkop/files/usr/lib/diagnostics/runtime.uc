@@ -1341,14 +1341,20 @@ function canonical_runtime_value(value) {
 
 function proxy_outbounds_signature_value(path) {
     let config = read_json_file(path);
-    if (type(config) != "object" || type(config.outbounds) != "array")
+    if (type(config) != "object")
         return "";
 
     let outbounds = [];
-    for (let outbound in config.outbounds) {
+    for (let outbound in common.array_or_empty(config.outbounds)) {
         outbound = object_or_empty(outbound);
         if (latency_testable_proxy_type(outbound.type))
             push(outbounds, sprintf("%J", canonical_runtime_value(outbound)));
+    }
+    // Xrust exposes native WireGuard and AmneziaWG endpoints as Clash proxies.
+    for (let endpoint in common.array_or_empty(config.endpoints)) {
+        endpoint = object_or_empty(endpoint);
+        if (endpoint.type == "wireguard")
+            push(outbounds, sprintf("%J", canonical_runtime_value(endpoint)));
     }
     sort(outbounds, function(a, b) { return a < b ? -1 : (a > b ? 1 : 0); });
     if (length(outbounds) == 0)

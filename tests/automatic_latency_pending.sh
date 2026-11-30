@@ -43,6 +43,15 @@ sig_changed="$(signature "$WORK_DIR/config-changed.json")"
 [ "$sig_a" = "$sig_metadata" ] || fail "metadata or top-level config changes altered the proxy signature"
 [ "$sig_a" != "$sig_changed" ] || fail "a real proxy endpoint change did not alter the proxy signature"
 
+cat >"$WORK_DIR/config-awg.json" <<'EOF_CONFIG_AWG'
+{"outbounds":[{"type":"direct","tag":"direct"},{"type":"selector","tag":"awg-out","outbounds":["awg-tunnel"]}],"endpoints":[{"type":"wireguard","tag":"awg-tunnel","peers":[{"address":"one.test","port":51820}]}]}
+EOF_CONFIG_AWG
+sed 's/one\.test/two.test/' "$WORK_DIR/config-awg.json" >"$WORK_DIR/config-awg-changed.json"
+sig_awg="$(signature "$WORK_DIR/config-awg.json")" || fail "a native WireGuard endpoint alone must schedule a latency test"
+sig_awg_changed="$(signature "$WORK_DIR/config-awg-changed.json")"
+[ -n "$sig_awg" ] && [ "$sig_awg" != "$sig_awg_changed" ] ||
+  fail "changing the WireGuard peer must invalidate the pending latency signature"
+
 cat >"$WORK_DIR/uci.state" <<EOF_UCI
 forkop.settings=settings
 forkop.settings.config_path=$WORK_DIR/config-changed.json
