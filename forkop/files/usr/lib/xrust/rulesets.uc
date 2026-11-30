@@ -21,6 +21,7 @@ const COMMUNITY_SERVICES = {
     tiktok: true,
     google_ai: true,
     google_play: true,
+    google_meet: true,
     hodca: true,
     discord: true,
     meta: true,
@@ -50,7 +51,8 @@ const COMMUNITY_MIXED_SERVICES = {
     hetzner: true,
     ovh: true,
     telegram: true,
-    roblox: true
+    roblox: true,
+    google_meet: true
 };
 
 function as_string(value) {
