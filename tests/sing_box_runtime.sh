@@ -219,10 +219,10 @@ generate_config_with_subscription_cache() {
 check_section="$(printf '%s\n' '[
   {".name":"direct-rule","action":"bypass"},
   {".name":"blocked","action":"block"},
-  {".name":"Flint","action":"connection"},
+  {".name":"ProxyRule","action":"connection"},
   {".name":"later-proxy","action":"connection"}
 ]' | ucode -L "$FORKOP_LIB" "$SINGBOX_GENERATOR_UC" service-route-check-section-fixture)"
-[ "$check_section" = "Flint" ] ||
+[ "$check_section" = "ProxyRule" ] ||
   fail "public-IP control route must skip route-only actions and select the first connection"
 
 no_proxy_check_section="$(printf '%s\n' '[
@@ -233,7 +233,7 @@ no_proxy_check_section="$(printf '%s\n' '[
   fail "public-IP control route must not treat a route-only action as a remote proxy"
 
 cat >"$WORK_DIR/fakeip-comparison-proxy.json" <<'JSON'
-{"route":{"rules":[{"action":"route","outbound":"Flint-out","domain":"ip.podkop.fyi"}]}}
+{"route":{"rules":[{"action":"route","outbound":"ProxyRule-out","domain":"ip.podkop.fyi"}]}}
 JSON
 mkdir -p "$WORK_DIR/fakeip-bin"
 cat >"$WORK_DIR/fakeip-bin/dig" <<'EOF_FAKEIP_DIG'

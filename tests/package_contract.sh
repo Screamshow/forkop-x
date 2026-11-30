@@ -121,8 +121,6 @@ grep -Fq "list applied_migrations 'enable_component_checks'" "$FORKOP_CONFIG" ||
   fail "new installations must mark the component check migration as applied"
 grep -Fq "list applied_migrations 'http_connection_urls'" "$FORKOP_CONFIG" ||
   fail "new installations must mark the HTTP connection URL migration as applied"
-grep -Fq "list applied_migrations 'samplefeed_urltest_default'" "$FORKOP_CONFIG" ||
-  fail "new installations must mark the SampleFeed URLTest migration as applied"
 grep -Fq "list applied_migrations 'retired_secondary_rulesets'" "$FORKOP_CONFIG" ||
   fail "new installations must mark the retired secondary rule set migration as applied"
 grep -Fq "list applied_migrations 'secondary_rulesets_mirror_v1'" "$FORKOP_CONFIG" ||

@@ -2009,24 +2009,6 @@ function defaultSubscriptionUrlSettings() {
   };
 }
 
-function samplefeedSubscriptionUrl(value) {
-  try {
-    return (
-      new URL(`${value || ""}`.trim()).hostname.toLowerCase() ===
-      "fixture.example"
-    );
-  } catch (_error) {
-    return false;
-  }
-}
-
-function subscriptionUrlChildDefaults() {
-  return Object.assign(defaultSubscriptionUrlSettings(), {
-    include_urltest_groups: (value) =>
-      samplefeedSubscriptionUrl(value) ? "0" : "1",
-  });
-}
-
 function interfaceSettingsKeys() {
   return [
     "domain_resolver_enabled",
@@ -5504,7 +5486,7 @@ function createSectionContent(section) {
   o.modalonly = true;
   o.childType = "subscription_url";
   o.childValueOption = "url";
-  o.childDefaults = subscriptionUrlChildDefaults();
+  o.childDefaults = defaultSubscriptionUrlSettings();
   o.renderItemSettingsModal = showSubscriptionUrlSettingsModal;
   outboundNameSourceOptions.set("subscription_url", o);
   const renderSubscriptionWidget = o.renderWidget;

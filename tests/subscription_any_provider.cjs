@@ -39,7 +39,7 @@ for (const url of [
   'https://subscription.test/a/b.txt',
   'https://feed.example/sub?token=1',
   'https://SUB.Example.ORG:8443/path',
-  ' https://other.provider.net/s ',
+  ' https://other.example.net/s ',
 ]) assert.equal(validate('s', url), true, url);
 
 assert.equal(validate('s', ''), true);
