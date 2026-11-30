@@ -74,20 +74,21 @@ cat >"$WORK_DIR/bin/ip" <<'SH'
 [ "$#" -eq 4 ] && [ "$1 $2 $3" = '-6 route get' ] || exit 1
 if [ "$4" = '2001:db8::77' ]; then
   touch "$IPV6_ROUTE_PROBED"
-  exit 2
+  exit "${FIXTURE_IPV6_ROUTE_STATUS:-2}"
 fi
 SH
 cat >"$WORK_DIR/bin/curl" <<'SH'
 #!/bin/sh
 printf '%s\n' "$*" >>"${CURL_LOG:?}"
 out=""
-resolve=0
+resolve=""
 while [ "$#" -gt 0 ]; do
-  [ "$1" = "--resolve" ] && resolve=1
+  if [ "$1" = "--resolve" ]; then resolve="$2"; shift; fi
   if [ "$1" = "-o" ]; then out="$2"; shift; fi
   shift
 done
-if [ "$resolve" -ne 1 ]; then exit 6; fi
+if [ -z "$resolve" ]; then exit 6; fi
+if [ "${FIXTURE_IPV6_ROUTE_STATUS:-2}" -eq 0 ] && [ "$resolve" = 'parallel-dual.example:443:[2001:db8::77]' ]; then exit 7; fi
 if [ "${CURL_RESOLVE_STATUS:-0}" -ne 0 ]; then exit "${CURL_RESOLVE_STATUS}"; fi
 printf 'subscription\n' >"$out"
 SH
@@ -148,6 +149,18 @@ grep -Fq -- '--resolve parallel.example:443:203.0.113.22' "$CURL_LOG" || fail 'p
 : >"$CURL_LOG"
 download '1.1.1.1 8.8.8.8' 0 'https://parallel-dual.example/sub' udp 0 parallel || fail 'parallel bootstrap rejected the routable IPv4 answer'
 grep -Fq -- '--resolve parallel-dual.example:443:203.0.113.77' "$CURL_LOG" || fail 'parallel bootstrap selected an unroutable address'
+
+# The route may exist even if IPv6 connection attempts fail. Give curl both
+# addresses so it can connect over IPv4 within the same download budget.
+: >"$CURL_LOG"; rm -f "$IPV6_ROUTE_PROBED"
+FIXTURE_IPV6_ROUTE_STATUS=0 download '1.1.1.1 8.8.8.8' 0 'https://parallel-dual.example/sub' udp 0 parallel || fail 'parallel bootstrap lost IPv4 fallback'
+grep -Fq -- '--resolve parallel-dual.example:443:[2001:db8::77],203.0.113.77' "$CURL_LOG" || fail 'curl did not receive an IPv4 fallback for the fast AAAA answer'
+
+: >"$CURL_LOG"; rm -f "$IPV6_ROUTE_PROBED"
+FIXTURE_IPV6_ROUTE_STATUS=0 FORKOP_UCI_STATE_FILE="$UCI_STATE" FORKOP_RUNTIME_STATE_DIR="$WORK_DIR/runtime" \
+  ucode -L "$FORKOP_LIB" "$FORKOP_LIB/components/updates.uc" download-list-file \
+    'https://parallel-dual.example/list' "$WORK_DIR/list" "" || fail 'list download lost IPv4 fallback'
+grep -Fq -- '--resolve parallel-dual.example:443:[2001:db8::77],203.0.113.77' "$CURL_LOG" || fail 'list download did not pass both addresses'
 
 # Bootstrap resolution accepts IPv6 DNS targets and answers. --resolve must
 # bracket the IPv6 answer and retain the subscription's custom HTTPS port.

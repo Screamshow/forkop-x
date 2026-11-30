@@ -132,12 +132,25 @@ for (let mode in ["parallel", "sequential"]) {
         main_servers: map(scoped, r => r.server), bootstrap_servers: map(scoped, r => r.server) });
     let main = cfg.servers[1];
     let count = length(cfg.servers);
-    dns.add_tunnel_dns_server(cfg.servers, main, "inherited", "tunnel", "", "", true);
-    let inherited = cfg.servers[count];
-    check(length(cfg.servers)==count+1 &&
-        sprintf("%J", {...inherited, tag:main.tag})==sprintf("%J", main),
-        "provider inheritance must retain the WAN detours and reuse provider group members");
-    dns.add_tunnel_dns_server(cfg.servers, main, "explicit", "tunnel", "9.9.9.9", "udp", true);
-    check(cfg.servers[count+1].detour=="tunnel", "explicit tunnel DNS must stay in the tunnel");
+    dns.add_tunnel_dns_server(cfg.servers, main, "inherited", "tunnel", "", "");
+    let inherited = cfg.servers[length(cfg.servers)-1];
+    check(inherited.tag == "inherited", "inherited tunnel DNS was not added");
+    if (mode == "parallel") {
+        check(main.type == "group" && inherited.type == "group" && length(inherited.servers) == length(scoped),
+            "parallel inherited DNS must have one tunnel resolver for each provider server");
+        for (let i = 0; i < length(inherited.servers); i++) {
+            let original = filter(cfg.servers, server => server.tag == main.servers[i])[0];
+            let member = cfg.servers[count+i];
+            check(member.tag == inherited.servers[i] && member.server == original.server &&
+                member.detour == "tunnel" && original.detour != "tunnel",
+                "inherited parallel DNS must use tunnel detours without changing the provider group");
+        }
+    } else {
+        check(inherited.server == main.server && inherited.detour == "tunnel" && main.detour != "tunnel",
+            "inherited sequential DNS must use the selected provider address through the tunnel");
+    }
+    dns.add_tunnel_dns_server(cfg.servers, main, "explicit", "tunnel", "9.9.9.9", "udp");
+    let explicit = cfg.servers[length(cfg.servers)-1];
+    check(explicit.server == "9.9.9.9" && explicit.detour == "tunnel", "explicit DNS must stay in the tunnel");
 }
-print("Scoped IPv6 and tunnel DNS WAN binding verified\n");
+print("Scoped provider IPv6 and inherited DNS through the tunnel verified\n");

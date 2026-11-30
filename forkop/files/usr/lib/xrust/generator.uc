@@ -2735,7 +2735,7 @@ function add_connections_outbound(config, section, taken, dns_state) {
                 if (server.tag == runtime_constants.DNS_SERVER_TAG) {
                     runtime_dns.add_tunnel_dns_server(
                         config.dns.servers, server, runtime_dns.tunnel_dns_tag(section_name), tag, address,
-                        connections.native_tunnel_dns_type(section), dns_state.provider);
+                        connections.native_tunnel_dns_type(section));
                     break;
                 }
             }

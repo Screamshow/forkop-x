@@ -2763,11 +2763,8 @@ function list_curl_args(url, filepath, proxy_address, resolve) {
         push(args, "-x");
         push(args, "http://" + as_string(proxy_address));
     }
-    if (resolve != null) {
-        push(args, "--resolve");
-        push(args, resolve.host + ":" + resolve.port + ":" +
-            (core_ip.ip_family(resolve.address) == 6 ? "[" + resolve.address + "]" : resolve.address));
-    }
+    if (resolve != null)
+        push(args, "--resolve", bootstrap_dns.curl_resolve(resolve));
     push(args, url);
     return args;
 }

@@ -1187,12 +1187,8 @@ function bootstrap_resolve_subscription_host(url, deadline) {
         log_message("Bootstrap DNS failed to resolve " + host, "warn");
         return null;
     }
-    log_message("Bootstrap DNS resolved " + host + " -> " + resolved.address, "info");
+    log_message("Bootstrap DNS resolved " + host + " -> " + join(", ", resolved.addresses), "info");
     return resolved;
-}
-
-function curl_resolve_address(address) {
-    return core_ip.ip_family(address) == 6 ? "[" + address + "]" : address;
 }
 
 function subscription_curl_args(url, filepath, http_proxy_address, headers_filepath, effective_hwid, resolve, options) {
@@ -1218,10 +1214,8 @@ function subscription_curl_args(url, filepath, http_proxy_address, headers_filep
         push(args, "-D");
         push(args, headers_filepath);
     }
-    if (resolve != null) {
-        push(args, "--resolve");
-        push(args, resolve.host + ":" + resolve.port + ":" + curl_resolve_address(resolve.address));
-    }
+    if (resolve != null)
+        push(args, "--resolve", bootstrap_dns.curl_resolve(resolve));
 
     push(args, "-o");
     push(args, filepath);

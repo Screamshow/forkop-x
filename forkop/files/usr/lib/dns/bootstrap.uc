@@ -142,11 +142,15 @@ function lookup(host, value, protocol, timeout_seconds, query_type, accept) {
     return remaining > 0 ? query(host, server, protocol, remaining, "AAAA", accept) : "";
 }
 
+function parallel_queries(settings) {
+    return settings.provider_probe != null || (settings.mode == "parallel" && length(settings.servers) >= 2);
+}
+
 function lookup_servers(host, settings, timeout_seconds, query_type, deadline, accept) {
     let timeout = timeout_seconds == null ? DEFAULT_TIMEOUT : int(timeout_seconds);
     if (host == "" || timeout <= 0)
         return "";
-    if (!settings.provider_probe && (settings.mode != "parallel" || length(settings.servers) < 2)) {
+    if (!parallel_queries(settings)) {
         for (let server in settings.servers) {
             let remaining = deadline == null ? timeout : min(timeout, deadline - int(clock(true)[0]));
             if (remaining <= 0)
@@ -180,12 +184,7 @@ function lookup_servers(host, settings, timeout_seconds, query_type, deadline, a
     return length(commands) ? read_answer(join(" ", commands), query_type, accept) : "";
 }
 
-function download_address_routable(address) {
-    if (ip.ip_family(address) != 6)
-        return true;
-
-    // A fast AAAA response must not win on a router that has no IPv6 route
-    // to the address: curl's --resolve uses only the address we pass it.
+function ipv6_route_exists(address) {
     let ip_command = fs.stat("/usr/libexec/ip-full") != null ? 'PATH="$PATH:/usr/libexec" ip-full' : "ip";
     return system(ip_command + " -6 route get " + shell_quote(address) + " >/dev/null 2>&1") == 0;
 }
@@ -194,12 +193,30 @@ function resolve_url(url_value, settings, timeout, deadline) {
     let host = url.host(url_value);
     if (host == "" || ip.valid_ip(host))
         return null;
-    let address = lookup_servers(host, settings, timeout, null, deadline, download_address_routable);
-    return address == "" ? null : {
+    let addresses = [];
+    let parallel = parallel_queries(settings);
+    lookup_servers(host, settings, timeout, null, deadline, address => {
+        if (ip.ip_family(address) == 4) {
+            push(addresses, address);
+            return true;
+        }
+        if (length(addresses) || !ipv6_route_exists(address))
+            return false;
+        push(addresses, address);
+        // A route does not guarantee a connection. Keep waiting for an
+        // in-flight A answer so curl can fall back within the same transfer.
+        return !parallel;
+    });
+    return !length(addresses) ? null : {
         host,
         port: url.port(url_value) || (url.scheme(url_value) == "http" ? "80" : "443"),
-        address
+        addresses
     };
 }
 
-return { configured, lookup, lookup_servers, resolve_url };
+function curl_resolve(resolved) {
+    let addresses = map(resolved.addresses, address => ip.ip_family(address) == 6 ? "[" + address + "]" : address);
+    return resolved.host + ":" + resolved.port + ":" + join(",", addresses);
+}
+
+return { configured, lookup, lookup_servers, resolve_url, curl_resolve };

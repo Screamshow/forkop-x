@@ -7,7 +7,6 @@ let duration = require("core.duration");
 let constants = require("core.constants");
 let rulesets = require("xrust.rulesets");
 let uci_core = require("core.uci");
-let core_ip = require("core.ip");
 let bootstrap_dns = require("dns.bootstrap");
 
 const CONFIG_NAME = getenv("FORKOP_CONFIG_NAME") || "forkop";
@@ -392,11 +391,8 @@ function download_candidate(url, target, proxy_address, resolve) {
         "--speed-time", "15", "--speed-limit", "1" ];
     if (as_string(proxy_address) != "")
         push(args, "--proxy", "http://" + as_string(proxy_address));
-    if (resolve != null) {
-        push(args, "--resolve");
-        push(args, resolve.host + ":" + resolve.port + ":" +
-            (core_ip.ip_family(resolve.address) == 6 ? "[" + resolve.address + "]" : resolve.address));
-    }
+    if (resolve != null)
+        push(args, "--resolve", bootstrap_dns.curl_resolve(resolve));
     push(args, "--output", target, url);
     let free_bytes = available_bytes(parent_dir(target), false);
     if (free_bytes < 0 || free_bytes <= DOWNLOAD_MIN_FREE_BYTES)

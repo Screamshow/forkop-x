@@ -169,6 +169,50 @@ assert(resolver.tls.server_name == "[2001:db8::53]" && resolver.tls.disable_sni 
 assert(dns.failover_selection(encrypted, {...encrypted, dns_type: "udp"}) == null);
 '
 
+# Exercise the runtime transaction with an applied provider configuration.
+cat >"$WORK/check-xrust" <<'SH'
+#!/bin/sh
+[ "$1" = check ] && [ "$2" = -c ] && [ -s "$3" ]
+SH
+chmod +x "$WORK/check-xrust"
+ucode -L "$FORKOP_LIB" -e '
+let dns = require("xrust.dns");
+let common = require("core.common");
+let state = dns.state_template({dns_query_mode:"sequential", dns_server:["192.0.2.1", "192.0.2.2"],
+    bootstrap_dns_server:["192.0.2.1", "192.0.2.2"]});
+state.provider = true;
+state.provider_routes = [
+    { server:"192.0.2.1", device:"wan1", mark:256 },
+    { server:"192.0.2.2", device:"wan2", mark:512 }
+];
+state.config_path = ARGV[0] + "/xrust.json";
+let inherited = dns.tunnel_dns_tag("inherited");
+state.inherited_tunnel_dns = [ inherited ];
+let cfg = dns.config_from_state(state);
+dns.add_tunnel_dns_server(cfg.servers, cfg.servers[1], inherited, "section-tunnel", "", "");
+dns.add_tunnel_dns_server(cfg.servers, cfg.servers[1], dns.tunnel_dns_tag("explicit"),
+    "explicit-tunnel", "9.9.9.9", "udp");
+assert(common.write_private_json_file(state.config_path, {dns:{servers:cfg.servers}}));
+assert(common.write_private_json_file(ARGV[0] + "/applied-provider.json", state));
+assert(common.write_private_json_file(ARGV[0] + "/failover-provider.json", {...state, main_index:1}));
+' "$WORK"
+stage=$(TMPDIR="$WORK" FORKOP_LIB="$FORKOP_LIB" FORKOP_XRUST_BIN="$WORK/check-xrust" \
+  FORKOP_DNS_FAILOVER_STATE_FILE="$WORK/applied-provider.json" \
+  ucode -L "$FORKOP_LIB" "$FORKOP_LIB/xrust/runtime.uc" prepare-dns-config "$WORK/failover-provider.json")
+staged_config=$(printf '%s\n' "$stage" | cut -f3)
+ucode -L "$FORKOP_LIB" -e '
+let common = require("core.common");
+let dns = require("xrust.dns");
+let servers = common.read_json_file(ARGV[0]).dns.servers;
+let main = servers[1];
+let inherited = filter(servers, server => server.tag == dns.tunnel_dns_tag("inherited"))[0];
+let explicit = filter(servers, server => server.tag == dns.tunnel_dns_tag("explicit"))[0];
+assert(main.server == "192.0.2.2" && main.detour == "provider-dns-wan-wan2-200");
+assert(inherited.server == main.server && inherited.detour == "section-tunnel");
+assert(explicit.server == "9.9.9.9" && explicit.detour == "explicit-tunnel");
+' "$staged_config"
+echo 'Provider DNS failover preserves inherited and explicit tunnel detours'
+
 cat > "$WORK/uci" <<'UCI'
 forkop.inherited=section
 forkop.explicit=section

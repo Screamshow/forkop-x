@@ -483,11 +483,7 @@ function tunnel_dns_server(main, tag, detour, address, protocol) {
     return server;
 }
 
-function add_tunnel_dns_server(servers, main, tag, detour, address, protocol, provider) {
-    if (provider && address == "") {
-        push(servers, { ...main, tag });
-        return;
-    }
+function add_tunnel_dns_server(servers, main, tag, detour, address, protocol) {
     if (address == "" && main.type == "group") {
         let members = [];
         for (let server in slice(servers, 0)) {
