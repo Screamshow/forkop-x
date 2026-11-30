@@ -13,6 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 ROOT = Path(__file__).resolve().parents[1]
 LIB = ROOT / "forkop/files/usr/lib"
 requests = []
+XRUST_USER_AGENT = "xrust/OpenWrt (0.0.46)"
 FALLBACK_USER_AGENT = "sing-box/1.14.2"
 runtime_rejected = False
 redirect_destination = "/redirect-final"
@@ -25,7 +26,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         requests.append((self.path, dict(self.headers)))
-        fallback = self.headers.get("User-Agent") == FALLBACK_USER_AGENT
+        user_agent = self.headers.get("User-Agent", "")
+        fallback = user_agent == FALLBACK_USER_AGENT
         if self.path == "/redirect":
             self.send_response(302)
             self.send_header("Location", redirect_destination)
@@ -36,6 +38,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if "/fail" in self.path:
             self.send_error(503)
+            return
+        if "/fallback-incy" in self.path and not user_agent.startswith("INCY/"):
+            self.send_error(403)
             return
         if "/fallback-rejected" in self.path and not fallback:
             self.send_error(403)
@@ -117,7 +122,11 @@ with tempfile.TemporaryDirectory(prefix="forkop-preview-test-") as temp:
                      "forkop.source2=subscription_url\nforkop.source2.section=unrelated\n"
                      "forkop.unrelated=section\n")
     state_hash = hashlib.sha256(state.read_bytes()).hexdigest()
+    xrust = work / "xrust-bin"
+    xrust.write_text("#!/bin/sh\n[ \"$1\" = version ] || exit 1\nprintf 'xrust version 0.0.46\\n'\n")
+    xrust.chmod(0o700)
     env = dict(os.environ, FORKOP_LIB=str(lib), FORKOP_UCI_STATE_FILE=str(state),
+               FORKOP_XRUST_BIN=str(xrust),
                FORKOP_RUNTIME_STATE_DIR=str(runtime_state),
                TMP_SING_BOX_FOLDER=str(work / "xrust"),
                FORKOP_PERSISTENT_SUBSCRIPTION_CACHE_DIR=str(work / "persistent"),
@@ -161,7 +170,7 @@ with tempfile.TemporaryDirectory(prefix="forkop-preview-test-") as temp:
         assert "error" not in profile, profile
         assert len(requests) == 1, requests
         assert requests[-1][0] == "http://preview.invalid/feed?token=secret"
-        assert requests[-1][1]["User-Agent"].startswith("INCY/")
+        assert requests[-1][1]["User-Agent"] == XRUST_USER_AGENT
         assert requests[-1][1]["X-HWID"] == profile["hwid"]
         assert "Working server" in Path(str(prefix) + ".json").read_text()
         assert Path(str(prefix) + ".curl").stat().st_mode & 0o777 == 0o600
@@ -208,15 +217,29 @@ with tempfile.TemporaryDirectory(prefix="forkop-preview-test-") as temp:
         (lock / "pid").unlink()
         lock.rmdir()
         before = len(requests)
-        _, invalid = download("invalid", f"http://127.0.0.1:{port}/invalid")
-        assert "error" in invalid, invalid
+        _, incy = download("incy", f"http://127.0.0.1:{port}/fallback-incy")
+        incy_user_agent = incy["user_agent"]
+        assert incy_user_agent.startswith("INCY/")
+        assert [headers["User-Agent"] for _, headers in requests[before:]] == [
+            XRUST_USER_AGENT, incy_user_agent]
+        assert all(headers["X-HWID"] == direct["hwid"] for _, headers in requests[before:])
+
+        xrust.chmod(0o600)
+        before = len(requests)
+        _, without_core = download("without-core", f"http://127.0.0.1:{port}/direct")
+        assert without_core == incy and len(requests) == before + 1
+        assert requests[-1][1]["User-Agent"] == incy_user_agent
+        xrust.chmod(0o700)
 
         def assert_fallback_attempts(attempts, url):
-            assert [path for path, _ in attempts] == [url, url], attempts
+            assert [path for path, _ in attempts] == [url] * 3, attempts
             assert [headers["User-Agent"] for _, headers in attempts] == [
-                direct["user_agent"], FALLBACK_USER_AGENT]
-            assert attempts[0][1]["X-HWID"] == attempts[1][1]["X-HWID"]
+                XRUST_USER_AGENT, incy_user_agent, FALLBACK_USER_AGENT]
+            assert all(headers["X-HWID"] == direct["hwid"] for _, headers in attempts)
 
+        before = len(requests)
+        _, invalid = download("invalid", f"http://127.0.0.1:{port}/invalid")
+        assert "error" in invalid, invalid
         assert_fallback_attempts(requests[before:], "/invalid")
         for path in ["fallback-invalid", "fallback-empty", "fallback-rejected"]:
             before = len(requests)
@@ -318,7 +341,7 @@ with tempfile.TemporaryDirectory(prefix="forkop-preview-test-") as temp:
             assert persistent.read_bytes() == runtime.read_bytes() == cached
             persistent.unlink()
             runtime.unlink()
-            print("PASS: INCY stays first, sing-box fallback uses the same route and HWID, and an invalid update retains the last working cache")
+            print("PASS: Xrust, INCY and sing-box use the same route and HWID, and an invalid update retains the last working cache")
 
             old = f"forkop.old=subscription_url\nforkop.old.section=rule\nforkop.old.url={base}/superseded\n"
             new = f"forkop.new=subscription_url\nforkop.new.section=rule\nforkop.new.url={base}/new\n"

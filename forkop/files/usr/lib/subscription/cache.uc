@@ -343,8 +343,9 @@ function user_agent_supported(user_agent, default_user_agent) {
     if (user_agent == "")
         return false;
     // Keep working automatic caches across upgrades. New downloads always
-    // start with the current INCY profile, regardless of the cached profile.
+    // start with the installed Xrust version, regardless of the cached profile.
     return user_agent == default_user_agent ||
+        match(user_agent, /^xrust\/OpenWrt \([0-9]+[.][0-9]+[.][0-9]+\)$/) != null ||
         match(user_agent, /^INCY\/[0-9][A-Za-z0-9._+-]*$/) != null ||
         match(user_agent, /^sing-box\/[A-Za-z0-9][A-Za-z0-9._+-]*$/) != null;
 }
@@ -444,6 +445,18 @@ function command_output(command) {
 
 function command_output_from_args(args) {
     return command_output(command_from_args(args));
+}
+
+let xrust_subscription_user_agent;
+
+function installed_subscription_user_agent() {
+    if (xrust_subscription_user_agent == null) {
+        let version = fs.access(xrust.PATH, "x")
+            ? xrust.version_from_output(command_output_from_args([ xrust.PATH, "version" ]))
+            : "";
+        xrust_subscription_user_agent = version != "" ? "xrust/OpenWrt (" + version + ")" : SUBSCRIPTION_USER_AGENT;
+    }
+    return xrust_subscription_user_agent;
 }
 
 function command_success_from_args(args) {
@@ -1220,7 +1233,7 @@ function subscription_curl_args(url, filepath, http_proxy_address, headers_filep
     push(args, "-o");
     push(args, filepath);
     let headers = [
-        "User-Agent: " + (options.user_agent || SUBSCRIPTION_USER_AGENT),
+        "User-Agent: " + (options.user_agent || installed_subscription_user_agent()),
         "X-HWID: " + get_subscription_hwid(effective_hwid),
         "X-Device-OS: OpenWrt Linux",
         "X-Device-Model: " + get_device_model(),
@@ -1367,7 +1380,11 @@ function download_normalized_subscription(url, proxy, hwid, files, preview) {
     };
     let parser = subscription_parser();
     let status;
-    for (let user_agent in [ SUBSCRIPTION_USER_AGENT, SUBSCRIPTION_FALLBACK_USER_AGENT ]) {
+    let user_agents = [ installed_subscription_user_agent() ];
+    if (user_agents[0] != SUBSCRIPTION_USER_AGENT)
+        push(user_agents, SUBSCRIPTION_USER_AGENT);
+    push(user_agents, SUBSCRIPTION_FALLBACK_USER_AGENT);
+    for (let user_agent in user_agents) {
         options.user_agent = user_agent;
         status = download_subscription(url, files.raw, proxy, files.headers, hwid, options);
         if (status == 0) {
