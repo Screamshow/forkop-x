@@ -36,6 +36,7 @@ ops/deployed-nginx/
 !/tests/native_tunnel_profile.cjs
 !/tests/list_change_cache.sh
 !/tests/component_action_rollback.uc
+!/tests/component_system_info_cache.sh
 !/tests/ruleset_rollback_references.sh
 !/tests/latency_reload_serialization.sh
 !/tests/automatic_latency_pending.sh

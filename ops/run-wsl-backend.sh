@@ -40,6 +40,7 @@ ucode watchdog_recovery.sh
 ucode worker_identity.sh
 ucode xrust_path_migration.sh
 ucode component_action_rollback.uc
+ucode component_system_info_cache.sh
 python editor_preview_download.py
 xrust dns_action_source_exclusions.sh
 xrust ruleset_required_reload.sh
