@@ -371,26 +371,8 @@ function stdin_first_field() {
         print(fields[0], "\n");
 }
 
-function sing_box_service_pid_from_value(value) {
-    let service = type(value) == "object" ? value[xrust.SERVICE_NAME] : null;
-    let instances = service && type(service.instances) == "object" ? service.instances : {};
-
-    for (let _, instance in instances) {
-        if (type(instance) == "object" && instance.running === true && int(instance.pid || 0) > 0)
-            return int(instance.pid);
-    }
-
-    return 0;
-}
-
 function sing_box_service_pid_runtime() {
-    let data = command_output_from_args([ "ubus", "call", "service", "list", sprintf("%J", { name: xrust.SERVICE_NAME }) ]);
-    try {
-        return sing_box_service_pid_from_value(json(data));
-    }
-    catch (e) {
-        return 0;
-    }
+    return runtime_health.service_pid(xrust.SERVICE_NAME) ?? 0;
 }
 
 function sing_box_exe_path(path) {
@@ -1653,7 +1635,7 @@ function sing_box_signature_body(settings, sections, mwan3_active) {
     body = signature_add_value(body, "settings.dns_detour_enabled", dns_detour_enabled);
     if (dns_detour_enabled == "1")
         body = signature_add_value(body, "settings.dns_detour_section", option(settings, "dns_detour_section", ""));
-    body = signature_add_value(body, "settings.dns_query_mode", option(settings, "dns_query_mode", "parallel"));
+    body = signature_add_value(body, "settings.dns_query_mode", option(settings, "dns_query_mode", "sequential"));
     body = signature_add_value(body, "settings.dns_rewrite_ttl", option(settings, "dns_rewrite_ttl", "60"));
     body = signature_add_value(body, "settings.output_network_interface", option(settings, "output_network_interface", ""));
     body = signature_add_value(body, "settings.disable_quic", bool_option_value(settings, "disable_quic", true));

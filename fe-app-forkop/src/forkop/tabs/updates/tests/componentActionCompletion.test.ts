@@ -4,6 +4,7 @@ import { markUiActionOwned } from '../../../services/uiActionNotification.servic
 import { showToast } from '../../../../helpers/showToast';
 import { ForkopShellMethods } from '../../../methods';
 import { store } from '../../../services/store.service';
+import * as runtimeUiState from '../../../services/runtimeUiState.service';
 
 vi.hoisted(() => vi.stubGlobal('__FORKOP_RUSSIAN__', '{}'));
 vi.mock('../../../../helpers/showToast', () => ({ showToast: vi.fn() }));
@@ -11,7 +12,7 @@ vi.mock('../../../services/tab.service', () => ({ TabServiceInstance: {} }));
 
 afterEach(() => vi.unstubAllGlobals());
 
-it('recovers from an unavailable update result and keeps the confirmed failure readable', async () => {
+it('recovers from an unavailable update result and reports the confirmed failure', async () => {
   const jobId = 'component-after-disconnect';
   const status = { textContent: '', hidden: true };
   vi.stubGlobal('document', { getElementById: () => status });
@@ -42,15 +43,97 @@ it('recovers from an unavailable update result and keeps the confirmed failure r
       },
     });
     expect(ack).not.toHaveBeenCalled();
-    expect(status.textContent).toBe(
-      'Forkop X installation failed · installation failed',
-    );
     expect(showToast).toHaveBeenCalledExactlyOnceWith(
       'installation failed',
       'error',
     );
   } finally {
     ack.mockRestore();
+  }
+});
+
+it('shows the saved failure in a new tab without an owned notification', async () => {
+  const status = { textContent: '', hidden: true };
+  vi.stubGlobal('document', { getElementById: () => status });
+  vi.mocked(showToast).mockClear();
+
+  const result: Forkop.ComponentActionResult = {
+    component: 'forkop',
+    action: 'install',
+    running: false,
+    success: false,
+    changed: false,
+    current_version: '3.1.2',
+    latest_version: '3.1.3',
+    message: 'installation failed',
+  };
+  await completeComponentActionJob('forkopInstall', 'external-failure', {
+    success: true,
+    data: result,
+  });
+  expect(status).toEqual({
+    textContent: 'Forkop X installation failed · installation failed',
+    hidden: false,
+  });
+  expect(showToast).not.toHaveBeenCalled();
+
+  await completeComponentActionJob('forkopInstall', 'external-success', {
+    success: true,
+    data: { ...result, success: true },
+  });
+  expect(status).toEqual({ textContent: '', hidden: true });
+});
+
+it('ignores an older result while a newer installation is running', async () => {
+  const result: Forkop.ComponentActionResult = {
+    component: 'forkop',
+    action: 'install',
+    running: false,
+    success: true,
+    changed: true,
+    current_version: '3.1.2',
+    latest_version: '3.1.2',
+    message: '',
+    started_at: 100,
+  };
+  const snapshot: Forkop.UiState = {
+    service: {
+      forkop: { running: 0, enabled: 1, status: 'stopped', dns_configured: 0 },
+      xrust: { running: 0, enabled: 0, status: 'stopped' },
+    },
+    capabilities: { xrust_tailscale: 1 },
+    actions: {
+      component: [
+        { ...result, running: true, started_at: 101, job_id: '101-1' },
+      ],
+      service: [],
+      latency: [],
+      subscription: [],
+    },
+  };
+  const cached = vi
+    .spyOn(runtimeUiState, 'getCachedRuntimeUiState')
+    .mockReturnValue(snapshot);
+  const currentActions = store.get().updatesActions;
+  store.set({
+    updatesActions: { ...currentActions, forkopInstall: { loading: true } },
+  });
+  try {
+    markUiActionOwned('component', '100-1');
+    await completeComponentActionJob('forkopInstall', '100-1', {
+      success: false,
+      error: 'old RPC unavailable',
+    });
+    expect(store.get().updatesActions.forkopInstall.loading).toBe(true);
+
+    await completeComponentActionJob('forkopInstall', '100-1', {
+      success: true,
+      data: result,
+    });
+    expect(store.get().updatesActions.forkopInstall.loading).toBe(true);
+  } finally {
+    cached.mockRestore();
+    store.set({ updatesActions: currentActions });
   }
 });
 
@@ -84,7 +167,6 @@ it('restores the newest Forkop installation status and ignores newer check jobs'
 });
 
 it('clears the cached release comparison after installing an older Forkop version', async () => {
-  vi.stubGlobal('document', { getElementById: () => null });
   store.set({
     updatesChecks: {
       ...store.get().updatesChecks,

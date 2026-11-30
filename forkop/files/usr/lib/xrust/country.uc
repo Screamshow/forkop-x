@@ -195,7 +195,7 @@ function lookup_ip_batch(ips, settings) {
     let endpoint = country_is_endpoint();
     if (endpoint.host != "" && !valid_ipv4(endpoint.host) && !valid_ipv6(endpoint.host)) {
         let service_ip = resolve_service_host(endpoint.host, settings);
-        if (length(settings.servers) > 0 && service_ip == "") {
+        if ((settings.provider || length(settings.servers) > 0) && service_ip == "") {
             remove_file(body_path);
             warn("Server country service host resolution failed\n");
             return { countries: {}, stop: true };

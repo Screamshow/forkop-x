@@ -2264,9 +2264,6 @@ msgstr "Не удалось подтвердить завершение"
 msgid "Installing Forkop X…"
 msgstr "Идёт установка Forkop X…"
 
-msgid "Forkop X installation completed"
-msgstr "Установка Forkop X завершена"
-
 msgid "Forkop X installation failed"
 msgstr "Не удалось установить Forkop X"
 

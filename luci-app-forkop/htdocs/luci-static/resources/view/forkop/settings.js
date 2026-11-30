@@ -509,7 +509,7 @@ function createSettingsContent(section) {
   );
   o.value("sequential", _("Sequential"));
   o.value("parallel", _("Parallel"));
-  o.default = "parallel";
+  o.default = "sequential";
   o.rmempty = false;
   const dnsQueryMode = o;
   const recoveryVisibility = dnsRecoveryInterval.checkDepends;

@@ -138,6 +138,10 @@ def verify_uploaded(release, directory, names):
             raise ValueError(f'GitHub asset mismatch: {name}')
 
 
+class BuildFailed(RuntimeError):
+    """A workflow finished with an unsuccessful conclusion."""
+
+
 def wait_run(repo, run_id, source, timeout):
     deadline = time.monotonic() + timeout
     previous = None
@@ -150,7 +154,7 @@ def wait_run(repo, run_id, source, timeout):
             previous = state['status']
         if state['status'] == 'completed':
             if state['conclusion'] != 'success':
-                raise RuntimeError(f'Build failed: {state["conclusion"]}')
+                raise BuildFailed(f'Build failed: {state["conclusion"]}')
             return
         time.sleep(10)
     raise TimeoutError(f'Build {run_id} timed out; resume using --resume')
@@ -558,14 +562,72 @@ def archived_lite_core(pin, revision=None):
     return manifest
 
 
-def lite_artifact_run(repo, source, name):
+def lite_artifact_run(repo, source, name, expected_run=None):
+    workflow_name = 'Release' if repo == 'Screamshow/xrust' else 'Build packages'
+    running = None
+    checked_runs = set()
     rows = gh('api', '--paginate', '--slurp', f'repos/{repo}/actions/artifacts?name={name}&per_page=100')
     for page in rows:
         for artifact in page['artifacts']:
             run_info = artifact.get('workflow_run') or {}
-            if artifact['name'] == name and not artifact['expired'] and run_info.get('head_sha') == source:
-                return run_info['id']
-    raise RuntimeError(f'No available {name} artifact for {source} in {repo}')
+            run_id = run_info.get('id')
+            if (artifact['name'] != name or artifact['expired'] or run_info.get('head_sha') != source or
+                    type(run_id) is not int or run_id <= 0 or run_id in checked_runs or
+                    (expected_run is not None and run_id != expected_run)):
+                continue
+            checked_runs.add(run_id)
+            state = gh('run', 'view', run_id, '-R', repo, '--json', 'status,conclusion,workflowName,headSha')
+            if state['headSha'] != source or state['workflowName'] != workflow_name:
+                continue
+            if state['status'] == 'completed':
+                if state['conclusion'] == 'success':
+                    return run_id, None
+            elif running is None:
+                running = run_id
+    return None, running
+
+
+def require_lite_artifact(args, repo, source, version):
+    is_core = repo == 'Screamshow/xrust'
+    name = f'xrust-lite-openwrt-{version}' if is_core else f'lite-files-{version}'
+    run_id, running = lite_artifact_run(repo, source, name)
+    if run_id is not None:
+        return run_id
+    if running is not None:
+        try:
+            wait_run(repo, running, source, args.timeout)
+        except BuildFailed:
+            if not args.resume:
+                raise
+        else:
+            run_id, _ = lite_artifact_run(repo, source, name, expected_run=running)
+            if run_id is not None:
+                return run_id
+    if not args.resume:
+        raise RuntimeError(f'No available {name} artifact for {source} in {repo}; continue with --resume')
+
+    tag = f'rust-x-v{version}' if is_core else version
+    if gh('api', f'repos/{repo}/commits/{tag}')['sha'] != source:
+        raise ValueError('Lite recovery tag does not point to the exact release source')
+
+    workflow = 'release.yml' if is_core else 'build.yml'
+    runs = f'repos/{repo}/actions/workflows/{workflow}/runs'
+    previous = gh('api', f'{runs}?branch={tag}&head_sha={source}&event=workflow_dispatch&per_page=100')
+    run_id = next((item['id'] for item in previous['workflow_runs']
+                   if item['head_sha'] == source and item['status'] != 'completed'), None)
+    if run_id is None:
+        inputs = (['-f', f'inputs[tag]={tag}', '-F', 'inputs[lite_only]=true'] if is_core else
+                  ['-f', f'inputs[release_tag]={tag}', '-F', 'inputs[publish_release]=false'])
+        dispatched = gh('api', f'repos/{repo}/actions/workflows/{workflow}/dispatches',
+                        '-H', 'X-GitHub-Api-Version: ' + GITHUB_DISPATCH_API_VERSION, '-f', f'ref={tag}', *inputs)
+        run_id = dispatched.get('workflow_run_id')
+        if type(run_id) is not int or run_id <= 0:
+            raise ValueError('GitHub did not return the Lite recovery run ID')
+    wait_run(repo, run_id, source, args.timeout)
+    artifact_run, _ = lite_artifact_run(repo, source, name, expected_run=run_id)
+    if artifact_run is None:
+        raise RuntimeError(f'Build {run_id} did not produce {name}; check the Lite build logs')
+    return artifact_run
 
 
 def github_contents(repo, path, source):
@@ -654,11 +716,11 @@ def publish_lite(args):
             core_source = reused_core['binary_source_commit']
         else:
             core_source = gh('api', f'repos/{core_repo}/commits/rust-x-v{pin}')['sha']
-            core_run_id = args.lite_core_run or lite_artifact_run(
-                core_repo, core_source, f'xrust-lite-openwrt-{pin}')
-            core_run = gh('run', 'view', core_run_id, '-R', core_repo, '--json', 'conclusion,workflowName')
-            if core_run['conclusion'] != 'success' or core_run['workflowName'] != 'Release':
-                raise ValueError('Lite publication requires a successful Xrust release workflow')
+            core_run_id = args.lite_core_run or require_lite_artifact(args, core_repo, core_source, pin)
+            core_run = gh('run', 'view', core_run_id, '-R', core_repo, '--json', 'headSha,conclusion,workflowName')
+            if (core_run['conclusion'] != 'success' or core_run['workflowName'] != 'Release' or
+                    core_run['headSha'] != core_source):
+                raise ValueError('Lite publication requires a successful Xrust release workflow at the pinned source')
     if re.fullmatch(r'[0-9a-f]{40}', core_source) is None:
         raise ValueError('Invalid Xrust source commit')
     if not args.ssh_key.is_file():
@@ -771,7 +833,7 @@ def publish_automatic_lite(args, release):
         return
     args.lite = release.version
     args.lite_app_source = release.source
-    args.lite_app_run = lite_artifact_run(release.repo, release.source, f'lite-files-{release.version}')
+    args.lite_app_run = require_lite_artifact(args, release.repo, release.source, release.version)
     publish_lite(args)
 
 
@@ -784,14 +846,13 @@ def publish_automatic_xrust_lite(args, release):
     if existing is not None:
         verify_public_lite_core(existing, release.source)
         return
-    name = f'xrust-lite-openwrt-{version}'
-    run_id = lite_artifact_run(release.repo, release.source, name)
-    run_info = gh('run', 'view', run_id, '-R', release.repo, '--json', 'conclusion,workflowName')
-    if run_info['conclusion'] != 'success' or run_info['workflowName'] != 'Release':
-        raise ValueError('Xrust Lite publication requires a successful Xrust release workflow')
+    run_id = require_lite_artifact(args, release.repo, release.source, version)
+    run_info = gh('run', 'view', run_id, '-R', release.repo, '--json', 'headSha,conclusion,workflowName')
+    if run_info['conclusion'] != 'success' or run_info['workflowName'] != 'Release' or run_info['headSha'] != release.source:
+        raise ValueError('Xrust Lite publication requires a successful Xrust release workflow at the pinned source')
     with tempfile.TemporaryDirectory(prefix='xrust-lite-release-') as temporary:
         core = Path(temporary)
-        run('gh', 'run', 'download', run_id, '-R', release.repo, '-n', name, '-D', core)
+        run('gh', 'run', 'download', run_id, '-R', release.repo, '-n', f'xrust-lite-openwrt-{version}', '-D', core)
         manifest = json.loads((core / 'openwrt-manifest.json').read_text())
         if (manifest.get('version') != version or manifest.get('binary_source_commit') != release.source or
                 manifest.get('apk_signed') is not False):

@@ -61,7 +61,9 @@ function state_template(settings) {
         version: 1,
         provider,
         provider_routes: routes,
-        dns_query_mode: option(settings, "dns_query_mode", "parallel"),
+        // New installs explicitly select parallel. Older UCI files retain
+        // resolver priority until the user opts in to parallel queries.
+        dns_query_mode: option(settings, "dns_query_mode", "sequential"),
         dns_type: provider ? "udp" : option(settings, "dns_type", "udp"),
         bootstrap_dns_type: bootstrap_endpoint.protocol(settings),
         dns_detour: detour_tag(settings),

@@ -652,7 +652,8 @@ function dns_setting_values(settings, key) {
 }
 
 function validate_dns_settings(settings, sections, context) {
-    if (!contains([ "sequential", "parallel" ], option(settings, "dns_query_mode", "parallel")))
+    let query_mode = option(settings, "dns_query_mode", "sequential");
+    if (!contains([ "sequential", "parallel" ], query_mode))
         fail_validation("Unsupported DNS query mode. Use sequential or parallel. Aborted.");
 
     let ttl = as_string(option(settings, "dns_rewrite_ttl", "60"));
@@ -702,7 +703,8 @@ function validate_dns_settings(settings, sections, context) {
 
     if (length(main_servers) > 1 || length(bootstrap_servers) > 1) {
         validate_required_duration_option(option(settings, "dns_check_interval", "10s"), "settings.dns_check_interval");
-        validate_required_duration_option(option(settings, "dns_recovery_check_interval", "60s"), "settings.dns_recovery_check_interval");
+        if (query_mode == "sequential")
+            validate_required_duration_option(option(settings, "dns_recovery_check_interval", "60s"), "settings.dns_recovery_check_interval");
         validate_required_duration_option(option(settings, "dns_check_timeout", "2s"), "settings.dns_check_timeout");
         if (match(option(settings, "dns_failover_failure_threshold", "3"), /^[1-9][0-9]*$/) == null)
             fail_validation("DNS failover failure threshold must be a positive integer. Aborted.");

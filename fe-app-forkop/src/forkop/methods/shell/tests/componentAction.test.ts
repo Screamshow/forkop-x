@@ -63,33 +63,48 @@ describe('ForkopShellMethods.componentAction', () => {
     });
   });
 
-  it('reads a terminal rollback result from the router after the browser resumes', async () => {
-    mocks.fsRead.mockRejectedValue(new Error('RPC unavailable'));
-    const result = {
-      job_id: 'job-update',
-      component: 'forkop',
-      action: 'install',
-      running: false,
+  it.each([
+    {
+      outcome: 'successful update',
+      success: true,
+      message: 'Forkop has been installed',
+    },
+    {
+      outcome: 'rollback',
       success: false,
       message: 'Previous version restored',
-    };
-    mocks.executeShellCommand.mockImplementation(({ args }) => ({
-      stdout:
-        args[0] === 'get_ui_state'
-          ? JSON.stringify({
-              actions: { component: [result] },
-            })
-          : '',
-      stderr: args[0] === 'get_ui_state' ? '' : 'No related RPC reply',
-      code: args[0] === 'get_ui_state' ? 0 : 1,
-    }));
+    },
+  ])(
+    'reads the result of a $outcome after the browser resumes',
+    async ({ success, message }) => {
+      mocks.fsRead.mockRejectedValue(new Error('RPC unavailable'));
+      const result = {
+        job_id: 'job-update',
+        component: 'forkop',
+        action: 'install',
+        running: false,
+        success,
+        message,
+      };
+      mocks.executeShellCommand.mockImplementation(({ args }) => ({
+        stdout:
+          args[0] === 'get_ui_state'
+            ? JSON.stringify({
+                actions: { component: [result] },
+              })
+            : '',
+        stderr: args[0] === 'get_ui_state' ? '' : 'No related RPC reply',
+        code: args[0] === 'get_ui_state' ? 0 : 1,
+      }));
 
-    const waiting = ForkopShellMethods.waitComponentActionJob('job-update');
-    vi.setSystemTime(Date.now() + 30 * 60 * 1000);
-    await vi.advanceTimersByTimeAsync(1500);
+      const waiting = ForkopShellMethods.waitComponentActionJob('job-update');
+      expect(mocks.executeShellCommand).not.toHaveBeenCalled();
+      vi.setSystemTime(Date.now() + 30 * 60 * 1000);
+      await vi.advanceTimersByTimeAsync(1500);
 
-    await expect(waiting).resolves.toEqual({ success: true, data: result });
-  });
+      await expect(waiting).resolves.toEqual({ success: true, data: result });
+    },
+  );
 
   it('passes an exact release to the background worker without changing default updates', async () => {
     mocks.executeShellCommand.mockResolvedValue({

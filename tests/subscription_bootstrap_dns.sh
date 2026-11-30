@@ -1,7 +1,7 @@
-#!/usr/bin/env bash
-set -eo pipefail
+#!/bin/sh
+set -eu
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 CACHE_UC="$ROOT_DIR/forkop/files/usr/lib/subscription/cache.uc"
 FORKOP_LIB="$ROOT_DIR/forkop/files/usr/lib"
 WORK_DIR="$(mktemp -d)"
@@ -12,7 +12,7 @@ fail() { printf 'FAIL: %s\n' "$1" >&2; exit 1; }
 
 mkdir -p "$WORK_DIR/bin"
 cat >"$WORK_DIR/bin/dig" <<'SH'
-#!/usr/bin/env bash
+#!/bin/sh
 host= server= type= port= source= protocol=udp tls_ca= tls_hostname=
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -36,9 +36,11 @@ case "$host:$server:$type:$port:$protocol:$tls_hostname" in
     ip=203.0.113.18 ;;
   parallel.example:1.1.1.1:A:53:udp:) sleep 2; ip=203.0.113.21 ;;
   parallel.example:8.8.8.8:A:53:udp:)
-    for ((i=0; i<40; i++)); do
+    i=0
+    while [ "$i" -lt 40 ]; do
       grep -Fxq 'parallel.example 1.1.1.1' "$DIG_LOG" && break
       sleep 0.025
+      i=$((i + 1))
     done
     grep -Fxq 'parallel.example 1.1.1.1' "$DIG_LOG" || exit 1
     ip=203.0.113.22 ;;
@@ -59,7 +61,7 @@ fi
 printf '%s\n' "$ip"
 SH
 cat >"$WORK_DIR/bin/curl" <<'SH'
-#!/usr/bin/env bash
+#!/bin/sh
 printf '%s\n' "$*" >>"${CURL_LOG:?}"
 out=""
 resolve=0
@@ -73,17 +75,32 @@ if [ "${CURL_RESOLVE_STATUS:-0}" -ne 0 ]; then exit "${CURL_RESOLVE_STATUS}"; fi
 printf 'subscription\n' >"$out"
 SH
 cat >"$WORK_DIR/bin/logger" <<'SH'
-#!/usr/bin/env bash
+#!/bin/sh
 printf '%s\n' "$*" >>"${LOGGER_LOG:?}"
 SH
-chmod 0755 "$WORK_DIR/bin/dig" "$WORK_DIR/bin/curl" "$WORK_DIR/bin/logger"
+cat >"$WORK_DIR/bin/ubus" <<'SH'
+#!/bin/sh
+[ "$#" -eq 4 ] && [ "$1 $2 $3" = "call service list" ] || exit 1
+case "${FIXTURE_UBUS_MODE:-}" in
+  unavailable) exit 1 ;;
+  malformed) printf '%s\n' 'unavailable'; exit 0 ;;
+esac
+if [ -f "$FIXTURE_RUNTIME_PID_FILE" ]; then
+  printf '%s\n' '{"forkop-xrust":{"instances":{"main":{"running":true,"pid":42}}}}'
+else
+  printf '%s\n' '{"forkop-xrust":{"instances":{"main":{"running":false,"pid":42}}}}'
+fi
+SH
+chmod 0755 "$WORK_DIR/bin/dig" "$WORK_DIR/bin/curl" "$WORK_DIR/bin/logger" "$WORK_DIR/bin/ubus"
 
 export PATH="$WORK_DIR/bin:$PATH"
 export DIG_LOG="$WORK_DIR/dig.log"
 export CURL_LOG="$WORK_DIR/curl.log"
 export LOGGER_LOG="$WORK_DIR/logger.log"
 UCI_STATE="$WORK_DIR/uci.state"
-export FORKOP_SECTION_CACHE_DIR="$WORK_DIR"
+export FORKOP_LIB FORKOP_SECTION_CACHE_DIR="$WORK_DIR"
+export FORKOP_DNS_FAILOVER_STATE_FILE="$WORK_DIR/no-failover-state.json"
+export FIXTURE_RUNTIME_PID_FILE="$WORK_DIR/xrust.pid"
 
 download() {
   printf 'forkop.settings=settings\nforkop.settings.bootstrap_dns_server=%s\nforkop.settings.dns_type=%s\nforkop.settings.dns_use_provider=%s\nforkop.settings.dns_query_mode=%s\n' \
@@ -161,23 +178,46 @@ if download '8.8.8.8' 0 'https://one.example/doh-failure' doh; then
   fail 'failed DoH Bootstrap DNS fell back to UDP'
 fi
 
-# Without an applied provider runtime, do not send a query to the manual resolver.
+# Cold startup needs a direct UDP fallback before the provider runtime exists.
 : >"$DIG_LOG"; : >"$CURL_LOG"
-if download '8.8.8.8' 0 'https://one.example/provider' doh 1; then
-  fail 'provider fallback resolved without an applied runtime'
-fi
-[ ! -s "$DIG_LOG" ] || fail 'provider fallback queried the manual resolver'
+download '8.8.8.8' 0 'https://one.example/provider-cold-start' doh 1 || fail 'provider cold-start UDP Bootstrap DNS failed'
+grep -Fq -- '--resolve one.example:443:203.0.113.11' "$CURL_LOG" || fail 'cold-start fallback did not use direct UDP'
 cat >"$WORK_DIR/.dns-failover.json" <<'JSON'
 {"version":1,"provider":true,"dns_query_mode":"parallel","health_probe_mode":"loopback-source-v1","bootstrap_servers":["192.0.2.53","2001:db8::53"],"bootstrap_index":0}
 JSON
 export FORKOP_DNS_HEALTH_PORT_BASE=10053
+: >"$DIG_LOG"; : >"$CURL_LOG"
+download '8.8.8.8' 0 'https://one.example/provider-stopped' doh 1 || fail 'stale provider snapshot blocked cold-start fallback'
+grep -Fq -- '--resolve one.example:443:203.0.113.11' "$CURL_LOG" || fail 'stale provider snapshot did not use direct UDP'
+grep -Fq '127.0.0.42' "$DIG_LOG" && fail 'stale provider snapshot tried the local listener while stopped'
+
+printf '42\n' >"$FIXTURE_RUNTIME_PID_FILE"
+: >"$DIG_LOG"; : >"$CURL_LOG"
 download '8.8.8.8' 0 'https://one.example/provider' doh 1 || fail 'provider loopback Bootstrap DNS failed'
 grep -Fq -- '--resolve one.example:443:203.0.113.18' "$CURL_LOG" || fail 'provider fallback did not use loopback'
 grep -Fq '8.8.8.8' "$DIG_LOG" && fail 'provider fallback fell through to manual DNS'
+
+for mode in unavailable malformed; do
+  : >"$DIG_LOG"; : >"$CURL_LOG"
+  FIXTURE_UBUS_MODE="$mode" download '8.8.8.8' 0 'https://one.example/provider-unknown' doh 1 ||
+    fail "applied provider route was lost when ubus was $mode"
+  grep -Fq -- '--resolve one.example:443:203.0.113.18' "$CURL_LOG" ||
+    fail "applied provider probe did not survive $mode ubus"
+  grep -Fq '8.8.8.8' "$DIG_LOG" && fail "manual DNS was used when ubus was $mode"
+done
 
 : >"$DIG_LOG"; : >"$CURL_LOG"
 download '8.8.8.8' 0 'https://one.example/unapplied-manual' doh 0 || fail 'applied provider DNS lost to a UCI draft'
 grep -Fq -- '--resolve one.example:443:203.0.113.18' "$CURL_LOG" || fail 'draft manual DNS replaced the applied provider route'
 grep -Fq '8.8.8.8' "$DIG_LOG" && fail 'applied provider DNS leaked a query to manual DNS'
+
+: >"$DIG_LOG"; : >"$CURL_LOG"
+cat >"$WORK_DIR/.dns-failover.json" <<'JSON'
+{"version":1,"provider":false,"dns_query_mode":"sequential","bootstrap_dns_type":"dot","bootstrap_servers":["8.8.8.8"],"bootstrap_index":0}
+JSON
+download '1.1.1.1' 0 'https://one.example/unapplied-provider' udp 1 || fail 'applied manual DNS lost to a UCI draft'
+grep -Fq -- '--resolve one.example:443:203.0.113.15' "$CURL_LOG" || fail 'draft provider DNS replaced the applied manual route'
+grep -Fxq 'one.example 8.8.8.8' "$DIG_LOG" || fail 'the active DoT server was not used'
+grep -Fq '1.1.1.1' "$DIG_LOG" && fail 'applied manual DNS leaked a query to the draft server'
 
 printf 'subscription bootstrap DNS checks passed\n'

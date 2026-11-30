@@ -131,7 +131,9 @@ python scripts/release.py --lite FORKOP_VERSION --lite-app-run FORKOP_RUN_ID --l
 The `--lite` command above is for an independent publication or recovery. A
 paired `--forkop FORKOP_VERSION --rust XRUST_VERSION` command already publishes
 both editions. If a Lite step fails after the standard release is published,
-resume the regular command with `--resume` to finish Lite.
+resume the regular command with `--resume` to finish Lite. If the Lite workflow
+artifact is missing or expired, resume rebuilds it from the exact release tag
+with standard GitHub release publication disabled.
 
 The command reads the Xrust version and revision from the Forkop build commit,
 validates the pinned Xrust source, signs both package sets on the mirror, and

@@ -3168,9 +3168,6 @@ msgstr ""
 msgid "Installing Forkop X…"
 msgstr ""
 
-msgid "Forkop X installation completed"
-msgstr ""
-
 msgid "Forkop X installation failed"
 msgstr ""
 

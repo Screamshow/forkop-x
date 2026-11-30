@@ -6,6 +6,8 @@ let ip = require("core.ip");
 let url = require("core.url");
 let uci = require("core.uci");
 let endpoint = require("dns.bootstrap_endpoint");
+let runtime_health = require("core.runtime_health");
+let xrust = require("xrust.binary");
 let runtime_dns = require("xrust.dns");
 
 const CONFIG_NAME = getenv("FORKOP_CONFIG_NAME") || "forkop";
@@ -16,16 +18,35 @@ const DEFAULT_TIMEOUT = 3;
 
 let has_timeout;
 
-function configured(applied_provider) {
+function shell_quote(value) {
+    return "'" + replace("" + value, /'/g, "'\\''") + "'";
+}
+
+function direct_settings(protocol, mode, values, provider) {
+    if (type(values) != "array")
+        values = split(trim(values || ""), /[ \t\r\n]+/);
+    return {
+        protocol, mode, provider,
+        servers: filter(values, value => endpoint.parse(value, protocol) != null)
+    };
+}
+
+function configured(require_provider) {
     let settings = common.object_or_empty(uci.get_all(CONFIG_NAME, "settings"));
-    let applied = common.read_json_file(SECTION_CACHE_DIR + "/" + runtime_dns.APPLIED_DNS_CACHE_NAME);
-    let provider_snapshot = applied?.version == 1 && applied.provider;
-    if (applied_provider || provider_snapshot || common.bool_option(settings, "dns_use_provider", false)) {
+    let applied_path = SECTION_CACHE_DIR + "/" + runtime_dns.APPLIED_DNS_CACHE_NAME;
+    let applied = common.read_json_file(applied_path);
+    let service_pid = runtime_health.service_pid(xrust.SERVICE_NAME);
+    if (service_pid === 0)
+        applied = null;
+    else if (applied == null)
+        // A reload can briefly be between two section-cache renames.
+        applied = common.read_json_file(applied_path);
+
+    if (applied?.version == 1 && applied.provider) {
         // Send provider queries through Xrust's uncached loopback probe so
-        // WAN bindings and mwan3 marks remain in force. A missing provider
-        // runtime must not fall through to a manually configured resolver.
-        if (!provider_snapshot || !length(applied.bootstrap_servers))
-            return { protocol: "udp", servers: [] };
+        // WAN bindings and mwan3 marks remain in force.
+        if (!length(applied.bootstrap_servers))
+            return { protocol: "udp", provider: true, servers: [] };
         let state = runtime_dns.failover_selection(applied,
             common.read_json_file(runtime_dns.DNS_FAILOVER_STATE_FILE)) || applied;
         let probe = runtime_dns.health_probe("bootstrap",
@@ -34,16 +55,26 @@ function configured(applied_provider) {
         if (ip.ip_family(address) == 6)
             address = "[" + address + "]";
         return {
-            protocol: "udp", mode: "parallel",
+            protocol: "udp", mode: "parallel", provider: true,
             servers: [address + ":" + probe.port],
             provider_probe: probe
         };
     }
-    let protocol = endpoint.protocol(settings);
-    let values = settings.bootstrap_dns_server;
-    if (type(values) != "array")
-        values = split(trim(values || ""), /[ \t\r\n]+/);
-    return { protocol, mode: common.option(settings, "dns_query_mode", "parallel"), servers: filter(values, value => endpoint.parse(value, protocol) != null) };
+    if (applied?.version == 1 && !require_provider) {
+        let state = runtime_dns.failover_selection(applied,
+            common.read_json_file(runtime_dns.DNS_FAILOVER_STATE_FILE)) || applied;
+        let values = state.bootstrap_servers;
+        let index_value = state.bootstrap_index || 0;
+        if (state.dns_query_mode != "parallel" && index_value > 0 && index_value < length(values))
+            values = [ values[index_value], ...slice(values, 0, index_value), ...slice(values, index_value + 1) ];
+        return direct_settings(state.bootstrap_dns_type || "udp", state.dns_query_mode, values, false);
+    }
+
+    // Cold start can need Bootstrap DNS before Xrust can be started. Preserve
+    // the configured direct UDP fallback for provider mode during this phase.
+    let provider = require_provider || common.bool_option(settings, "dns_use_provider", false);
+    return direct_settings(provider ? "udp" : endpoint.protocol(settings),
+        common.option(settings, "dns_query_mode", "sequential"), settings.bootstrap_dns_server, provider);
 }
 
 function query_command(host, server, protocol, timeout_seconds, query_type) {
@@ -66,7 +97,7 @@ function query_command(host, server, protocol, timeout_seconds, query_type) {
         has_timeout = system("command -v timeout >/dev/null 2>&1") == 0;
     if (has_timeout)
         args = ["timeout", "-s", "KILL", timeout_seconds, ...args];
-    return join(" ", map(args, value => "'" + replace("" + value, /'/g, "'\\''") + "'")) + " 2>/dev/null";
+    return join(" ", map(args, shell_quote)) + " 2>/dev/null";
 }
 
 function read_answer(command, query_type, accept) {
