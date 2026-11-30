@@ -79,11 +79,13 @@ function createTailscaleContent(section) {
           const rows = paths.slice().sort((a, b) => String(a.name || (a.addresses || [])[0] || "").localeCompare(String(b.name || (b.addresses || [])[0] || ""))).map(peer => {
             const address = (peer.addresses || []).filter(ip => ip.indexOf(":") < 0).join(", ") || (peer.addresses || []).join(", ");
             const name = typeof peer.name === "string" ? peer.name.replace(/\.$/, "").split(".")[0] : "";
-            const direct = peer.path === "direct", relayed = peer.path === "derp";
+            const offline = peer.path === "offline", direct = peer.path === "direct", relayed = peer.path === "derp";
+            const pathLabel = offline ? _("Disconnected") : direct ? _("Direct") : relayed ? _("Via DERP") : _("Checking connection");
+            const pathColor = offline ? "#ef4444" : direct ? "#22c55e" : relayed ? "#f59e0b" : "inherit";
             const region = network && network.home_derp === peer.derp_region ? network.derp_region : _("region ") + peer.derp_region;
             return E("tr", {}, [
               E("td", { "data-label": _("Device"), style: "padding:14px 16px;overflow-wrap:anywhere" }, [E("strong", {}, name || _("Name unavailable")), E("div", { style: "font-size:13px;opacity:.75;margin-top:4px" }, address)]),
-              E("td", { "data-label": _("Current path"), style: "padding:14px 16px" }, [E("strong", { style: "color:" + (direct ? "#22c55e" : relayed ? "#f59e0b" : "inherit") }, direct ? _("Direct") : relayed ? _("Via DERP") : _("Checking connection")), relayed ? E("div", { style: "font-size:12px;opacity:.75" }, region) : ""]),
+              E("td", { "data-label": _("Current path"), style: "padding:14px 16px" }, [E("strong", { style: "color:" + pathColor }, pathLabel), relayed ? E("div", { style: "font-size:12px;opacity:.75" }, region) : ""]),
               E("td", { "data-label": _("Latency"), style: "padding:14px 16px;white-space:nowrap" }, direct && peer.direct_rtt_ms != null ? peer.direct_rtt_ms + _(" ms") : "—"),
             ]);
           });

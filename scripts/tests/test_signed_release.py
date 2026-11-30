@@ -129,7 +129,7 @@ class SignatureGateTests(unittest.TestCase):
         operation = SimpleNamespace(version='3.2.0-canary.1', repo='Screamshow/forkop-x', source='a' * 40)
         args = SimpleNamespace(resume=False, lite=None, lite_app_source=None, lite_app_run=None, lite_core_run=None)
         with patch.object(release, 'gh', return_value=[{'name': 'install-lite.sh'}]), \
-                patch.object(release, 'lite_artifact_run', return_value=123) as artifact, \
+                patch.object(release, 'lite_artifact_run', return_value=(123, None)) as artifact, \
                 patch.object(release, 'publish_lite') as publish:
             release.publish_automatic_lite(args, operation)
         artifact.assert_called_once_with(operation.repo, operation.source, 'lite-files-3.2.0-canary.1')
@@ -175,14 +175,117 @@ class SignatureGateTests(unittest.TestCase):
             release.publish_automatic_lite(SimpleNamespace(resume=True), operation)
         artifact.assert_not_called()
 
+    def test_existing_lite_pointer_with_missing_core_needs_recovery(self):
+        operation = SimpleNamespace(version='3.2.0', repo='Screamshow/forkop-x', source='a' * 40)
+        pointer = {'tag_name': operation.version, 'xrust_version': '0.0.54', 'xrust_revision': 1}
+        app = {**pointer, 'version': operation.version, 'edition': 'lite',
+               'source_commit': operation.source, 'apk_signed': True}
+        with patch.object(release, 'optional_public_json', return_value=pointer), \
+                patch.object(release, 'public_json', side_effect=[app, pointer]), \
+                patch.object(release, 'archived_lite_core', return_value=None) as archived:
+            self.assertFalse(release.verify_existing_lite(operation))
+        archived.assert_called_once_with('0.0.54', 1)
+
     def test_lite_run_search_ignores_expired_and_different_source_artifacts(self):
         name = 'xrust-lite-openwrt-0.0.54'
         def artifact(run_id, source, expired=False):
             return {'name': name, 'expired': expired, 'workflow_run': {'id': run_id, 'head_sha': source}}
         rows = [{'artifacts': [artifact(1, 'a' * 40, expired=True), artifact(2, 'b' * 40)]},
-                {'artifacts': [artifact(3, 'a' * 40)]}]
-        with patch.object(release, 'gh', return_value=rows):
-            self.assertEqual(release.lite_artifact_run('Screamshow/xrust', 'a' * 40, name), 3)
+                {'artifacts': [artifact(run_id, 'a' * 40) for run_id in range(3, 8)]}]
+        success = {'status': 'completed', 'conclusion': 'success', 'workflowName': 'Release', 'headSha': 'a' * 40}
+        with patch.object(release, 'gh', side_effect=[
+            rows, {**success, 'conclusion': 'cancelled'}, {**success, 'workflowName': 'CI'},
+            {**success, 'status': 'in_progress', 'conclusion': ''}, {**success, 'headSha': 'b' * 40}, success,
+            rows, success,
+        ]) as github:
+            self.assertEqual(release.lite_artifact_run('Screamshow/xrust', 'a' * 40, name), (7, None))
+            self.assertEqual(release.lite_artifact_run('Screamshow/xrust', 'a' * 40, name, expected_run=6), (6, None))
+        checked = [call.args[2] for call in github.call_args_list if call.args[0] == 'run']
+        self.assertEqual(checked, [3, 4, 5, 6, 7, 6])
+
+    def test_lite_ignores_failed_artifacts_and_waits_for_an_artifact_of_an_active_run(self):
+        repo, source, name = 'Screamshow/forkop-x', 'a' * 40, 'lite-files-3.1.3'
+        rows = [{'artifacts': [
+            {'name': name, 'expired': False, 'workflow_run': {'id': run, 'head_sha': source}}
+            for run in (320, 321)
+        ]}]
+        failed = {'status': 'completed', 'conclusion': 'failure', 'workflowName': 'Build packages', 'headSha': source}
+        with patch.object(release, 'gh', side_effect=[
+            rows, failed, {**failed, 'status': 'in_progress', 'conclusion': ''},
+            rows, {**failed, 'conclusion': 'success'},
+        ]) as github, patch.object(release, 'wait_run') as wait:
+            args = SimpleNamespace(resume=True, timeout=12)
+            self.assertEqual(release.require_lite_artifact(args, repo, source, '3.1.3'), 321)
+        self.assertEqual(github.call_count, 5)
+        wait.assert_called_once_with(repo, 321, source, 12)
+
+    def test_lite_resume_rebuilds_from_the_exact_tag_without_standard_publication(self):
+        args = SimpleNamespace(resume=True, timeout=12)
+        source = 'a' * 40
+        for repo, version, tag, workflow, build_input in (
+            ('Screamshow/xrust', '0.0.54', 'rust-x-v0.0.54', 'release.yml', 'inputs[lite_only]=true'),
+            ('Screamshow/forkop-x', '3.1.3', '3.1.3', 'build.yml', 'inputs[publish_release]=false'),
+        ):
+            with self.subTest(repo=repo), \
+                    patch.object(release, 'lite_artifact_run', side_effect=[(None, None), (321, None)]), \
+                    patch.object(release, 'github_contents', return_value=b'      lite_only:\n'), \
+                    patch.object(release, 'gh', side_effect=[
+                        {'sha': source}, {'workflow_runs': []}, {'workflow_run_id': 321},
+                    ]) as github, patch.object(release, 'wait_run') as wait:
+                self.assertEqual(release.require_lite_artifact(args, repo, source, version), 321)
+                dispatch = github.call_args.args
+                self.assertEqual(dispatch[1], f'repos/{repo}/actions/workflows/{workflow}/dispatches')
+                self.assertIn(f'ref={tag}', dispatch)
+                self.assertIn(build_input, dispatch)
+                wait.assert_called_once_with(repo, 321, source, 12)
+
+    def test_lite_resume_waits_for_an_existing_recovery_run(self):
+        args = SimpleNamespace(resume=True, timeout=12)
+        repo = 'Screamshow/xrust'
+        source = 'a' * 40
+        version = '0.0.54'
+        with patch.object(release, 'lite_artifact_run', side_effect=[(None, None), (321, None)]), \
+                patch.object(release, 'github_contents', return_value=b'      lite_only:\n'), \
+                patch.object(release, 'gh', side_effect=[
+                    {'sha': source}, {'workflow_runs': [
+                        {'id': 320, 'head_sha': 'b' * 40, 'status': 'in_progress'},
+                        {'id': 321, 'head_sha': source, 'status': 'queued'},
+                    ]},
+                ]) as github, patch.object(release, 'wait_run') as wait:
+            self.assertEqual(release.require_lite_artifact(args, repo, source, version), 321)
+        self.assertEqual(github.call_count, 2)
+        wait.assert_called_once_with(repo, 321, source, 12)
+
+    def test_lite_resume_recovers_when_existing_artifact_run_is_cancelled(self):
+        args = SimpleNamespace(resume=True, timeout=12)
+        repo, source = 'Screamshow/xrust', 'a' * 40
+        with patch.object(release, 'lite_artifact_run', side_effect=[(None, 320), (321, None)]), \
+                patch.object(release, 'github_contents', return_value=b'      lite_only:\n'), \
+                patch.object(release, 'gh', side_effect=[
+                    {'sha': source}, {'workflow_runs': []}, {'workflow_run_id': 321},
+                ]), patch.object(release, 'wait_run', side_effect=[
+                    release.BuildFailed('Build failed: cancelled'), None,
+                ]) as wait:
+            self.assertEqual(release.require_lite_artifact(args, repo, source, '0.0.54'), 321)
+        self.assertEqual([call.args[1] for call in wait.call_args_list], [320, 321])
+
+    def test_lite_resume_does_not_dispatch_a_legacy_core_workflow(self):
+        repo, source = 'Screamshow/xrust', 'a' * 40
+        args = SimpleNamespace(resume=True, timeout=12)
+        with patch.object(release, 'lite_artifact_run', return_value=(None, None)), \
+                patch.object(release, 'gh', return_value={'sha': source}) as github, \
+                patch.object(release, 'github_contents', return_value=b'      tag:\n') as contents:
+            with self.assertRaisesRegex(RuntimeError, 'Restore the original signed Lite archive'):
+                release.require_lite_artifact(args, repo, source, '0.0.53')
+        github.assert_called_once_with('api', 'repos/Screamshow/xrust/commits/rust-x-v0.0.53')
+        contents.assert_called_once_with(repo, '.github/workflows/release.yml', source)
+
+    def test_lite_resume_refuses_a_mismatched_tag_before_dispatch(self):
+        with patch.object(release, 'lite_artifact_run', return_value=(None, None)), \
+                patch.object(release, 'gh', return_value={'sha': 'b' * 40}) as github:
+            with self.assertRaisesRegex(ValueError, 'exact release source'):
+                release.require_lite_artifact(SimpleNamespace(resume=True), 'Screamshow/xrust', 'a' * 40, '0.0.54')
+        github.assert_called_once_with('api', 'repos/Screamshow/xrust/commits/rust-x-v0.0.54')
 
     def test_forkop_only_reuses_an_exact_signed_core_revision(self):
         manifest = dict(schema=1, name='rust-x-lite', edition='lite', version='0.0.53',

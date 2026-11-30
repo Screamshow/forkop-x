@@ -45,7 +45,7 @@ fs.readfile = function(path) {
     return null;
 };
 let dns=require('xrust.dns');
-let settings={ dns_use_provider:'1',dns_type:'doh',dns_server:['8.8.8.8'],
+let settings={ dns_query_mode:'sequential', dns_use_provider:'1',dns_type:'doh',dns_server:['8.8.8.8'],
     bootstrap_dns_server:['1.1.1.1'],dns_detour_enabled:'1',dns_detour_section:'proxy' };
 let config=dns.config(settings);
 check(!config.unsupported && config.state.dns_type=='udp','provider UDP overrides preserved protocol');
@@ -113,3 +113,44 @@ let v6_bind = filter(dual.outbounds, outbound => outbound.tag == dual.servers[1]
 check(v4_bind.bind_interface == v6_bind.bind_interface && v4_bind.routing_mark == 256 &&
     v6_bind.routing_mark == 768, 'address families on the same device must retain their own routing marks');
 print('provider DNS keeps separate IPv4 and IPv6 marks on one device\n');
+
+
+let scoped_dump = { interface: [
+    { interface: "wan", up: true, l3_device: "eth1", route: [{target:"::", mask:0}],
+      "dns-server": ["fe80::53%eth1", "fe80::53", "fe80::41%eth2", "fe80::52%7", "fe80::77%8"] },
+    { interface: "wanb", up: true, l3_device: "eth2", route: [{target:"::", mask:0}],
+      "dns-server": ["fe80::53%eth2"] }
+] };
+fs.readfile = path => path == "/sys/class/net/eth1/ifindex" ? "7\n" : null;
+let scoped_rules = [ { ...rules[0], iif: "eth1" }, ...slice(rules, 1) ];
+let scoped = provider.select_candidates(scoped_dump, [], scoped_rules, {wan:"online", wanb:"online"});
+check(length(scoped)==3 && scoped[0].server=="fe80::53" && scoped[0].mark==256 &&
+    scoped[1].server=="fe80::52" && scoped[2].server=="fe80::53" && scoped[2].mark==512,
+    "scoped IPv6 candidates must use their own WAN and retain marks after normalization");
+for (let mode in ["parallel", "sequential"]) {
+    let cfg = dns.config_from_state({ ...config.state, dns_query_mode: mode, provider_routes: scoped,
+        main_servers: map(scoped, r => r.server), bootstrap_servers: map(scoped, r => r.server) });
+    let main = cfg.servers[1];
+    let count = length(cfg.servers);
+    dns.add_tunnel_dns_server(cfg.servers, main, "inherited", "tunnel", "", "");
+    let inherited = cfg.servers[length(cfg.servers)-1];
+    check(inherited.tag == "inherited", "inherited tunnel DNS was not added");
+    if (mode == "parallel") {
+        check(main.type == "group" && inherited.type == "group" && length(inherited.servers) == length(scoped),
+            "parallel inherited DNS must have one tunnel resolver for each provider server");
+        for (let i = 0; i < length(inherited.servers); i++) {
+            let original = filter(cfg.servers, server => server.tag == main.servers[i])[0];
+            let member = cfg.servers[count+i];
+            check(member.tag == inherited.servers[i] && member.server == original.server &&
+                member.detour == "tunnel" && original.detour != "tunnel",
+                "inherited parallel DNS must use tunnel detours without changing the provider group");
+        }
+    } else {
+        check(inherited.server == main.server && inherited.detour == "tunnel" && main.detour != "tunnel",
+            "inherited sequential DNS must use the selected provider address through the tunnel");
+    }
+    dns.add_tunnel_dns_server(cfg.servers, main, "explicit", "tunnel", "9.9.9.9", "udp");
+    let explicit = cfg.servers[length(cfg.servers)-1];
+    check(explicit.server == "9.9.9.9" && explicit.detour == "tunnel", "explicit DNS must stay in the tunnel");
+}
+print("Scoped provider IPv6 and inherited DNS through the tunnel verified\n");

@@ -48,10 +48,10 @@ ucode -L "$FORKOP_LIB" "$WORK/worker.uc"
 {
 cat <<'UC'
 const STATE_FILE = "state", LIB_DIR = "lib", STATE_UC = "state.uc", CORE_GRACE_SECONDS = 90;
-let now, sustained_outage, switches, finished;
+let now, sustained_outage, switches, finished, logs, query_mode;
 let common = { read_json_file: () => ({ version: 1, health: { failure_threshold: "3" },
     main_servers: ["primary", "backup"], bootstrap_servers: ["primary", "backup"],
-    main_index: 0, bootstrap_index: 0 }) };
+    main_index: 0, bootstrap_index: 0, dns_query_mode: query_mode }) };
 let runtime_health = { observe_runtime: () => ({ ready: true }) };
 function settings() { die("worker read unapplied settings"); }
 function duration_seconds(value, fallback) { return fallback; }
@@ -69,9 +69,15 @@ function command_success_from_args() {
     return true;
 }
 function probe_port(kind, index, timeout) {
+    if (query_mode == "parallel") {
+        assert((kind == "active" || kind == "bootstrap") && index == 0,
+            "parallel mode must probe the canonical groups");
+        return now < 60 || now >= 100;
+    }
     return index == 1 || (sustained_outage ? now < 60 || now >= 100 : now != 60);
 }
 function apply_selections(state, selections) {
+    assert(query_mode != "parallel", "parallel monitoring must not switch priorities");
     let main = selections.main != null ? selections.main.index : state.main_index;
     let bootstrap = selections.bootstrap != null ? selections.bootstrap.index : state.bootstrap_index;
     if (state.main_index != main || state.bootstrap_index != bootstrap)
@@ -80,14 +86,14 @@ function apply_selections(state, selections) {
     state.bootstrap_index = bootstrap;
     return true;
 }
-function log_message() {}
-function update_dns_outage() {}
+function log_message(message) { push(logs, [now, message]); }
 UC
-sed -n '/^function choose_index(/,/^}/p; /^function failover_confirmed(/,/^}/p; /^function worker(/,/^}/p' \
+sed -n '/^function probe_canonical_main(/,/^}/p; /^function choose_index(/,/^}/p; /^function failover_confirmed(/,/^}/p; /^function update_dns_outage(/,/^}/p; /^function worker(/,/^}/p' \
     "$FORKOP_LIB/xrust/dns_failover.uc"
 cat <<'UC'
 function run_worker() {
     finished = false;
+    logs = [];
     try { worker(); } catch(e) { if (!finished) die(e); }
     assert(finished, "worker exited on unapplied edit");
 }
@@ -103,6 +109,14 @@ run_worker();
 assert(sprintf("%J", switches) == "[ [ 80, 1, 1 ], [ 120, 0, 0 ] ]",
     "three failures should switch both resolvers; recovery should restore their higher priorities");
 print("DNS worker honors failure threshold and higher-priority recovery despite unapplied UCI changes\n");
+now = 0;
+query_mode = "parallel";
+run_worker();
+assert(length(logs) == 3, "parallel probes should produce one warning per outage and one recovery");
+assert(logs[0][0] == 60 && logs[0][1] == "all configured bootstrap DNS servers are unavailable");
+assert(logs[1][0] == 80 && logs[1][1] == "all configured main DNS servers are unavailable");
+assert(logs[2][0] == 100 && logs[2][1] == "DNS availability restored");
+print("Parallel DNS retains threshold and recovery logging without switching priorities\n");
 UC
 } > "$WORK/recovery-timer.uc"
 ucode "$WORK/recovery-timer.uc"
@@ -137,7 +151,7 @@ ucode -L "$FORKOP_LIB" "$WORK/bootstrap-switch-log.uc"
 
 ucode -L "$FORKOP_LIB" -e '
 let dns = require("xrust.dns");
-let applied = dns.state_template({dns_server: ["192.0.2.1", "192.0.2.2"]});
+let applied = dns.state_template({dns_query_mode: "sequential", dns_server: ["192.0.2.1", "192.0.2.2"]});
 applied.config_path = "/active/config.json";
 let selection = dns.failover_selection(applied, {...applied, main_index: 1, config_path: "/edited/config.json"});
 assert(selection.config_path == "/active/config.json");
@@ -145,7 +159,7 @@ assert(dns.server_config_from_state(selection).server == "192.0.2.2");
 assert(dns.failover_selection(applied, {...applied, main_index: 2}) == null);
 assert(dns.failover_selection(applied, {...applied, main_servers: ["192.0.2.3"]}) == null);
 
-let encrypted = dns.state_template({dns_type: "doh", bootstrap_dns_server: ["77.88.8.8", "[2001:db8::53]:8443/custom"]});
+let encrypted = dns.state_template({dns_query_mode: "sequential", dns_type: "doh", bootstrap_dns_server: ["77.88.8.8", "[2001:db8::53]:8443/custom"]});
 let failover = dns.failover_selection(encrypted, {...encrypted, bootstrap_index: 1});
 let resolver = dns.bootstrap_config_from_state(failover);
 assert(resolver.type == "https" && resolver.server == "2001:db8::53" && resolver.server_port == 8443);
@@ -154,6 +168,50 @@ assert(resolver.tls.server_name == "[2001:db8::53]" && resolver.tls.disable_sni 
     resolver.tls.verify_server_name == "2001:db8::53" && resolver.tls.insecure == null);
 assert(dns.failover_selection(encrypted, {...encrypted, dns_type: "udp"}) == null);
 '
+
+# Exercise the runtime transaction with an applied provider configuration.
+cat >"$WORK/check-xrust" <<'SH'
+#!/bin/sh
+[ "$1" = check ] && [ "$2" = -c ] && [ -s "$3" ]
+SH
+chmod +x "$WORK/check-xrust"
+ucode -L "$FORKOP_LIB" -e '
+let dns = require("xrust.dns");
+let common = require("core.common");
+let state = dns.state_template({dns_query_mode:"sequential", dns_server:["192.0.2.1", "192.0.2.2"],
+    bootstrap_dns_server:["192.0.2.1", "192.0.2.2"]});
+state.provider = true;
+state.provider_routes = [
+    { server:"192.0.2.1", device:"wan1", mark:256 },
+    { server:"192.0.2.2", device:"wan2", mark:512 }
+];
+state.config_path = ARGV[0] + "/xrust.json";
+let inherited = dns.tunnel_dns_tag("inherited");
+state.inherited_tunnel_dns = [ inherited ];
+let cfg = dns.config_from_state(state);
+dns.add_tunnel_dns_server(cfg.servers, cfg.servers[1], inherited, "section-tunnel", "", "");
+dns.add_tunnel_dns_server(cfg.servers, cfg.servers[1], dns.tunnel_dns_tag("explicit"),
+    "explicit-tunnel", "9.9.9.9", "udp");
+assert(common.write_private_json_file(state.config_path, {dns:{servers:cfg.servers}}));
+assert(common.write_private_json_file(ARGV[0] + "/applied-provider.json", state));
+assert(common.write_private_json_file(ARGV[0] + "/failover-provider.json", {...state, main_index:1}));
+' "$WORK"
+stage=$(TMPDIR="$WORK" FORKOP_LIB="$FORKOP_LIB" FORKOP_XRUST_BIN="$WORK/check-xrust" \
+  FORKOP_DNS_FAILOVER_STATE_FILE="$WORK/applied-provider.json" \
+  ucode -L "$FORKOP_LIB" "$FORKOP_LIB/xrust/runtime.uc" prepare-dns-config "$WORK/failover-provider.json")
+staged_config=$(printf '%s\n' "$stage" | cut -f3)
+ucode -L "$FORKOP_LIB" -e '
+let common = require("core.common");
+let dns = require("xrust.dns");
+let servers = common.read_json_file(ARGV[0]).dns.servers;
+let main = servers[1];
+let inherited = filter(servers, server => server.tag == dns.tunnel_dns_tag("inherited"))[0];
+let explicit = filter(servers, server => server.tag == dns.tunnel_dns_tag("explicit"))[0];
+assert(main.server == "192.0.2.2" && main.detour == "provider-dns-wan-wan2-200");
+assert(inherited.server == main.server && inherited.detour == "section-tunnel");
+assert(explicit.server == "9.9.9.9" && explicit.detour == "explicit-tunnel");
+' "$staged_config"
+echo 'Provider DNS failover preserves inherited and explicit tunnel detours'
 
 cat > "$WORK/uci" <<'UCI'
 forkop.inherited=section
@@ -190,3 +248,39 @@ UC
 } >"$WORK/applied.uc"
 FORKOP_UCI_STATE_FILE="$WORK/uci" ucode -L "$FORKOP_LIB" "$WORK/applied.uc" "$WORK/applied.json" "$WORK"
 echo 'DNS worker startup captures the applied path and inherited tunnel resolvers'
+
+
+cat >"$WORK/service-state.uc" <<'UC'
+if (ARGV[0] == "sing-box-service-runtime-pid")
+    print("777\n");
+UC
+cat >"$WORK/dig" <<'SH'
+#!/bin/sh
+printf '%s\n' 192.0.2.99
+SH
+chmod +x "$WORK/dig"
+cat >"$WORK/uci" <<'UCI'
+forkop.settings=settings
+forkop.settings.dns_query_mode=parallel
+forkop.settings.dns_server=9.9.9.9
+forkop.settings.bootstrap_dns_server=1.1.1.1
+UCI
+ucode -L "$FORKOP_LIB" -e '
+let fs = require("fs");
+let dns = require("xrust.dns");
+let state = dns.state_template({ dns_query_mode: "sequential",
+    dns_server: ["192.0.2.1", "192.0.2.2"], bootstrap_dns_server: ["198.51.100.1", "198.51.100.2"] });
+state.health_probe_mode = "loopback-source-v1";
+assert(fs.writefile(ARGV[0] + "/" + dns.APPLIED_DNS_CACHE_NAME, sprintf("%J", state)));
+assert(fs.writefile(ARGV[0] + "/worker.json", sprintf("%J", { ...state, main_index: 1, bootstrap_index: 1 })));
+' "$WORK"
+PATH="$WORK:$PATH" FORKOP_LIB="$FORKOP_LIB" FORKOP_SECTION_CACHE_DIR="$WORK" \
+  FORKOP_DNS_FAILOVER_STATE_FILE="$WORK/worker.json" FORKOP_UCI_STATE_FILE="$WORK/uci" \
+  FORKOP_SERVICE_STATE_UC="$WORK/service-state.uc" \
+  ucode -L "$FORKOP_LIB" "$FORKOP_LIB/diagnostics/runtime.uc" check-dns-available > "$WORK/check.json"
+ucode -e '
+let result = json(require("fs").readfile(ARGV[0]));
+assert(result.dns_query_mode == "sequential" && result.dns_server == "192.0.2.2" &&
+    result.bootstrap_dns_server == "198.51.100.2" && result.dns_status && result.bootstrap_dns_status);
+print("DNS diagnostics use applied settings and current failover indexes despite changed UCI\n");
+' "$WORK/check.json"

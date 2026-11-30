@@ -91,7 +91,54 @@ let componentActionStateUnsubscribe: (() => void) | null = null;
 let componentActionStateRefreshPromise: Promise<void> | null = null;
 const followedComponentJobs = new Set<string>();
 const handledComponentJobs = new Set<string>();
-let forkopInstallStatus = '';
+let forkopInstallIssue = '';
+
+function forkopInstallStatus() {
+  return store.get().updatesActions.forkopInstall.loading
+    ? _('Installing Forkop X…')
+    : forkopInstallIssue;
+}
+
+function setForkopInstallIssue(message: string) {
+  forkopInstallIssue = message;
+  const status =
+    typeof document === 'undefined'
+      ? null
+      : document.getElementById('fkp_forkop-install-status');
+  if (status) {
+    const text = forkopInstallStatus();
+    status.textContent = text;
+    status.hidden = !text;
+  }
+}
+
+function showForkopInstallResult(result: Forkop.ComponentActionResult) {
+  setForkopInstallIssue(
+    result.running === false && result.success === false
+      ? [_('Forkop X installation failed'), result.message]
+          .filter(Boolean)
+          .join(' · ')
+      : '',
+  );
+}
+
+function isCurrentForkopInstall(
+  jobId: string,
+  result?: Forkop.ComponentActionResult,
+) {
+  const latest = getLatestForkopInstall(
+    getCachedRuntimeUiState()?.actions.component || [],
+  );
+  if (!latest?.job_id || latest.job_id === jobId) return true;
+  if (result?.started_at != null && latest.started_at != null) {
+    return (
+      getLatestForkopInstall([latest, { ...result, job_id: jobId }])?.job_id ===
+      jobId
+    );
+  }
+  // IDs contain the start time as seconds and nanoseconds.
+  return jobId.localeCompare(latest.job_id, undefined, { numeric: true }) > 0;
+}
 
 if (typeof window !== 'undefined') {
   window.addEventListener('pagehide', () => {
@@ -426,12 +473,21 @@ export async function completeComponentActionJob(
 
   if (handledComponentJobs.has(jobId)) return;
 
+  const install = key === 'forkopInstall';
+  if (
+    install &&
+    !isCurrentForkopInstall(jobId, response.success ? response.data : undefined)
+  ) {
+    if (response.success && response.data.running === false)
+      handledComponentJobs.add(jobId);
+    return;
+  }
   if (!response.success) {
     setActionLoading(key, false);
-    if (key === 'forkopInstall') {
-      setForkopInstallStatus(_('Could not confirm completion'));
+    if (install) {
+      setForkopInstallIssue(_('Could not confirm completion'));
     } else if (!isTransientRpcError(response.error)) {
-      showToast(response.error || _('Could not confirm completion'), 'error');
+      showToast(response.error || _('Failed to execute'), 'error');
     }
     return;
   }
@@ -439,8 +495,7 @@ export async function completeComponentActionJob(
   if (response.data.running !== false) return;
   handledComponentJobs.add(jobId);
   if (isForkopInstall(response.data)) {
-    // Keep the result available when LuCI reconnects or opens in another tab.
-    showForkopInstallStatus(response.data);
+    showForkopInstallResult(response.data);
   } else {
     await ackComponentActionJob(jobId);
   }
@@ -540,37 +595,10 @@ function isComponentActionAlreadyRunningError(message: string | undefined) {
   );
 }
 
-function setForkopInstallStatus(message: string) {
-  forkopInstallStatus = message;
-  const status = document.getElementById('fkp_forkop-install-status');
-  if (status && status.textContent !== message) {
-    status.textContent = message;
-    status.hidden = !message;
-  }
-}
-
-function showForkopInstallStatus(state: Forkop.ComponentActionResult) {
-  if (state.running) {
-    setForkopInstallStatus(_('Installing Forkop X…'));
-  } else if (state.success) {
-    setForkopInstallStatus(
-      [_('Forkop X installation completed'), state.current_version]
-        .filter(Boolean)
-        .join(' · '),
-    );
-  } else {
-    setForkopInstallStatus(
-      [_('Forkop X installation failed'), state.message]
-        .filter(Boolean)
-        .join(' · '),
-    );
-  }
-}
-
 function handleComponentUiState(uiState: Forkop.UiState) {
   const actions = uiState.actions.component || [];
   const latest = getLatestForkopInstall(actions);
-  if (latest) showForkopInstallStatus(latest);
+  if (latest) showForkopInstallResult(latest);
   for (const state of actions) {
     if (!isForkopInstall(state) || state === latest) {
       void followComponentActionState(state);
@@ -659,8 +687,7 @@ async function handleComponentAction(button: ComponentActionButton) {
 
     jobId = startResponse.data.job_id;
     markUiActionOwned('component', jobId);
-    if (isForkopInstall(button))
-      setForkopInstallStatus(_('Installing Forkop X…'));
+    if (isForkopInstall(button)) setForkopInstallIssue('');
     if (followedComponentJobs.has(jobId)) {
       return;
     }
@@ -1134,15 +1161,16 @@ function renderComponentCard(card: ComponentCard) {
 
   const cardChildren: Node[] = [header];
   if (card.component === 'forkop') {
+    const status = forkopInstallStatus();
     cardChildren.push(
       E(
         'div',
         {
           id: 'fkp_forkop-install-status',
           role: 'status',
-          ...(forkopInstallStatus ? {} : { hidden: true }),
+          hidden: !status,
         },
-        forkopInstallStatus,
+        status,
       ),
     );
   }

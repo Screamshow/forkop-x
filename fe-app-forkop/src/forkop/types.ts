@@ -336,6 +336,7 @@ export namespace Forkop {
     dns_server: string;
     dns_server_index: number;
     dns_server_count: number;
+    dns_query_mode?: 'sequential' | 'parallel';
     dns_status: 0 | 1;
     dns_on_router: 0 | 1;
     bootstrap_dns_type?: DnsCheckResult['dns_type'];

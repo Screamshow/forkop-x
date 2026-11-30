@@ -1175,37 +1175,20 @@ function subscription_url_host(url) {
     return core_url.host(url);
 }
 
-function subscription_url_port(url) {
-    let port = core_url.port(url);
-    if (port != "")
-        return port;
-    return core_url.scheme(url) == "http" ? "80" : "443";
-}
-
 function bootstrap_resolve_subscription_host(url, deadline) {
     let host = subscription_url_host(url);
     if (host == "" || core_ip.valid_ip(host))
         return null;
 
-    let settings = bootstrap_dns.configured();
-    for (let server in settings.servers) {
-        let remaining = deadline - int(clock(true)[0]);
-        if (remaining <= 0)
-            break;
-        log_message("Resolving subscription host via bootstrap DNS", "info");
-        let address = bootstrap_dns.lookup(host, server, settings.protocol, min(remaining, SUBSCRIPTION_BOOTSTRAP_SECONDS));
-        let server_host = core_url.host(server);
-        if (address != "") {
-            log_message("Bootstrap DNS " + server_host + " resolved " + host + " -> " + address, "info");
-            return { host, port: subscription_url_port(url), address };
-        }
-        log_message("Bootstrap DNS " + server_host + " failed", "warn");
+    log_message("Resolving subscription host via bootstrap DNS", "info");
+    let resolved = bootstrap_dns.resolve_url(url, bootstrap_dns.configured(),
+        SUBSCRIPTION_BOOTSTRAP_SECONDS, deadline);
+    if (resolved == null) {
+        log_message("Bootstrap DNS failed to resolve " + host, "warn");
+        return null;
     }
-    return null;
-}
-
-function curl_resolve_address(address) {
-    return core_ip.ip_family(address) == 6 ? "[" + address + "]" : address;
+    log_message("Bootstrap DNS resolved " + host + " -> " + join(", ", resolved.addresses), "info");
+    return resolved;
 }
 
 function subscription_curl_args(url, filepath, http_proxy_address, headers_filepath, effective_hwid, resolve, options) {
@@ -1231,10 +1214,8 @@ function subscription_curl_args(url, filepath, http_proxy_address, headers_filep
         push(args, "-D");
         push(args, headers_filepath);
     }
-    if (resolve != null) {
-        push(args, "--resolve");
-        push(args, resolve.host + ":" + resolve.port + ":" + curl_resolve_address(resolve.address));
-    }
+    if (resolve != null)
+        push(args, "--resolve", bootstrap_dns.curl_resolve(resolve));
 
     push(args, "-o");
     push(args, filepath);

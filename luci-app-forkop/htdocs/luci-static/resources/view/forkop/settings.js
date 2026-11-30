@@ -323,7 +323,7 @@ function createSettingsContent(section) {
   section.render = function () {
     return Promise.resolve(renderSettings.apply(this, arguments)).then(
       (node) => {
-        const first = node.querySelector('[id$="-dns_rewrite_ttl"]');
+        const first = node.querySelector('[id$="-dns_query_mode"]');
         if (!first) return node;
 
         const details = E(
@@ -439,7 +439,7 @@ function createSettingsContent(section) {
     "dns_server",
     _("DNS Servers"),
     _(
-      "Main DNS server. If multiple servers are selected, a timeout switches to a backup.",
+      "Servers used for main DNS queries.",
     ),
   );
   configureDnsList(dnsOption, main.DNS_SERVER_OPTIONS, "77.88.8.8");
@@ -450,7 +450,7 @@ function createSettingsContent(section) {
     "bootstrap_dns_server",
     _("Bootstrap DNS Servers"),
     _(
-      "DNS server used to resolve upstream DNS and proxy hostnames directly through WAN. Enter an IPv4 or IPv6 address of a server that supports the selected protocol. If multiple servers are selected, a timeout switches to a backup.",
+      "DNS server used to resolve upstream DNS and proxy hostnames directly through WAN. Enter an IPv4 or IPv6 address of a server that supports the selected protocol.",
     ),
   );
   configureDnsList(
@@ -489,6 +489,7 @@ function createSettingsContent(section) {
     _("How often to check whether a higher-priority DNS server has recovered."),
   );
   configureDnsDuration(o, "60s", dnsOption, bootstrapOption);
+  const dnsRecoveryInterval = o;
 
   o = section.option(
     form.Value,
@@ -499,6 +500,24 @@ function createSettingsContent(section) {
     ),
   );
   configureDnsDuration(o, "2s", dnsOption, bootstrapOption);
+
+  o = section.option(
+    form.ListValue,
+    "dns_query_mode",
+    _("DNS query mode"),
+    _("Applies to main and Bootstrap DNS. Parallel sends the query to multiple servers at once and uses the first usable answer."),
+  );
+  o.value("sequential", _("Sequential"));
+  o.value("parallel", _("Parallel"));
+  o.default = "sequential";
+  o.rmempty = false;
+  const dnsQueryMode = o;
+  const recoveryVisibility = dnsRecoveryInterval.checkDepends;
+  dnsRecoveryInterval.depends("dns_query_mode", "sequential");
+  dnsRecoveryInterval.checkDepends = function (sectionId) {
+    const mode = dnsQueryMode.formvalue(sectionId) ?? dnsQueryMode.cfgvalue(sectionId);
+    return mode === "sequential" && recoveryVisibility.call(this, sectionId);
+  };
 
   o = section.option(
     form.Value,
@@ -698,6 +717,14 @@ function createSettingsContent(section) {
     o.rmempty = false;
   }
 
+  const setBitTorrentDirectSupported = configureBitTorrentDirect(
+    section.option(
+      form.Flag,
+      "bittorrent_direct",
+      _("Route detected BitTorrent directly"),
+    ),
+  );
+
   o = section.option(
     form.Flag,
     "disable_quic",
@@ -708,14 +735,6 @@ function createSettingsContent(section) {
   );
   o.default = "1";
   o.rmempty = false;
-
-  const setBitTorrentDirectSupported = configureBitTorrentDirect(
-    section.option(
-      form.Flag,
-      "bittorrent_direct",
-      _("Route detected BitTorrent directly"),
-    ),
-  );
 
   o = section.option(
     form.Flag,

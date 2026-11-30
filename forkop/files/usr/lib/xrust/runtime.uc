@@ -665,8 +665,8 @@ function patch_dns_config(state_path, prepare_only) {
         if (index(as_string(server.tag), runtime_dns.TUNNEL_DNS_TAG_PREFIX) != 0)
             continue;
         let section_name = substr(server.tag, length(runtime_dns.TUNNEL_DNS_TAG_PREFIX));
-        // Only inherited DNS follows the main resolver. Explicit tunnel
-        // resolvers are already materialized in the working core config.
+        // Inherited tunnel DNS follows the resolver address, keeping the
+        // tunnel detour. Explicit tunnel resolvers are left as configured.
         let inherited = type(applied.inherited_tunnel_dns) == "array"
             ? index(applied.inherited_tunnel_dns, server.tag) >= 0
             : connections.native_tunnel_dns_address(uci_core.get_all(CONFIG_NAME, section_name)) == "";
