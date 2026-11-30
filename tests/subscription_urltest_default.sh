@@ -1,9 +1,5 @@
 #!/bin/sh
-# A SampleFeed subscription starts with the provider URLTest groups off, however
-# it got there: the one-time upgrade migration covered the subscriptions that
-# already existed, and the default covers the ones added afterwards. It is a
-# default and not a rule, so a subscription that carries the option keeps what
-# it says, and no other host is affected.
+# Subscriptions import URLTest groups by default and honor explicit settings.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 LIB=${FORKOP_LIB:-$ROOT/forkop/files/usr/lib}
@@ -18,12 +14,12 @@ let uuid="00000000-0000-4000-8000-000000000001";
 // The agent Forkop X sends is INCY with its own version; a fixture that
 // configures one explicitly uses that shape and not another client's.
 let agent="INCY/2.5.0";
-function node(tag){return {type:"vless",tag,remark:tag,server:"127.0.0.1",server_port:443,uuid,
+function node(tag,port){return {type:"vless",tag,remark:tag,server:"127.0.0.1",server_port:port,uuid,
  tls:{enabled:true,server_name:"localhost"}};}
 // A plain node, a provider balancer and the two technical nodes it owns: a
-// real feed carries all three, and the section needs the plain one to stay
-// usable once the group and its members are dropped.
-let feed={outbounds:[node("Plain Node"),node("Member A"),node("Member B"),
+// feed carries all three, and the individual nodes remain usable when the
+// group is disabled.
+let feed={outbounds:[node("Plain Node",443),node("Member A",444),node("Member B",445),
  {type:"urltest",tag:"Provider Balancer",remark:"Provider Balancer",
   outbounds:["Member A","Member B"],__forkop_allow_group:true}]};
 let settings={".name":"settings",".type":"settings",dns_server:"1.1.1.1"};
@@ -53,29 +49,16 @@ function run(url,option,label){
 
 function seen(tags,text){for(let tag in keys(tags))if(index(tag,text)>=0)return true;return false;}
 
-let flint="https://fixture.example/sub/token";
-let other="https://feed.example/test";
+for (let url in ["https://feed.example/test", "https://subscription.test/sub/token"]) {
+ for (let option in ["", "0", "1"]) {
+  let label=url+" include_urltest_groups="+option;
+  let t=run(url,option,label);
+  expect(seen(t,"Provider Balancer")===(option!="0"),label+": unexpected URLTest group: "+sprintf("%J",t));
+  expect(seen(t,"Member "),label+": lost the group's members: "+sprintf("%J",t));
+  expect(seen(t,"Plain Node"),label+": lost its plain node: "+sprintf("%J",t));
+ }
+}
 
-// added with no option: imported everywhere, except from SampleFeed
-let t=run(other,"","other host default");
-expect(seen(t,"Provider Balancer"),"another host lost its provider group: "+sprintf("%J",t));
-expect(seen(t,"Member "),"another host lost the group's members: "+sprintf("%J",t));
-t=run(flint,"","samplefeed default");
-expect(!seen(t,"Provider Balancer"),
- "a new SampleFeed subscription imported the provider group: "+sprintf("%J",t));
-expect(!seen(t,"Member "),
- "a new SampleFeed subscription kept the group's technical members: "+sprintf("%J",t));
-expect(seen(t,"Plain Node"),"a new SampleFeed subscription lost its plain nodes: "+sprintf("%J",t));
-
-// the option decides over the default, in both directions
-t=run(flint,"1","samplefeed opted in");
-expect(seen(t,"Provider Balancer"),
- "SampleFeed could not turn the provider groups back on: "+sprintf("%J",t));
-expect(seen(t,"Member "),"SampleFeed opted in but kept its members hidden: "+sprintf("%J",t));
-t=run(other,"0","other host opted out");
-expect(!seen(t,"Provider Balancer"),
- "another host could not turn the provider groups off: "+sprintf("%J",t));
-
-print("SampleFeed provider URLTest groups: off by default on any new subscription, on elsewhere, and the option still decides\n");
+print("Subscription URLTest groups: enabled by default and controlled by the per-URL setting\n");
 UC
 ucode -L "$LIB" "$WORK/check.uc" "$WORK" "$LIB"

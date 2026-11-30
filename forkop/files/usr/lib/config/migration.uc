@@ -1292,17 +1292,6 @@ function migrate_http_connection_urls(ctx) {
     }
 }
 
-// SampleFeed's Xray JSON carries provider URLTest balancers whose members have
-// technical proxy tags. Import is disabled once during upgrade; users may
-// re-enable it manually afterwards.
-function migrate_samplefeed_urltest_default(ctx) {
-    for (let source in ctx.model.subscription_url) {
-        let host = lc(core_url.host(option(source, "url", "")));
-        if (host == "fixture.example")
-            set_option(ctx, source, "include_urltest_groups", "0");
-    }
-}
-
 // b4geoip-forkop removed these SRS assets in its 2026-09-02 release. Keeping
 // their URLs in a rule causes every list update to fail with a remote 404.
 function migrate_retired_secondary_rulesets(ctx) {
@@ -1501,7 +1490,6 @@ const MIGRATIONS = [
     { id: "interface_sections", run: migrate_interface_sections },
     { id: "enable_component_checks", run: migrate_enable_component_checks },
     { id: "http_connection_urls", run: migrate_http_connection_urls },
-    { id: "samplefeed_urltest_default", run: migrate_samplefeed_urltest_default },
     { id: "retired_secondary_rulesets", run: migrate_retired_secondary_rulesets },
     { id: "secondary_rulesets_mirror_v1", run: migrate_secondary_rulesets_to_mirror },
     { id: "default_subscription_exclude_regex_v1", run: migrate_default_subscription_exclude_regex },

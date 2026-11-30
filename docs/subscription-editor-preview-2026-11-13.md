@@ -50,7 +50,7 @@ limits remain release work. This is a VM evaluation build, not a production fix.
 
 ## Real-provider follow-up
 
-The supplied SampleFeed subscription exposed two distinct issues. VM UDP DNS,
+The test subscription exposed two distinct issues. VM UDP DNS,
 including apparent external-server queries, returned FakeIP for the provider;
 curl failed with TLS status 35. Switching only the VM DNS to DoH at 1.1.1.1
 restored real resolution. The UCI, DHCP and service baseline before that change

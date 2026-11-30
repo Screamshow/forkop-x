@@ -12,11 +12,9 @@ function check(entry, valid, error) {
 
 for (let url in [
     "https://subscription.test/a/b.txt",
-    "https://fixture.example/x",
-    "https://cache.example/x",
     "https://feed.example/sub?token=1",
     "https://SUB.Example.ORG:8443/path",
-    "  https://other.provider.net/s  "
+    "  https://other.example.net/s  "
 ])
     check(url, true, "");
 

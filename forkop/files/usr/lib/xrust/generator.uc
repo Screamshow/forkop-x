@@ -29,7 +29,6 @@ let source_rulesets = require("routing.rulesets");
 let rule_config = require("config.rule");
 let connections = require("config.connections");
 // one definition of the host, shared with the default it decides
-let samplefeed_subscription_source = connections.samplefeed_subscription_source;
 let urltest_override = require("config.urltest_override");
 let subscription_share_link = require("subscription.share_link");
 let subscription_parser = require("subscription.parser");
@@ -335,15 +334,14 @@ function merge_subscription_urltest_members(outbounds, refs, hide_detour_outboun
     return replacements;
 }
 
-function subscription_retained_dependencies(outbounds, refs, exclude_members) {
+function subscription_retained_dependencies(outbounds) {
     let by_tag = {};
     let pending = [];
     for (let outbound in outbounds) {
         let tag_name = subscription_outbound_tag(outbound);
         if (tag_name != "")
             by_tag[tag_name] = outbound;
-        if (subscription_urltest_group_outbound(outbound) ||
-            (exclude_members && subscription_urltest_group_member(outbound, refs)))
+        if (subscription_urltest_group_outbound(outbound))
             continue;
         if (outbound.detour)
             push(pending, outbound.detour);
@@ -1202,10 +1200,8 @@ function add_subscription_source_with_state(config, section, source_index, sourc
     let visibility_refs = subscription_visibility_refs(outbounds);
     if (include_urltest_groups === false)
         hide_urltest_group_outbounds = false;
-    let exclude_samplefeed_urltest_members =
-        include_urltest_groups === false && samplefeed_subscription_source(source_entry);
     let required = include_urltest_groups === false
-        ? subscription_retained_dependencies(outbounds, visibility_refs, exclude_samplefeed_urltest_members) : {};
+        ? subscription_retained_dependencies(outbounds) : {};
     let replacements = include_urltest_groups === false
         ? merge_subscription_urltest_members(outbounds, visibility_refs, hide_detour_outbounds) : {};
     node_prefix = trim(as_string(node_prefix));
@@ -1214,8 +1210,7 @@ function add_subscription_source_with_state(config, section, source_index, sourc
     for (let i = 0; i < length(outbounds); i++) {
         let outbound = outbounds[i];
         let hidden_dependency = include_urltest_groups === false &&
-            (subscription_urltest_group_outbound(outbound) ||
-                (exclude_samplefeed_urltest_members && subscription_urltest_group_member(outbound, visibility_refs)));
+            subscription_urltest_group_outbound(outbound);
         if (hidden_dependency && !required[subscription_outbound_tag(outbound)])
             continue;
         if (replacements[outbound.tag])
