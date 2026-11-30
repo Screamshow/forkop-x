@@ -12,6 +12,7 @@ if [ "${1:-}" = stop ]; then
                 mode="$(tr '\000' '\n' < "/proc/$pid/cmdline" 2>/dev/null | sed -n '2p')"
                 case "$mode" in
                     tailscale-luci|tailscale-native-capability|tailscale-ssh-capability|tailscale-exit-capability|\
+                    tailscale-routerich-capability|\
                     check|version|-v|--version|help|-h|--help|\
                     rule-set|reload-plan|tools|api|generate|format|merge|netns-holder) ;;
                     *) active=1; break ;;

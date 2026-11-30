@@ -7,6 +7,9 @@ start_service() {
     ucode /usr/lib/forkop/tailscale/compat.uc check >/dev/null 2>&1 || return 1
     native=/usr/bin/xrust
     "$native" tailscale-native-capability >/dev/null 2>&1 || return 1
+    if [ -f /etc/forkop-tailscale/control-server ]; then
+        "$native" tailscale-routerich-capability >/dev/null 2>&1 || return 1
+    fi
     # Repair permissions on existing installations before direct execution.
     chmod 0755 /usr/lib/forkop/tailscale/lan.sh /usr/lib/forkop/tailscale/transport.sh || return 1
     mkdir -p /var/run/forkop/ui-state

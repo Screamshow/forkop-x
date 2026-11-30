@@ -2290,3 +2290,27 @@ msgstr "Серверы для основных DNS-запросов."
 
 msgid "DNS server used to resolve upstream DNS and proxy hostnames directly through WAN. Enter an IPv4 or IPv6 address of a server that supports the selected protocol."
 msgstr "Определяет IP-адреса вышестоящих DNS-серверов и прокси напрямую через WAN. Укажите IPv4 или IPv6 сервера, который поддерживает выбранный протокол."
+
+msgid "Enter a Tailscale auth key or a Routerich Device Auth Key."
+msgstr "Введите ключ авторизации Tailscale или ключ устройства Routerich (Device Auth Key)."
+
+msgid "Connecting to Routerich…"
+msgstr "Подключение к Routerich…"
+
+msgid "Reconnecting to Routerich…"
+msgstr "Восстановление подключения к Routerich…"
+
+msgid "Router is connected to Routerich"
+msgstr "Роутер подключён к Routerich"
+
+msgid "Router address in Routerich: "
+msgstr "Адрес роутера в Routerich: "
+
+msgid "Routerich requires an updated Xrust"
+msgstr "Для Routerich нужна обновлённая версия Xrust"
+
+msgid "). In the Routerich panel, open Routes for this router and approve the route."
+msgstr "). В панели Routerich откройте «Маршруты» у этого роутера и одобрите маршрут."
+
+msgid "Exit Node: awaiting approval. Enable Exit Node for this router in the Routerich panel."
+msgstr "Exit Node ожидает одобрения. Включите Exit Node у этого роутера в панели Routerich."
