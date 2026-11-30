@@ -10,6 +10,7 @@ const START_DEADLINE = DIR + '/tailscale-start-deadline';
 const CONTROL_LOCK = '/tmp/forkop-tailscale-native-action.lock';
 const INIT = '/etc/init.d/forkop-tailscale';
 const STATE = '/etc/forkop-tailscale';
+const CONTROL_SERVER = STATE + '/control-server';
 // LuCI polls this every few seconds. The answers depend only on these files,
 // so the five processes behind them run again only when one changes.
 const CAPABILITIES = DIR + '/tailscale-capabilities.json';
@@ -71,7 +72,9 @@ function result(data) {
     data.rust_selected = rust_selected;
     data.version_supported = version_supported;
     data.minimum_forkop = '2.3.4';
-    data.saved_identity = fs.stat(STATE + '/tailscale.state') != null;
+    data.provider = fs.stat(CONTROL_SERVER) != null ? 'routerich' : 'tailscale';
+    data.saved_identity = fs.stat(STATE + (data.provider == 'routerich'
+        ? '/routerich/registered' : '/tailscale.state')) != null;
     data.ssh_available = ssh_available;
     data.exit_available = exit_available;
     data.exit_enabled = fs.stat(STATE + '/exit-enabled') != null;
@@ -190,10 +193,16 @@ function connect_native(staged) {
         key = trim(fs.readfile(staged) || '');
         fs.unlink(staged);
     }
-    if (length(key) && !match(key, /^tskey-auth-[A-Za-z0-9-]+$/))
+    let routerich = match(key, /^[A-Za-z0-9_-]{35}$/) && index(key, 'tskey-') != 0;
+    if (length(key) && !routerich && !match(key, /^tskey-auth-[A-Za-z0-9-]+$/))
         return { state:'error', message:'Некорректный ключ Tailscale' };
-    if (!length(key) && !fs.stat(STATE + '/tailscale.state'))
+    let previous_server = fs.readfile(CONTROL_SERVER);
+    if (!length(key) && !fs.stat(STATE + (previous_server != null
+        ? '/routerich/registered' : '/tailscale.state')))
         return { state:'error', message:'Введите ключ Tailscale' };
+    if ((routerich || (!length(key) && previous_server != null)) &&
+        system('/usr/bin/xrust tailscale-routerich-capability >/dev/null 2>&1') != 0)
+        return { state:'error', message:'Routerich requires an updated Xrust' };
 
     fs.mkdir(STATE, 0700);
     if (!fs.chmod(STATE, 0700) || system(INIT + ' stop >/dev/null 2>&1') != 0)
@@ -209,12 +218,17 @@ function connect_native(staged) {
             return { state:'error', message:'Не удалось передать ключ' };
         }
     }
-    fs.writefile(STATE + '/enabled', '1');
+    if (length(key) && !native_flag_write(CONTROL_SERVER, routerich ? 'routerich\n' : null)) {
+        fs.unlink(AUTH);
+        return { state:'error', message:'Could not save the Tailscale server' };
+    }
+    let enabled = fs.writefile(STATE + '/enabled', '1') != null;
     let marked = mark_connecting();
     system(INIT + ' enable >/dev/null 2>&1');
-    if (!marked || system(INIT + ' start >/dev/null 2>&1')) {
+    if (!enabled || !marked || system(INIT + ' start >/dev/null 2>&1')) {
         fs.unlink(AUTH);
         fs.unlink(STATE + '/enabled');
+        if (length(key)) native_flag_write(CONTROL_SERVER, previous_server);
         fs.writefile(STATUS, '{"state":"error"}');
     }
     return null;
@@ -270,5 +284,4 @@ if (data.state == 'connected' || data.state == 'reconnecting' || data.state == '
     }
 }
 data.available = available;
-data.saved_identity = fs.stat(STATE + '/tailscale.state') != null;
 result(data);

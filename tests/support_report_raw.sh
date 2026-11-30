@@ -220,18 +220,74 @@ if (status != 403 || auth_dirs) die('Delegated session could stage a native Tail
 dispatched = { readonly: false };
 action_ui_write();
 if (response.code || length(keys(auth_files))) die('First Tailscale request was not cleaned up');
-request.value = 'tskey-auth-fixture-two';
+request.value = 'Routerich_Device_Key_0123456789abcd';
 action_ui_write();
 if (response.code || length(keys(auth_files)) || length(auth_handoffs) != 2 ||
     auth_handoffs[0][0] == auth_handoffs[1][0] ||
     auth_handoffs[0][1] != 'tskey-auth-fixture-one' ||
-    auth_handoffs[1][1] != 'tskey-auth-fixture-two')
+    auth_handoffs[1][1] != 'Routerich_Device_Key_0123456789abcd')
   die('Tailscale requests share staged input or lost their own key');
 UCODE
 } | ucode -
 printf 'LuCI read and write permission contracts passed\n'
 
 LIB="$ROOT_DIR/forkop/files/usr/lib"
+{
+  cat <<'UCODE'
+const STATE = '/state';
+const CONTROL_SERVER = STATE + '/control-server';
+const AUTH = '/auth';
+const INIT = '/init';
+const STATUS = '/status';
+const INPUT = '/tmp/forkop-tailscale-connect.abcdef/input';
+let available = true;
+let routerich_supported = true;
+let files = { '/state/tailscale.state': 'existing identity', '/state/routerich/registered': '1' };
+let fs = {
+  readfile: path => files[path],
+  unlink: path => delete files[path],
+  lstat: path => exists(files, path) ? {type:'file', uid:0, mode:0600, size:length(files[path])} : null,
+  stat: path => exists(files, path) ? {} : null,
+  mkdir: () => true,
+  chmod: () => true,
+  writefile: (path, value) => files[path] = value,
+  rename: (source, destination) => { files[destination] = files[source]; delete files[source]; return true; },
+  open: path => ({ write: value => { files[path] = value; return length(value); }, close: () => null })
+};
+function system(command) {
+    if (index(command, 'tailscale-routerich-capability') >= 0) return routerich_supported ? 0 : 1;
+    if (index(command, ' stop ') >= 0) delete files[AUTH];
+    return 0;
+}
+function mark_connecting() { return true; }
+function start_pending() { return false; }
+UCODE
+  sed -n '/^function native_flag_write(/,/^}/p; /^function connect_native(/,/^}/p' "$LIB/tailscale/action.uc"
+  cat <<'UCODE'
+const routerich_key = 'Routerich_Device_Key_0123456789abcd';
+const tailscale_key = 'tskey-auth-example-DeviceAuthKey123';
+files[INPUT] = routerich_key;
+routerich_supported = false;
+if (connect_native(INPUT)?.state != 'error' || files[CONTROL_SERVER] || files[AUTH])
+    die('Routerich key must be withheld from an incompatible Xrust');
+routerich_supported = true;
+files[INPUT] = routerich_key;
+if (connect_native(INPUT) || trim(files[CONTROL_SERVER]) != 'routerich' || files[AUTH] != routerich_key)
+    die('Routerich key did not select the Routerich server');
+if (connect_native() || trim(files[CONTROL_SERVER]) != 'routerich' || files[AUTH])
+    die('Saved Routerich identity did not reconnect without a key');
+files[INPUT] = 'invalid-key';
+if (connect_native(INPUT)?.state != 'error' || trim(files[CONTROL_SERVER]) != 'routerich' || files[AUTH])
+    die('Invalid key changed the connection');
+files[INPUT] = tailscale_key;
+if (length(tailscale_key) != 35 || connect_native(INPUT) || files[CONTROL_SERVER] || files[AUTH] != tailscale_key)
+    die('Tailscale key did not select the default server');
+if (connect_native() || files[CONTROL_SERVER] || files[AUTH])
+    die('Existing Tailscale identity did not reconnect without a key');
+UCODE
+} | ucode -
+printf 'Tailscale and Routerich key routing checks passed\n'
+
 fixture=$(mktemp)
 trap 'rm -f "$fixture"' EXIT
 printf '%s\n' '{"headers":{"Authorization":"fixture","pRoXy-AuThOrIzAtIoN":"fixture","COOKIE":"fixture","Set-Cookie":"fixture","Content-Type":"application/json"}}' >"$fixture"

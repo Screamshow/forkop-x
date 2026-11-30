@@ -177,10 +177,10 @@ msgid "Available actions"
 msgstr "Доступные действия"
 
 msgid "Block QUIC in intercepted traffic and UDP/443 in direct Internet traffic from client interfaces. Local services and port forwards are excluded. Overrides the VPN-only setting while enabled."
-msgstr "Блокировать QUIC в перехватываемом трафике и UDP/443 в прямом интернет-трафике с клиентских интерфейсов. Локальные сервисы и перенаправления портов исключены. Пока включено, имеет приоритет над блокировкой только для VPN-трафика."
+msgstr "Блокировать QUIC из локальной сети в интернет."
 
 msgid "Block QUIC only when a routing rule sends traffic through a proxy or VPN. Earlier DIRECT rules and source exclusions are preserved. This setting remains selected when global blocking is toggled."
-msgstr "Блокировать QUIC только тогда, когда правило маршрутизации направляет трафик через прокси или VPN. Предшествующие правила DIRECT и исключения для источников сохраняются. Значение этой настройки сохраняется при включении и выключении глобальной блокировки."
+msgstr "Блокировать QUIC только на маршрутах через прокси или VPN."
 
 msgid "Bootstrap DNS"
 msgstr "Bootstrap DNS"
@@ -1467,7 +1467,7 @@ msgid "Require a username and password for the local mixed proxy"
 msgstr "Требовать логин и пароль для локального смешанного прокси"
 
 msgid "Requires downloaded Meta subnet lists in an enabled routing section without source or port filters. Keeps existing routes and explicit DNS rules. Devices must use the router DNS. Custom DNS rules may override this setting."
-msgstr "Нужны загруженные подсети Meta во включённой секции без фильтров устройств и портов. Сохраняет существующие маршруты и явные DNS-правила. Устройства должны использовать DNS роутера. Собственные DNS-правила могут переопределять эту настройку."
+msgstr "Отключить FakeIP для доменов WhatsApp. Требуется секция с правилом Meta без фильтров по устройствам и портам."
 
 msgid "Resident memory (RSS) of every service running the core binary."
 msgstr "Резидентная память (RSS) всех служб, использующих бинарник ядра."
@@ -2290,3 +2290,27 @@ msgstr "Серверы для основных DNS-запросов."
 
 msgid "DNS server used to resolve upstream DNS and proxy hostnames directly through WAN. Enter an IPv4 or IPv6 address of a server that supports the selected protocol."
 msgstr "Определяет IP-адреса вышестоящих DNS-серверов и прокси напрямую через WAN. Укажите IPv4 или IPv6 сервера, который поддерживает выбранный протокол."
+
+msgid "Enter a Tailscale auth key or a Routerich Device Auth Key."
+msgstr "Введите ключ авторизации Tailscale или ключ устройства Routerich (Device Auth Key)."
+
+msgid "Connecting to Routerich…"
+msgstr "Подключение к Routerich…"
+
+msgid "Reconnecting to Routerich…"
+msgstr "Восстановление подключения к Routerich…"
+
+msgid "Router is connected to Routerich"
+msgstr "Роутер подключён к Routerich"
+
+msgid "Router address in Routerich: "
+msgstr "Адрес роутера в Routerich: "
+
+msgid "Routerich requires an updated Xrust"
+msgstr "Для Routerich нужна обновлённая версия Xrust"
+
+msgid "). In the Routerich panel, open Routes for this router and approve the route."
+msgstr "). В панели Routerich откройте «Маршруты» у этого роутера и одобрите маршрут."
+
+msgid "Exit Node: awaiting approval. Enable Exit Node for this router in the Routerich panel."
+msgstr "Exit Node ожидает одобрения. Включите Exit Node у этого роутера в панели Routerich."

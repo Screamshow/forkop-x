@@ -23,6 +23,7 @@ function nativeMessage(message) {
     ["Exit Node ожидает одобрения", _("Exit Node awaiting approval")],
     ["Некорректный ключ Tailscale", _("Invalid Tailscale auth key")],
     ["Введите ключ Tailscale", _("Enter a Tailscale auth key")],
+    ["Routerich requires an updated Xrust", _("Routerich requires an updated Xrust")],
     ["Не удалось передать ключ", _("Failed to pass the auth key")],
     ["Не удалось определить локальную IPv4-сеть", _("Failed to determine the local IPv4 network")]
   ];
@@ -36,7 +37,7 @@ function createTailscaleContent(section) {
   option.cfgvalue = () => {
     let busy = false, latest = {}, enteringNewKey = false;
     let statusGeneration = 0;
-    const key = E("input", { type: "text", autocomplete: "off", style: "width:100%;max-width:480px" });
+    const key = E("input", { type: "text", autocomplete: "off", autocapitalize: "off", autocorrect: "off", spellcheck: "false", style: "width:100%;max-width:480px" });
     const state = E("strong", {}, _("Checking status…"));
     const indicator = E("span", { "aria-hidden": "true", style: "width:10px;height:10px;border-radius:50%;background:#94a3b8;flex:none" });
     const status = E("span", { role: "status", "aria-live": "polite", style: "display:inline-flex;align-items:center;gap:9px;padding:6px 12px;border:1px solid currentColor;border-radius:999px;color:#94a3b8" }, [indicator, state]);
@@ -48,7 +49,7 @@ function createTailscaleContent(section) {
     }
     const details = E("p");
     const transport = E("div", { style: "margin:16px 0;width:100%;max-width:100%;min-width:0;box-sizing:border-box" });
-    const intro = E("p", {}, _("Enter an auth key for your Tailscale network."));
+    const intro = E("p");
     const newKey = E("button", { type: "button", class: "cbi-button cbi-button-neutral", "aria-expanded": "false", style: "display:none" }, _("Enter a new auth key"));
     const keyRow = E("label", {}, [_("Auth key"), E("br"), key]);
     const logs = E("pre", { style: "max-height:240px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;margin-top:12px", "aria-live":"polite" }, _("No events yet."));
@@ -62,13 +63,16 @@ function createTailscaleContent(section) {
     const exitNode = E("input", { type: "checkbox" });
     const exitStatus = E("p", { style: helpStyle });
     const labels = { disconnected: _("Tailscale is disconnected"), connecting: _("Connecting to Tailscale…"), reconnecting: _("Reconnecting to Tailscale…"), connected: _("Router is connected to Tailscale"), error: _("Connection error"), unavailable: _("Native Tailscale is unavailable") };
+    const routerichLabels = { connecting: _("Connecting to Routerich…"), reconnecting: _("Reconnecting to Routerich…"), connected: _("Router is connected to Routerich") };
     function render(data) {
       latest = data;
       const entries = Array.isArray(data.events) ? data.events : [];
       const text = entries.length ? entries.map(entry => "[" + new Date(entry.time * 1000).toLocaleString() + "] " + nativeMessage(entry.message)).join("\n") : _("No events yet.");
       if (logs.textContent !== text) { logs.textContent = text; logs.scrollTop = logs.scrollHeight; }
-      setStatus(data.available ? (labels[data.state] || _("Unknown status")) : labels.unavailable, data.available ? data.state : "unavailable");
-      details.textContent = nativeMessage(data.message) || (data.ip ? _("Router Tailscale address: ") + data.ip : "");
+      const routerich = data.provider === "routerich";
+      const label = (routerich && routerichLabels[data.state]) || labels[data.state] || _("Unknown status");
+      setStatus(data.available ? label : labels.unavailable, data.available ? data.state : "unavailable");
+      details.textContent = nativeMessage(data.message) || (data.ip ? (routerich ? _("Router address in Routerich: ") : _("Router Tailscale address: ")) + data.ip : "");
       const network = data.transport && data.transport.network;
       const paths = data.transport && data.transport.peers || [];
       transport.replaceChildren();
@@ -103,7 +107,7 @@ function createTailscaleContent(section) {
       const needsKey = !saved || enteringNewKey;
       const readonly = main.isReadOnlyForkopView();
       intro.style.display = connect.style.display = connected ? "none" : "";
-      intro.textContent = saved ? _("Device credentials are saved.") : _("Enter an auth key for your Tailscale network.");
+      intro.textContent = needsKey ? _("Enter a Tailscale auth key or a Routerich Device Auth Key.") : _("Device credentials are saved.");
       keyRow.style.display = !connected && needsKey ? "" : "none";
       newKey.style.display = !connected && saved && !readonly ? "" : "none";
       newKey.textContent = enteringNewKey ? _("Use saved credentials") : _("Enter a new auth key");
@@ -119,11 +123,17 @@ function createTailscaleContent(section) {
       lan.disabled = readonly || busy || !data.available;
       lan.checked = Boolean(data.lan_enabled);
       const routes = (data.lan_routes || []).join(", ");
-      lanStatus.textContent = !data.lan_enabled ? "" : data.state !== "connected" ? _("LAN: waiting for connection.") : !data.lan_ready ? _("LAN: failed to configure access.") : data.routes_approved ? _("LAN: access allowed (") + routes + ")." : _("LAN: awaiting approval (") + routes + _("). In the Tailscale admin console: this router → Edit route settings → approve the route.");
+      const routeApproval = routerich
+        ? _("). In the Routerich panel, open Routes for this router and approve the route.")
+        : _("). In the Tailscale admin console: this router → Edit route settings → approve the route.");
+      lanStatus.textContent = !data.lan_enabled ? "" : data.state !== "connected" ? _("LAN: waiting for connection.") : !data.lan_ready ? _("LAN: failed to configure access.") : data.routes_approved ? _("LAN: access allowed (") + routes + ")." : _("LAN: awaiting approval (") + routes + routeApproval;
       lanStatus.style.display = lanStatus.textContent ? "" : "none";
       exitNode.disabled = readonly || busy || !data.exit_available;
       exitNode.checked = Boolean(data.exit_enabled);
-      exitStatus.textContent = !data.exit_enabled ? "" : !data.exit_available ? _("Exit Node is unavailable.") : data.state !== "connected" ? _("Exit Node: waiting for connection.") : !data.exit_ready ? _("Exit Node: failed to configure access.") : !data.exit_approved ? _("Exit Node: awaiting approval. In the Tailscale admin console: this router → Edit route settings → Use as exit node.") : "";
+      const exitApproval = routerich
+        ? _("Exit Node: awaiting approval. Enable Exit Node for this router in the Routerich panel.")
+        : _("Exit Node: awaiting approval. In the Tailscale admin console: this router → Edit route settings → Use as exit node.");
+      exitStatus.textContent = !data.exit_enabled ? "" : !data.exit_available ? _("Exit Node is unavailable.") : data.state !== "connected" ? _("Exit Node: waiting for connection.") : !data.exit_ready ? _("Exit Node: failed to configure access.") : !data.exit_approved ? exitApproval : "";
       exitStatus.style.display = exitStatus.textContent ? "" : "none";
     }
     async function request(action, args = []) {
@@ -149,7 +159,7 @@ function createTailscaleContent(section) {
       const needsKey = action === "connect" && (!latest.saved_identity || enteringNewKey);
       const authKey = needsKey ? key.value.trim() : "";
       if (needsKey && !authKey) {
-        ui.addNotification(null, E("p", {}, _("Enter a Tailscale auth key"))); return;
+        ui.addNotification(null, E("p", {}, _("Enter a Tailscale auth key or a Routerich Device Auth Key."))); return;
       }
       statusGeneration++;
       busy = true; render(latest);

@@ -26,7 +26,7 @@ const CORE_SERVICE_NAMES = constants.FORKOP_LITE ? [ xrust.SERVICE_NAME ] : [ xr
 const FORKOP_SERVICE_NAMES = constants.FORKOP_LITE ? [ FORKOP_SERVICE_NAME ] : [ FORKOP_SERVICE_NAME, "forkop-torrserver-direct" ];
 const FORKOP_LUCI_VIEW_DIR = getenv("FORKOP_LUCI_VIEW_DIR") || constants.FORKOP_LUCI_VIEW_DIR || "/www/luci-static/resources/view/forkop";
 const RUNTIME_STATE_DIR = getenv("FORKOP_RUNTIME_STATE_DIR") || "/var/run/forkop";
-const SYSTEM_INFO_CACHE_FILE = getenv("FORKOP_SYSTEM_INFO_CACHE_FILE") || RUNTIME_STATE_DIR + "/system-info-xrust.json";
+const SYSTEM_INFO_CACHE_FILE = constants.SYSTEM_INFO_CACHE_FILE;
 const SYSTEM_INFO_CACHE_TTL = int(getenv("FORKOP_SYSTEM_INFO_CACHE_TTL") || "3600");
 const TMP_SING_BOX_FOLDER = getenv("TMP_SING_BOX_FOLDER") || constants.TMP_SING_BOX_FOLDER || "/tmp/xrust";
 const SECTION_CACHE_DIR = getenv("FORKOP_SECTION_CACHE_DIR") || RUNTIME_STATE_DIR + "/section-cache";
@@ -1341,14 +1341,20 @@ function canonical_runtime_value(value) {
 
 function proxy_outbounds_signature_value(path) {
     let config = read_json_file(path);
-    if (type(config) != "object" || type(config.outbounds) != "array")
+    if (type(config) != "object")
         return "";
 
     let outbounds = [];
-    for (let outbound in config.outbounds) {
+    for (let outbound in common.array_or_empty(config.outbounds)) {
         outbound = object_or_empty(outbound);
         if (latency_testable_proxy_type(outbound.type))
             push(outbounds, sprintf("%J", canonical_runtime_value(outbound)));
+    }
+    // Xrust exposes native WireGuard and AmneziaWG endpoints as Clash proxies.
+    for (let endpoint in common.array_or_empty(config.endpoints)) {
+        endpoint = object_or_empty(endpoint);
+        if (endpoint.type == "wireguard")
+            push(outbounds, sprintf("%J", canonical_runtime_value(endpoint)));
     }
     sort(outbounds, function(a, b) { return a < b ? -1 : (a > b ? 1 : 0); });
     if (length(outbounds) == 0)

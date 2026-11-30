@@ -64,6 +64,7 @@ function is_proxy_cmdline(cmdline) {
     // invocations with leading configuration flags conservatively.
     return index([
         "tailscale-luci", "tailscale-native-capability", "tailscale-ssh-capability", "tailscale-exit-capability",
+        "tailscale-routerich-capability",
         "check", "version", "-v", "--version", "help", "-h", "--help",
         "rule-set", "reload-plan", "tools", "api", "generate", "format", "merge", "netns-holder"
     ], mode) < 0;

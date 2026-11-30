@@ -294,8 +294,7 @@ function validate_ui_regex(value) {
 }
 
 function stage_tailscale_connect(key) {
-	if (type(key) != 'string' || length(key) > 256 ||
-	    (key != '' && !match(key, /^tskey-auth-[A-Za-z0-9-]+$/))) {
+	if (type(key) != 'string' || length(key) > 256) {
 		ui_read_result(1, '', 'Invalid Tailscale auth key');
 		return;
 	}

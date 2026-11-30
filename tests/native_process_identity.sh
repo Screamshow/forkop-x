@@ -48,6 +48,7 @@ if (pid_is_sing_box("../123") || pid_is_sing_box("123; echo injected") || pid_is
 links = { "/proc/123/exe": xrust.PATH };
 for (let mode in [
     "tailscale-luci", "tailscale-native-capability", "tailscale-ssh-capability", "tailscale-exit-capability",
+    "tailscale-routerich-capability",
     "check", "version", "-v", "--version", "help", "-h", "--help",
     "rule-set", "reload-plan", "tools", "api", "generate", "format", "merge", "netns-holder"
 ]) {
