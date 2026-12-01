@@ -31,6 +31,20 @@ FORKOP_NFT_BATCH_FILE="$BATCH" ucode -L "$FORKOP_LIB" "$NFT_UC" nft-add-section-
 FORKOP_NFT_BATCH_FILE="$BATCH" ucode -L "$FORKOP_LIB" "$NFT_UC" nft-create-runtime-output-rules \
     ForkopReplyTest localv4 subnets ports ip_ports 0x04000000 198.18.0.0/15 localv6 subnets6 ip_ports6 2001:2::/112
 
+NTP_BATCH="$WORK_DIR/ntp.nft"
+: >"$NTP_BATCH"
+FORKOP_NFT_BATCH_FILE="$NTP_BATCH" ucode -L "$FORKOP_LIB" "$NFT_UC" nft-create-runtime-base \
+    ForkopReplyTest localv4 subnets ports ip_ports interfaces br-lan 0x04000000 0x08000000 \
+    198.18.0.0/15 1602 1 localv6 subnets6 ip_ports6 2001:2::/112 ::1
+
+for chain in mangle mangle_output; do
+    rule="insert rule inet ForkopReplyTest $chain udp dport 123 return"
+    grep -Fxq "$rule" "$NTP_BATCH" || fail "$chain does not bypass NTP before classification"
+    if grep -Fxq "$rule" "$BATCH"; then
+        fail "$chain bypasses NTP when the option is disabled"
+    fi
+done
+
 # Position of the first rule of a chain whose text matches the pattern, or 0.
 rule_position() {
     awk -v chain="$1" -v pattern="$2" '
