@@ -31,6 +31,8 @@ const ROUTER_MARK = getenv("NFT_ROUTER_MARK") || "0x10000000";
 // exit-node LAN rule, whose own setup refuses to run beside a foreign 104.
 const SOURCE_CHECK_PRIORITY = "103";
 const TPROXY_RULE_PRIORITY = "105";
+// OpenWrt may leave /sbin/ip pointing at BusyBox despite installing ip-full.
+const ROUTING_IP = fs.stat("/usr/libexec/ip-full") != null ? "/usr/libexec/ip-full" : "ip";
 const RT_TABLES_FILE = getenv("FORKOP_RT_TABLES_FILE") || "/etc/iproute2/rt_tables";
 const RUNTIME_STATE_DIR = getenv("FORKOP_RUNTIME_STATE_DIR") || "/var/run/forkop";
 const BRIDGE_NETFILTER_STATE = RUNTIME_STATE_DIR + "/bridge-netfilter.json";
@@ -1218,8 +1220,7 @@ function route_table_id(registry, name) {
 }
 
 function numeric_ip_output(args) {
-    let ip = fs.stat("/usr/libexec/ip-full") != null ? "/usr/libexec/ip-full" : "ip";
-    let pipe = fs.popen(command_from_args([ ip, "-N", ...args ]) + " 2>/dev/null", "r");
+    let pipe = fs.popen(command_from_args([ ROUTING_IP, "-N", ...args ]) + " 2>/dev/null", "r");
     if (!pipe)
         return null;
     let output = pipe.read("all");
@@ -1262,7 +1263,7 @@ function remove_tproxy_marking_rules(family, rules, lookup, table, mark) {
     let ok = true;
     for (let value in [ mark, ROUTER_MARK ]) {
         if (has_tproxy_marking_rule_text(rules, lookup, value) &&
-            !run_args([ "ip", family, "rule", "del", "from", "all", "fwmark", value + "/" + value,
+            !run_args([ ROUTING_IP, family, "rule", "del", "from", "all", "fwmark", value + "/" + value,
                 "table", table, "priority", TPROXY_RULE_PRIORITY ]))
             ok = false;
     }
@@ -1321,11 +1322,11 @@ function ensure_rt_table_entry(path, table_name, mark) {
 }
 
 function tproxy_route4_present(table) {
-    return has_local_default_route_text(command_output_quiet_from_args([ "ip", "route", "list", "table", table ]), 4);
+    return has_local_default_route_text(command_output_quiet_from_args([ ROUTING_IP, "route", "list", "table", table ]), 4);
 }
 
 function tproxy_route6_present(table) {
-    return has_local_default_route_text(command_output_quiet_from_args([ "ip", "-6", "route", "list", "table", table ]), 6);
+    return has_local_default_route_text(command_output_quiet_from_args([ ROUTING_IP, "-6", "route", "list", "table", table ]), 6);
 }
 
 function tproxy_route_present(table) {
@@ -1335,22 +1336,22 @@ function tproxy_route_present(table) {
 function source_check_rule4_present(mark) {
     // Some OpenWrt ip implementations silently return no rows for the
     // priority filter. Match the priority in the complete listing instead.
-    return has_source_check_rule_text(command_output_from_args([ "ip", "-4", "rule", "list" ]), mark);
+    return has_source_check_rule_text(command_output_from_args([ ROUTING_IP, "-4", "rule", "list" ]), mark);
 }
 
 function tproxy_marking_rule4_present(table, mark) {
-    return has_tproxy_marking_rule_text(command_output_from_args([ "ip", "-4", "rule", "list" ]), table, mark);
+    return has_tproxy_marking_rule_text(command_output_from_args([ ROUTING_IP, "-4", "rule", "list" ]), table, mark);
 }
 
 function tproxy_marking_rule6_present(table, mark) {
-    return has_tproxy_marking_rule_text(command_output_from_args([ "ip", "-6", "rule", "list" ]), table, mark);
+    return has_tproxy_marking_rule_text(command_output_from_args([ ROUTING_IP, "-6", "rule", "list" ]), table, mark);
 }
 
 function tproxy_route_rule_present(table, mark) {
     if (route_table_id(route_table_registry(RT_TABLES_FILE), table) == "" || !tproxy_route_present(table))
         return false;
 
-    let rules4 = command_output_from_args([ "ip", "-4", "rule", "list" ]);
+    let rules4 = command_output_from_args([ ROUTING_IP, "-4", "rule", "list" ]);
     if (!has_tproxy_marking_rule_text(rules4, table, mark) ||
         !has_tproxy_marking_rule_text(rules4, table, ROUTER_MARK) ||
         !has_source_check_rule_text(rules4, mark))
@@ -1359,7 +1360,7 @@ function tproxy_route_rule_present(table, mark) {
     if (!IPV6_TPROXY_ENABLED)
         return true;
 
-    let rules6 = command_output_from_args([ "ip", "-6", "rule", "list" ]);
+    let rules6 = command_output_from_args([ ROUTING_IP, "-6", "rule", "list" ]);
     return has_tproxy_marking_rule_text(rules6, table, mark) &&
         has_tproxy_marking_rule_text(rules6, table, ROUTER_MARK);
 }
@@ -1376,7 +1377,18 @@ function ensure_ip_rule(present, argv, message) {
     return true;
 }
 
+function check_routing_ip() {
+    if (run_args_quiet([ ROUTING_IP, "-V" ]))
+        return true;
+
+    log_fatal("TPROXY routing requires a working ip-full package.");
+    return false;
+}
+
 function ensure_tproxy_route_rule(table, mark, rt_tables_path) {
+    if (!check_routing_ip())
+        return false;
+
     rt_tables_path = as_string(rt_tables_path || RT_TABLES_FILE);
     let mask = as_string(mark) + "/" + as_string(mark);
     let router_mask = ROUTER_MARK + "/" + ROUTER_MARK;
@@ -1387,11 +1399,11 @@ function ensure_tproxy_route_rule(table, mark, rt_tables_path) {
     }
 
     if (!tproxy_route4_present(table)) {
-        log_debug("Added IPv4 TPROXY route");
-        if (!run_args([ "ip", "route", "add", "local", "0.0.0.0/0", "dev", "lo", "table", table ]) && !tproxy_route4_present(table)) {
+        if (!run_args([ ROUTING_IP, "route", "add", "local", "0.0.0.0/0", "dev", "lo", "table", table ]) && !tproxy_route4_present(table)) {
             log_fatal("Failed to add IPv4 route for tproxy. Aborted.");
             return false;
         }
+        log_debug("Added IPv4 TPROXY route");
     }
     else {
         log_debug("IPv4 TPROXY route already exists");
@@ -1401,11 +1413,11 @@ function ensure_tproxy_route_rule(table, mark, rt_tables_path) {
         log_info("IPv6 is disabled or unavailable on loopback; skipping IPv6 TPROXY setup");
     }
     else if (!tproxy_route6_present(table)) {
-        log_debug("Added IPv6 TPROXY route");
-        if (!run_args([ "ip", "-6", "route", "add", "local", "::/0", "dev", "lo", "table", table ]) && !tproxy_route6_present(table)) {
+        if (!run_args([ ROUTING_IP, "-6", "route", "add", "local", "::/0", "dev", "lo", "table", table ]) && !tproxy_route6_present(table)) {
             log_fatal("Failed to add IPv6 route for tproxy. Aborted.");
             return false;
         }
+        log_debug("Added IPv6 TPROXY route");
     }
     else {
         log_debug("IPv6 TPROXY route already exists");
@@ -1413,7 +1425,7 @@ function ensure_tproxy_route_rule(table, mark, rt_tables_path) {
 
     if (!tproxy_marking_rule4_present(table, mark)) {
         log_debug("Creating IPv4 TPROXY marking rule");
-        if (!run_args([ "ip", "-4", "rule", "add", "fwmark", mask, "table", table, "priority", "105" ]) && !tproxy_marking_rule4_present(table, mark)) {
+        if (!run_args([ ROUTING_IP, "-4", "rule", "add", "fwmark", mask, "table", table, "priority", "105" ]) && !tproxy_marking_rule4_present(table, mark)) {
             log_fatal("Failed to create IPv4 marking rule. Aborted.");
             return false;
         }
@@ -1423,7 +1435,7 @@ function ensure_tproxy_route_rule(table, mark, rt_tables_path) {
     }
 
     if (!ensure_ip_rule(() => tproxy_marking_rule4_present(table, ROUTER_MARK),
-        [ "ip", "-4", "rule", "add", "fwmark", router_mask, "table", table, "priority", "105" ],
+        [ ROUTING_IP, "-4", "rule", "add", "fwmark", router_mask, "table", table, "priority", "105" ],
         "Failed to create IPv4 marking rule for router traffic. Aborted."))
         return false;
 
@@ -1434,13 +1446,13 @@ function ensure_tproxy_route_rule(table, mark, rt_tables_path) {
     // as a martian source. The main table answers it instead. Rerouting what the router
     // itself sends is a lookup from lo as well, which is why it carries its own mark.
     if (!ensure_ip_rule(() => source_check_rule4_present(mark),
-        [ "ip", "-4", "rule", "add", "iif", "lo", "fwmark", mask, "lookup", "main", "priority", SOURCE_CHECK_PRIORITY ],
+        [ ROUTING_IP, "-4", "rule", "add", "iif", "lo", "fwmark", mask, "lookup", "main", "priority", SOURCE_CHECK_PRIORITY ],
         "Failed to create the IPv4 source-check routing rule. Aborted."))
         return false;
 
     if (IPV6_TPROXY_ENABLED && !tproxy_marking_rule6_present(table, mark)) {
         log_debug("Creating IPv6 TPROXY marking rule");
-        if (!run_args([ "ip", "-6", "rule", "add", "fwmark", mask, "table", table, "priority", "105" ]) && !tproxy_marking_rule6_present(table, mark)) {
+        if (!run_args([ ROUTING_IP, "-6", "rule", "add", "fwmark", mask, "table", table, "priority", "105" ]) && !tproxy_marking_rule6_present(table, mark)) {
             log_fatal("Failed to create IPv6 marking rule. Aborted.");
             return false;
         }
@@ -1451,7 +1463,7 @@ function ensure_tproxy_route_rule(table, mark, rt_tables_path) {
 
     // IPv6 has no source check of its own, so it needs no source-check rule.
     if (IPV6_TPROXY_ENABLED && !ensure_ip_rule(() => tproxy_marking_rule6_present(table, ROUTER_MARK),
-        [ "ip", "-6", "rule", "add", "fwmark", router_mask, "table", table, "priority", "105" ],
+        [ ROUTING_IP, "-6", "rule", "add", "fwmark", router_mask, "table", table, "priority", "105" ],
         "Failed to create IPv6 marking rule for router traffic. Aborted."))
         return false;
 
@@ -1459,11 +1471,14 @@ function ensure_tproxy_route_rule(table, mark, rt_tables_path) {
 }
 
 function remove_tproxy_routing(table, mark, rt_tables_path) {
+    if (!check_routing_ip())
+        return false;
+
     let registry = route_table_registry(rt_tables_path || RT_TABLES_FILE);
     let id = route_table_id(registry, table);
-    let rules4 = command_output_quiet_from_args([ "ip", "-4", "rule", "list" ]);
+    let rules4 = command_output_quiet_from_args([ ROUTING_IP, "-4", "rule", "list" ]);
     let ok = !has_source_check_rule_text(rules4, mark) ||
-        run_args([ "ip", "-4", "rule", "del", "from", "all", "iif", "lo", "fwmark", mark + "/" + mark,
+        run_args([ ROUTING_IP, "-4", "rule", "del", "from", "all", "iif", "lo", "fwmark", mark + "/" + mark,
             "lookup", "main", "priority", SOURCE_CHECK_PRIORITY ]);
     if (id == "") {
         if (legacy_shared_table(registry, table))
@@ -1472,13 +1487,13 @@ function remove_tproxy_routing(table, mark, rt_tables_path) {
     }
 
     for (let family in [ "-4", "-6" ]) {
-        let rules = family == "-4" ? rules4 : command_output_quiet_from_args([ "ip", family, "rule", "list" ]);
+        let rules = family == "-4" ? rules4 : command_output_quiet_from_args([ ROUTING_IP, family, "rule", "list" ]);
         if (!remove_tproxy_marking_rules(family, rules, table, table, mark))
             ok = false;
 
         let route = family == "-4" ? "0.0.0.0/0" : "::/0";
         let present = family == "-4" ? tproxy_route4_present(table) : tproxy_route6_present(table);
-        if (present && !run_args([ "ip", family, "route", "del", "local", route, "dev", "lo", "table", table ]))
+        if (present && !run_args([ ROUTING_IP, family, "route", "del", "local", route, "dev", "lo", "table", table ]))
             ok = false;
     }
     return ok;
