@@ -3207,7 +3207,7 @@ msgstr ""
 msgid "Services outside interception"
 msgstr ""
 
-msgid "Selected OpenWrt services use their existing routes for connections to real IP addresses. FakeIP destinations are handled by Xrust. Services need a dedicated cgroup. LAN devices follow Forkop rules."
+msgid "Exclusions apply to real IPs. Xrust handles FakeIP. A dedicated cgroup is required."
 msgstr ""
 
 msgid "Unable to read the OpenWrt service list."

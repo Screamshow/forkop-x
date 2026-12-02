@@ -940,7 +940,7 @@ function createSettingsContent(section) {
     form.MultiValue,
     "bypass_services",
     _("Services outside interception"),
-    _("Selected OpenWrt services use their existing routes for connections to real IP addresses. FakeIP destinations are handled by Xrust. Services need a dedicated cgroup. LAN devices follow Forkop rules."),
+    _("Exclusions apply to real IPs. Xrust handles FakeIP. A dedicated cgroup is required."),
   );
   o.rmempty = true;
   const loadBypassServices = o.load;

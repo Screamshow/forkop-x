@@ -2325,8 +2325,8 @@ msgstr "Exit Node ожидает одобрения. Включите Exit Node 
 msgid "Services outside interception"
 msgstr "Службы вне перехвата"
 
-msgid "Selected OpenWrt services use their existing routes for connections to real IP addresses. FakeIP destinations are handled by Xrust. Services need a dedicated cgroup. LAN devices follow Forkop rules."
-msgstr "Выбранные службы OpenWrt используют свои маршруты для соединений с реальными IP-адресами. Адреса FakeIP обрабатывает Xrust. Для службы нужна отдельная cgroup. Трафик устройств в локальной сети идёт по правилам Forkop."
+msgid "Exclusions apply to real IPs. Xrust handles FakeIP. A dedicated cgroup is required."
+msgstr "Исключение действует для реальных IP. FakeIP обрабатывает Xrust. Нужна отдельная cgroup."
 
 msgid "Unable to read the OpenWrt service list."
 msgstr "Не удалось получить список служб OpenWrt."
