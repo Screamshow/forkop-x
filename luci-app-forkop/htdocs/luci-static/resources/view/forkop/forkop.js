@@ -279,6 +279,7 @@ const EntryPoint = {
     const uiCapabilities = {
       loaded: false,
       xrustTailscale: false,
+      xrustSocks5: false,
     };
     let uiCapabilitiesPromise = null;
 
@@ -298,6 +299,7 @@ const EntryPoint = {
     const updateUiCapabilities = function (data) {
       uiCapabilities.loaded = true;
       uiCapabilities.xrustTailscale = Number(data?.xrust_tailscale) === 1;
+      uiCapabilities.xrustSocks5 = Number(data?.xrust_socks5) === 1;
       setBitTorrentDirectSupported(data?.xrust_bittorrent_direct === 1);
       applyUiCapabilities();
 
@@ -391,7 +393,7 @@ const EntryPoint = {
       _("Add a section"),
     );
     section.configureSectionSection(rulesSection);
-    section.createSectionContent(rulesSection);
+    section.createSectionContent(rulesSection, loadUiCapabilities);
 
     const settingsSection = forkopMap.section(
       form.TypedSection,

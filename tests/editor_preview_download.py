@@ -75,6 +75,9 @@ class Handler(BaseHTTPRequestHandler):
                 "# This comment does not terminate the sequence.\n"
                 "  - {name: B, type: vless, server: b.test, port: 443, uuid: 12345678-1234-1234-1234-123456789abc}\n"
             ).encode()
+        elif self.path == "/socks5":
+            body = (b"socks5://127.0.0.1:1080#Unauthenticated\n"
+                    b"socks5://fixture:password@127.0.0.1:1081#Authenticated\n")
         else:
             tag = "Replacement server" if self.path == "/pending" else "Working server"
             body = json.dumps({"outbounds": [{"type": "vless", "tag": tag,
@@ -200,6 +203,26 @@ with tempfile.TemporaryDirectory(prefix="forkop-preview-test-") as temp:
         assert list(preview_root.iterdir()) == [], "editor left private download files behind"
         _, direct = download("direct", f"http://127.0.0.1:{port}/direct")
         assert "error" not in direct, direct
+        _, unsupported_socks = download("socks5-old-core", f"http://127.0.0.1:{port}/socks5")
+        assert unsupported_socks.get("error"), unsupported_socks
+        old_version_command = xrust.read_text()
+        xrust.write_text(old_version_command + "printf 'Features: outbound.socks5\\n'\n")
+        try:
+            path, socks_profile = download("socks5", f"http://127.0.0.1:{port}/socks5")
+            assert "error" not in socks_profile, socks_profile
+            nodes = json.loads(path.with_suffix(".json").read_text())["outbounds"]
+            assert [(node["tag"], node.get("username"), node.get("password")) for node in nodes] == [
+                ("Unauthenticated", None, None), ("Authenticated", "fixture", "password")]
+            (preview_root / (preview_id + ".json")).write_text(json.dumps({
+                "section": "draft", "sources": [{"url": f"http://127.0.0.1:{port}/socks5"}]}))
+            result = subprocess.run(["ucode", "-L", str(lib), str(LIB / "subscription/editor.uc"),
+                                     "preview", preview_id],
+                                    env=dict(env, FORKOP_EDITOR_STATE_DIR=str(preview_root)),
+                                    capture_output=True, text=True, check=True, timeout=90)
+            catalogue = json.loads(result.stdout)
+            assert set(catalogue.get("names", {}).values()) == {"Unauthenticated", "Authenticated"}, catalogue
+        finally:
+            xrust.write_text(old_version_command)
         _, compressed = download("gzip", f"http://127.0.0.1:{port}/gzip")
         yaml_path, yaml_profile = download("yaml", f"http://127.0.0.1:{port}/yaml-comment")
         assert not yaml_profile.get("error"), yaml_profile

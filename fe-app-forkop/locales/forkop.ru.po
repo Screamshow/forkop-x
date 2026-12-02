@@ -1982,11 +1982,17 @@ msgstr "Посмотреть логи"
 msgid "Visible name of this section"
 msgstr "Видимое имя этой секции"
 
-msgid "vless://, vmess://, ss://, trojan://, hy2/hysteria2:// links"
-msgstr "ссылки vless://, vmess://, ss://, trojan://, hy2/hysteria2://"
+msgid "vless://, vmess://, ss://, trojan://, hy2/hysteria2://, socks5:// links"
+msgstr "Ссылки vless://, vmess://, ss://, trojan://, hy2/hysteria2://, socks5://"
 
 msgid "SOCKS proxy links are unavailable with the Forkop Xrust client"
 msgstr "Клиент Xrust в Forkop не поддерживает прокси-ссылки SOCKS"
+
+msgid "SOCKS5 requires both a username and password of 1–255 bytes each, or no credentials"
+msgstr "Укажите имя пользователя и пароль длиной от 1 до 255 байт каждый или оставьте ссылку SOCKS5 без авторизации"
+
+msgid "Invalid SOCKS5 URL: unsupported transport options"
+msgstr "Неверная ссылка SOCKS5: неподдерживаемые параметры транспорта"
 
 msgid "Waiting for TorrServer"
 msgstr "Ожидание TorrServer"

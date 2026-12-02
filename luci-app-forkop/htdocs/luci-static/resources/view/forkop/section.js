@@ -5177,7 +5177,37 @@ function writeDnsRulesetReferences(section_id, values) {
   uci.unset(UCI_PACKAGE, section_id, RULE_SET_ITEM_SETTINGS_KEY);
 }
 
-function createSectionContent(section) {
+function configureConnectionUrl(option, loadUiCapabilities) {
+  let socks5Supported = false;
+  const load = option.load;
+  option.load = async function (section_id) {
+    const [value, capabilities] = await Promise.all([
+      load.call(this, section_id),
+      loadUiCapabilities(),
+    ]);
+    socks5Supported = capabilities?.xrustSocks5 === true;
+    return value;
+  };
+  option.validate = function (section_id, value) {
+    const url = value?.trim();
+    if (!url) return true;
+
+    if (
+      /^socks(?:4a?|5)?:\/\//i.test(url) &&
+      (!/^socks5:\/\//i.test(url) || !socks5Supported)
+    ) {
+      if (normalizeOptionValues(this.cfgvalue(section_id)).includes(url)) {
+        return true;
+      }
+      return _("SOCKS proxy links are unavailable with the Forkop Xrust client");
+    }
+
+    const validation = main.validateProxyUrl(url);
+    return validation.valid ? true : validation.message;
+  };
+}
+
+function createSectionContent(section, loadUiCapabilities) {
   let o;
 
   section.tab("settings", _("Settings"));
@@ -5450,24 +5480,14 @@ function createSectionContent(section) {
     "selector_proxy_links",
     _("Connection URL"),
     _(
-      "vless://, vmess://, ss://, trojan://, hy2/hysteria2:// links",
+      "vless://, vmess://, ss://, trojan://, hy2/hysteria2://, socks5:// links",
     ),
   );
   o.depends("action", "connection");
   preserveConnectionSources(o);
   o.rmempty = true;
   o.modalonly = true;
-  o.validate = function (_section_id, value) {
-    if (!value || value.length === 0) {
-      return true;
-    }
-
-    if (/^socks(?:4a?|5)?:\/\//i.test(value.trim())) {
-      return _("SOCKS proxy links are unavailable with the Forkop Xrust client");
-    }
-    const validation = main.validateProxyUrl(value);
-    return validation.valid ? true : validation.message;
-  };
+  configureConnectionUrl(o, loadUiCapabilities);
   o.onchange = function (_event, section_id) {
     refreshDashboardFilterChoiceWidgets(section_id);
   };

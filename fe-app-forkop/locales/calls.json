@@ -4667,17 +4667,32 @@
     ]
   },
   {
-    "call": "vless://, vmess://, ss://, trojan://, hy2/hysteria2:// links",
-    "key": "vless://, vmess://, ss://, trojan://, hy2/hysteria2:// links",
+    "call": "vless://, vmess://, ss://, trojan://, hy2/hysteria2://, socks5:// links",
+    "key": "vless://, vmess://, ss://, trojan://, hy2/hysteria2://, socks5:// links",
     "places": [
-      "../luci-app-forkop/htdocs/luci-static/resources/view/forkop/section.js:5413"
+      "../luci-app-forkop/htdocs/luci-static/resources/view/forkop/section.js:5482"
     ]
   },
   {
     "call": "SOCKS proxy links are unavailable with the Forkop Xrust client",
     "key": "SOCKS proxy links are unavailable with the Forkop Xrust client",
     "places": [
-      "../luci-app-forkop/htdocs/luci-static/resources/view/forkop/section.js:5426"
+      "../luci-app-forkop/htdocs/luci-static/resources/view/forkop/section.js:5202"
+    ]
+  },
+  {
+    "call": "SOCKS5 requires both a username and password of 1–255 bytes each, or no credentials",
+    "key": "SOCKS5 requires both a username and password of 1–255 bytes each, or no credentials",
+    "places": [
+      "src/validators/validateSocksUrl.ts:104"
+    ]
+  },
+  {
+    "call": "Invalid SOCKS5 URL: unsupported transport options",
+    "key": "Invalid SOCKS5 URL: unsupported transport options",
+    "places": [
+      "src/validators/validateSocksUrl.ts:67",
+      "src/validators/validateSocksUrl.ts:77"
     ]
   },
   {

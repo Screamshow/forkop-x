@@ -1,6 +1,6 @@
 // ucode -L LIB tests/subscription_protocol_compatibility.uc WORK LIB [RUST_X_BINARY]
-// Xrust is built without vmess, shadowsocks and socks outbounds, and only
-// builds declaring the outbound.trojan feature include the Trojan client.
+// Exercise old profiles without SOCKS5 alongside the outbound.trojan client
+// capability. The SOCKS5-enabled profiles are covered by socks_uri_auth.sh.
 let fs=require("fs"), parser=require("subscription.parser"), work=ARGV[0], lib=ARGV[1], rust_binary=ARGV[2];
 function expect(ok,why){if(!ok)die(why+"\n");}
 function write(path,value){expect(fs.writefile(path,sprintf("%J",value))!=null,"write fixture");}

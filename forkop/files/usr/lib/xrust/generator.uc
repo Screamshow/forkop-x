@@ -41,6 +41,7 @@ let runtime_ruleset_folder = runtime_constants.TMP_RULESET_FOLDER;
 let runtime_supports_xhttp = true;
 let runtime_supports_native_tunnels = false;
 let runtime_supports_trojan = true;
+let runtime_supports_socks5 = false;
 let runtime_supports_vless_encryption = true;
 let runtime_skipped_protocol_outbounds = {};
 let runtime_prunable_outbounds = {};
@@ -746,7 +747,7 @@ function adapt_xray_options_for_core(outbound) {
 
 // Mirrors the outbound types rejected by the Xrust profile without the
 // legacy-protocols build feature (xrust core-config validate()). Newer Xrust
-// builds declare their Trojan client with the outbound.trojan feature.
+// builds explicitly advertise supported outbound clients.
 const RUST_X_EXCLUDED_OUTBOUND_TYPES = {
     naive: true, vmess: true, trojan: true, shadowsocks: true, tuic: true,
     anytls: true, snell: true, shadowtls: true, fptn: true, openvpn: true,
@@ -760,6 +761,8 @@ function outbound_excluded_protocol(outbound) {
     if (constants.FORKOP_LITE && (t == "masque" || t == "tailscale"))
         return t;
     if (t == "trojan" && runtime_supports_trojan)
+        return "";
+    if (t == "socks" && runtime_supports_socks5)
         return "";
     return RUST_X_EXCLUDED_OUTBOUND_TYPES[t] ? t : "";
 }
@@ -855,6 +858,9 @@ function ensure_explicit_outbound_supported(outbound, source, name) {
     let excluded = outbound_excluded_protocol(outbound);
     if (excluded != "")
         runtime_generate_unsupported(as_string(source) + " '" + as_string(name) + "' uses protocol " + excluded + ", which is not included in Xrust; remove it or use a " + (runtime_supports_trojan ? "VLESS, Trojan" : "VLESS") + " or Hysteria2 connection");
+    let socks_options = subscription_parser.unsupported_socks_options(outbound);
+    if (socks_options != "")
+        runtime_generate_unsupported(as_string(source) + " '" + as_string(name) + "' " + socks_options);
     let encryption = outbound_unsupported_vless_encryption(outbound);
     if (encryption != "")
         runtime_generate_unsupported(as_string(source) + " '" + as_string(name) + "' uses VLESS encryption " + encryption + ", which Xrust does not support; use a link with encryption=none");
@@ -901,7 +907,17 @@ function warn_skipped_subscription_outbound(section_name, outbound, reason) {
         subscription_outbound_display_name(outbound), " (", reason, ")\n");
 }
 
-function compatible_subscription_outbounds(outbounds, section_name) {
+function outbound_detour_tag_for_section(section) {
+    if (!bool_option(section, "outbound_detour_enabled", false))
+        return "";
+
+    let detour_section = option(section, "outbound_detour_section", "");
+    return detour_section == "" ? "" : outbound_tag(detour_section);
+}
+
+function compatible_subscription_outbounds(outbounds, section) {
+    let section_name = section[".name"];
+    let section_detour = outbound_detour_tag_for_section(section);
     let source_refs = subscription_reference_set(outbounds);
     let retained = [];
     for (let outbound in array_or_empty(outbounds)) {
@@ -911,6 +927,14 @@ function compatible_subscription_outbounds(outbounds, section_name) {
         if (excluded != "") {
             warn_skipped_subscription_outbound(section_name, outbound, "protocol " + excluded + " is not included in Xrust");
             remember_skipped_protocol_outbound(section_name, excluded);
+            continue;
+        }
+        let socks_options = subscription_parser.unsupported_socks_options(outbound);
+        if (socks_options == "" && section_detour != "" && lc(as_string(outbound.type)) == "socks")
+            socks_options = "requires a SOCKS5 detour, which Xrust does not support";
+        if (socks_options != "") {
+            warn_skipped_subscription_outbound(section_name, outbound, socks_options);
+            remember_skipped_protocol_outbound(section_name, "socks options");
             continue;
         }
         let encryption = outbound_unsupported_vless_encryption(outbound);
@@ -1035,7 +1059,8 @@ function copy_subscription_outbound(outbound, new_tag) {
     for (let key, value in outbound) {
         if (key != "tag" && key != "remark" && key != "share_link" &&
             key != "__forkop_hidden" && key != "__forkop_allow_group" &&
-            key != "__forkop_description" && key != "__forkop_filter_names")
+            key != "__forkop_description" && key != "__forkop_filter_names" &&
+            key != "__forkop_socks_transport_checked")
             copy[key] = value;
     }
     if (as_string(copy.type || "") == "hysteria2" &&
@@ -1193,7 +1218,7 @@ function add_subscription_source_with_state(config, section, source_index, sourc
         if (reportable_skipped_subscription_type(t))
             skipped[t] = (skipped[t] || 0) + 1;
     }
-    let outbounds = compatible_subscription_outbounds(source_outbounds, section_name);
+    let outbounds = compatible_subscription_outbounds(source_outbounds, section);
 
     if (show_metadata !== false)
         runtime_subscription.merge_source_metadata(state, section_name, source_section, source_index, source_entry);
@@ -1889,14 +1914,6 @@ function add_proxy_selector(config, section, selector_tags, urltest_candidate_ta
     });
 }
 
-function outbound_detour_tag_for_section(section) {
-    if (!bool_option(section, "outbound_detour_enabled", false))
-        return "";
-
-    let detour_section = option(section, "outbound_detour_section", "");
-    return detour_section == "" ? "" : outbound_tag(detour_section);
-}
-
 function apply_section_detour_to_connection_outbounds(config, start_index, detour_tag) {
     if (detour_tag == "")
         return;
@@ -1915,8 +1932,12 @@ function apply_section_detour_to_connection_outbounds(config, start_index, detou
             continue;
 
         // Preserve subscription chains: only their terminal dial outbound receives the section detour.
-        if (as_string(outbound.detour || "") == "")
+        if (as_string(outbound.detour || "") == "") {
+            if (outbound_type == "socks")
+                runtime_generate_unsupported("outbound '" + as_string(outbound.tag) +
+                    "' requires a SOCKS5 detour, which Xrust does not support");
             outbound.detour = detour_tag;
+        }
     }
 }
 
@@ -3754,7 +3775,7 @@ function enabled_sections(deferred_sections) {
     return result;
 }
 
-function generate_config(output_path, service_address, mwan3_active, supports_xhttp, deferred_sections, core_version, supports_trojan, supports_bittorrent_direct, supports_vless_encryption, xray_features) {
+function generate_config(output_path, service_address, mwan3_active, supports_xhttp, deferred_sections, core_version, supports_trojan, supports_bittorrent_direct, supports_vless_encryption, xray_features, supports_socks5) {
     // Provenance and UI metadata belong to this candidate, never the live cache.
     runtime_subscription.set_section_cache_dir(output_path + ".section-cache");
     runtime_prunable_outbounds = {};
@@ -3767,6 +3788,7 @@ function generate_config(output_path, service_address, mwan3_active, supports_xh
     runtime_supports_native_tunnels = build != "" &&
         (int(version_parts[0]) > 0 || int(version_parts[1]) > 0 || int(version_parts[2]) >= 36);
     runtime_supports_trojan = cli_bool(supports_trojan);
+    runtime_supports_socks5 = cli_bool(supports_socks5);
     runtime_supports_vless_encryption = cli_bool(supports_vless_encryption);
     runtime_xray_client_features = split(as_string(xray_features), ",");
     runtime_supports_xhttp = supports_xhttp == null || as_string(supports_xhttp) == ""
@@ -3855,11 +3877,11 @@ function generate_config(output_path, service_address, mwan3_active, supports_xh
     }
 }
 
-function generate_config_fixture(fixture_path, output_path, service_address, mwan3_active, supports_xhttp, deferred_sections, core_version, supports_trojan, supports_bittorrent_direct, supports_vless_encryption, xray_features) {
+function generate_config_fixture(fixture_path, output_path, service_address, mwan3_active, supports_xhttp, deferred_sections, core_version, supports_trojan, supports_bittorrent_direct, supports_vless_encryption, xray_features, supports_socks5) {
     use_fixture_cursor(fixture_path);
     runtime_subscription.set_section_cache_dir(output_path + ".section-cache");
     runtime_ruleset_folder = output_path + ".rulesets";
-    generate_config(output_path, service_address, mwan3_active, supports_xhttp, deferred_sections, core_version, supports_trojan, supports_bittorrent_direct, supports_vless_encryption, xray_features);
+    generate_config(output_path, service_address, mwan3_active, supports_xhttp, deferred_sections, core_version, supports_trojan, supports_bittorrent_direct, supports_vless_encryption, xray_features, supports_socks5);
 }
 
 function stdin_contains(needle) {
@@ -3901,9 +3923,9 @@ function service_route_check_section_fixture() {
 let mode = ARGV[0] || "";
 
 if (mode == "generate-config")
-    generate_config(ARGV[1], ARGV[2], ARGV[3], ARGV[4], ARGV[5] || "", ARGV[6] || "", ARGV[7] || "", ARGV[8] || "0", ARGV[9] || "0", ARGV[10] || "");
+    generate_config(ARGV[1], ARGV[2], ARGV[3], ARGV[4], ARGV[5] || "", ARGV[6] || "", ARGV[7] || "", ARGV[8] || "0", ARGV[9] || "0", ARGV[10] || "", ARGV[11] || "0");
 else if (mode == "generate-config-fixture")
-    generate_config_fixture(ARGV[1], ARGV[2], ARGV[3], ARGV[4], ARGV[5], ARGV[6] || "", ARGV[7] || "", ARGV[8] || "", ARGV[9] || "0", ARGV[10] || "0", ARGV[11] || "");
+    generate_config_fixture(ARGV[1], ARGV[2], ARGV[3], ARGV[4], ARGV[5], ARGV[6] || "", ARGV[7] || "", ARGV[8] || "", ARGV[9] || "0", ARGV[10] || "0", ARGV[11] || "", ARGV[12] || "0");
 else if (mode == "stdin-contains")
     exit(stdin_contains(ARGV[1]) ? 0 : 1);
 else if (mode == "csv-to-json-array")

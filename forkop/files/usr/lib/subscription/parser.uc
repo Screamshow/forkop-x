@@ -6,6 +6,7 @@ let common = require("core.common");
 let core_url = require("core.url");
 
 const DECODED_SUBSCRIPTION_MAX_BYTES = 16 * 1024 * 1024;
+const SOCKS_TRANSPORT_CHECK_VERSION = 2;
 
 function as_string(value) {
     return value == null ? "" : "" + value;
@@ -722,10 +723,13 @@ function parse_url(url) {
     let host_port = parse_host_port(hostport, core_url.default_port(url));
     return {
         scheme: scheme,
+        has_userinfo: at_pos >= 0,
         raw_userinfo: raw_userinfo,
         userinfo: userinfo,
         host: host_port[0] || "",
         port: host_port[1],
+        path: slash_pos >= 0 ? substr(rest, slash_pos) : "",
+        raw_query: query,
         query: parse_query(query),
         fragment: fragment
     };
@@ -1061,8 +1065,37 @@ function process_trojan(raw, url) {
     return outbound;
 }
 
+const SOCKS_PLAIN_QUERY_VALUES = {
+    security: ["none"],
+    tls: ["0", "false", "no", "off"],
+    type: ["tcp", "raw", "none"],
+    transport: ["tcp", "raw", "none"],
+    network: ["tcp", "raw", "none"],
+    headertype: ["none"],
+    detour: [],
+    dialerproxy: [],
+    "dialer-proxy": [],
+    proxysettings: [],
+    finalmask: []
+};
+
+function socks_plain_query(query) {
+    for (let pair in split(query, "&")) {
+        let equals = index(pair, "=");
+        if (equals < 0)
+            continue;
+        let key = lc(urldecode(substr(pair, 0, equals)));
+        let value = lc(trim(urldecode(substr(pair, equals + 1))));
+        if (value != "" && exists(SOCKS_PLAIN_QUERY_VALUES, key) &&
+            index(SOCKS_PLAIN_QUERY_VALUES[key], value) < 0)
+            return false;
+    }
+    return true;
+}
+
 function process_socks(raw, url) {
-    if (url.host == "" || !valid_port(url.port))
+    if (url.host == "" || !valid_port(url.port) ||
+        (url.path != "" && url.path != "/") || !socks_plain_query(url.raw_query))
         return null;
 
     let username = "", password = "";
@@ -1072,6 +1105,8 @@ function process_socks(raw, url) {
         if (colon >= 0)
             password = core_url.decode(substr(url.raw_userinfo, colon + 1), true);
     }
+    if (url.has_userinfo && username == "" && password == "")
+        return null;
 
     let outbound = {
         type: "socks",
@@ -1088,6 +1123,29 @@ function process_socks(raw, url) {
     if (password != "")
         outbound.password = password;
     return outbound;
+}
+
+function unsupported_socks_options(outbound) {
+    if (type(outbound) != "object" || lc(as_string(outbound.type)) != "socks")
+        return "";
+    if (outbound.__forkop_socks_transport_checked === false)
+        return "has unverified SOCKS5 transport options; refresh its subscription";
+    if (outbound.version != null && outbound.version !== "" && outbound.version !== "5")
+        return "requires SOCKS version 5 in Xrust";
+    if (type(outbound.server) != "string" || trim(outbound.server) == "" ||
+        type(outbound.server_port) != "int" || !valid_port(outbound.server_port))
+        return "requires a valid SOCKS5 server address and port";
+    let username = outbound.username ?? "";
+    let password = outbound.password ?? "";
+    if (type(username) != "string" || type(password) != "string" ||
+        (username == "") != (password == "") || length(username) > 255 || length(password) > 255)
+        return "requires both a SOCKS5 username and password of 1–255 bytes each, or no credentials";
+    if (as_string(outbound.detour) != "")
+        return "requires a SOCKS5 detour, which Xrust does not support";
+    if (outbound.network != null || outbound.tls != null ||
+        outbound.transport != null || outbound.udp_over_tcp != null)
+        return "requires SOCKS5 transport options that Xrust does not support";
+    return "";
 }
 
 function is_shadowsocks_userinfo_format(value) {
@@ -1760,7 +1818,13 @@ function parse_clash_record(record) {
         return outbound;
     }
     if (proxy_type == "socks5" || proxy_type == "socks") {
-        let outbound = { type: "socks", tag: name, server: server, server_port: port, version: "5" };
+        if (is_true(options.tls))
+            return null;
+        let outbound = { type: "socks", tag: name, server: server, server_port: port, version: "5",
+            __forkop_socks_transport_checked: SOCKS_TRANSPORT_CHECK_VERSION };
+        let detour = trim(record["dialer-proxy"]);
+        if (detour != "")
+            outbound.detour = detour;
         if (as_string(record.username) != "")
             outbound.username = as_string(record.username);
         if (as_string(record.password) != "")
@@ -2577,8 +2641,39 @@ function convert_xray_vless(outbound, tag) {
     return result;
 }
 
+function xray_outbound_detour(outbound) {
+    let stream = object_or_empty(outbound.streamSettings);
+    let sockopt = object_or_empty(stream.sockopt);
+    if (as_string(sockopt.dialerProxy || "") != "")
+        return as_string(sockopt.dialerProxy);
+
+    sockopt = object_or_empty(outbound.sockopt);
+    let detour = as_string(sockopt.dialerProxy || "");
+    if (detour == "" && lc(as_string(outbound.protocol)) == "socks")
+        return trim(object_or_empty(outbound.proxySettings).tag);
+    return detour;
+}
+
 function convert_xray_socks(outbound, tag) {
-    let server_config = xray_first_array_object(object_or_empty(outbound.settings).servers);
+    let stream = object_or_empty(outbound.streamSettings);
+    let security = lc(as_string(stream.security));
+    let network = lc(as_string(stream.method || stream.network));
+    let raw = object_or_empty(stream.rawSettings || stream.tcpSettings);
+    let header = lc(as_string(object_or_empty(raw.header).type));
+    let masks = object_or_empty(stream.finalmask);
+    if ((security != "" && security != "none") ||
+        (network != "" && network != "raw" && network != "tcp") ||
+        (header != "" && header != "none") ||
+        length(array_or_empty(masks.tcp)) || length(array_or_empty(masks.udp)))
+        return null;
+    let settings = object_or_empty(outbound.settings);
+    let flat = settings.address != null;
+    let servers = array_or_empty(settings.servers);
+    if (!flat && length(servers) != 1)
+        return null;
+    let server_config = flat ? settings : object_or_empty(servers[0]);
+    if (!flat && length(array_or_empty(server_config.users)) > 1)
+        return null;
     let server = as_string(server_config.address || "");
     let port = xray_valid_port_value(server_config.port);
     if (server == "" || port == null)
@@ -2589,10 +2684,15 @@ function convert_xray_socks(outbound, tag) {
         tag: tag,
         server: server,
         server_port: port,
-        version: "5"
+        version: "5",
+        __forkop_socks_transport_checked: SOCKS_TRANSPORT_CHECK_VERSION
     };
 
-    let user = xray_first_array_object(server_config.users);
+    // Keep an unresolved SOCKS detour for the compatibility filter, too.
+    let detour = xray_outbound_detour(outbound);
+    if (detour != "")
+        result.detour = detour;
+    let user = flat ? settings : xray_first_array_object(server_config.users);
     if (as_string(user.user || "") != "")
         result.username = as_string(user.user);
     if (as_string(user.pass || user.password || "") != "")
@@ -2669,16 +2769,6 @@ function convert_xray_outbound(outbound, tag) {
 
 function xray_outbound_supported(outbound) {
     return convert_xray_outbound(outbound, "probe") != null;
-}
-
-function xray_outbound_detour(outbound) {
-    let stream = object_or_empty(outbound.streamSettings);
-    let sockopt = object_or_empty(stream.sockopt);
-    if (as_string(sockopt.dialerProxy || "") != "")
-        return as_string(sockopt.dialerProxy);
-
-    sockopt = object_or_empty(outbound.sockopt);
-    return as_string(sockopt.dialerProxy || "");
 }
 
 function xray_supported_source_tags(source_outbounds) {
@@ -3147,6 +3237,19 @@ function repair_cached_outbounds(outbounds) {
     return outbounds;
 }
 
+function check_cached_socks_transport(outbounds, format) {
+    for (let outbound in outbounds) {
+        if (lc(as_string(outbound?.type)) != "socks" ||
+            outbound.__forkop_socks_transport_checked === SOCKS_TRANSPORT_CHECK_VERSION)
+            continue;
+        // The real URI retains the provider's options. Older structured
+        // imports may have discarded them before creating a share link.
+        let parsed = format == "uri-list" ? parse_share_link(as_string(outbound.share_link)) : null;
+        if (!same_link_endpoint(parsed, outbound))
+            outbound.__forkop_socks_transport_checked = false;
+    }
+}
+
 function repair_cached_subscription_file(path, subscription) {
     if (subscription == null)
         subscription = read_json_file(path);
@@ -3198,6 +3301,8 @@ function normalize_sing_box_json_outbounds(candidates) {
     for (let outbound in candidates) {
         if (type(outbound) != "object")
             continue;
+        if (outbound.type == "socks")
+            outbound.__forkop_socks_transport_checked = SOCKS_TRANSPORT_CHECK_VERSION;
         outbound = normalize_sing_box_hysteria2_outbound(outbound);
         push(outbounds, normalize_sing_box_xhttp_transport(outbound));
     }
@@ -3552,6 +3657,8 @@ function module_exports() {
     return {
         parse_subscription_source_entry,
         parse_share_link,
+        unsupported_socks_options,
+        check_cached_socks_transport,
         add_certificate_pins,
         add_xray_tls_verification,
         parse_hysteria2_server_ports,
