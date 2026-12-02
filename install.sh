@@ -3793,8 +3793,8 @@ check_edition() {
     local package
     if [ "$FORKOP_EDITION" = lite ]; then
         case "$(read_openwrt_release_value DISTRIB_ARCH)" in
-            aarch64|aarch64_generic|aarch64_cortex-a53|aarch64_cortex-a73|x86_64|mipsel_24kc) ;;
-            *) fail "Forkop X Lite supports ARM64, x86_64 and mipsel_24kc on OpenWrt" ;;
+            aarch64|aarch64_generic|aarch64_cortex-a53|aarch64_cortex-a73|x86_64|mipsel_24kc|arm_cortex-a9_vfpv3-d16) ;;
+            *) fail "Forkop X Lite supports ARM64, x86_64, mipsel_24kc and arm_cortex-a9_vfpv3-d16 on OpenWrt" ;;
         esac
         for package in forkop luci-app-forkop luci-i18n-forkop-ru rust-x "$LEGACY_BACKEND_PACKAGE"; do
             if pkg_is_installed "$package"; then

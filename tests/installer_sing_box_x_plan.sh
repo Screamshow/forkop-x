@@ -69,8 +69,8 @@ choice x 2.0.0-canary.1 x
 choice "" 2.4.4 ""
 echo 'Installer core choice by release: OK'
 
-# Rockchip and MIPS require their exact package architecture for both formats.
-for arch in aarch64_generic mipsel_24kc; do
+# Rockchip, MIPS and Cortex-A9 require exact package architecture for both formats.
+for arch in aarch64_generic mipsel_24kc arm_cortex-a9_vfpv3-d16; do
   for format in apk ipk; do
     sed -e "s/aarch64_cortex-a53/$arch/g" -e "s/\"apk\"/\"$format\"/g" -e "s/[.]apk/.$format/g" "$work/rust-x.json" > "$work/platform.json"
     if [ "$format" = ipk ]; then sed -i 's/-r1_/-1_/g' "$work/platform.json"; fi
@@ -116,6 +116,7 @@ fi
 sed -e '/^main "\$@"$/d' -e "s@/usr/bin/forkop@$work/forkop@g" \
   -e "s@/etc/rc.d/S98forkop-upgrade-recovery@$work/recovery-hook@g" "$ROOT/install.sh" > "$work/installer.sh"
 . "$work/installer.sh"
+acquire_installer_claim() { :; }
 TMP_DIR="$work"
 MIRROR_BASE_URL=https://mirror.51343.ru
 FORKOP_XRUST_VERSION=0.0.26

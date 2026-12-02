@@ -953,7 +953,9 @@ function capability_flags() {
         xrust_tailscale: !constants.FORKOP_LITE && info != null &&
             match(info.tags, /(^|[,: \t])with_tailscale([, \t]|$)/) != null ? 1 : 0,
         xrust_bittorrent_direct: info != null &&
-            match(info.features, /(^|[, \t])sniff[.]bittorrent-extended([, \t]|$)/) != null ? 1 : 0
+            match(info.features, /(^|[, \t])sniff[.]bittorrent-extended([, \t]|$)/) != null ? 1 : 0,
+        xrust_socks5: info != null &&
+            match(info.features, /(^|[, \t])outbound[.]socks5([, \t]|$)/) != null ? 1 : 0
     };
 }
 

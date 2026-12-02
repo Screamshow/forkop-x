@@ -26,7 +26,7 @@ export function validateProxyUrl(url: string): ValidationResult {
     return validateTrojanUrl(trimmedUrl);
   }
 
-  if (/^socks(4|4a|5):\/\//.test(trimmedUrl)) {
+  if (/^socks(4|4a|5):\/\//i.test(trimmedUrl)) {
     return validateSocksUrl(trimmedUrl);
   }
 

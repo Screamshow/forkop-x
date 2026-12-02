@@ -748,7 +748,7 @@ function init_config(populate_nft, caches_prepared, no_refresh, prepared_deferre
     }
 
     // This invocation cannot change the installed core; use one capability
-    // snapshot for both generator arguments instead of executing version twice.
+    // snapshot for the generator arguments.
     let version_output = xrust_version_output();
     let core_version = xrust.version_from_output(version_output);
     if (core_version == "") {
@@ -771,7 +771,8 @@ function init_config(populate_nft, caches_prepared, no_refresh, prepared_deferre
             xrust.has_feature(version_output, "outbound.trojan") ? "1" : "0",
             xrust.has_feature(version_output, "sniff.bittorrent-extended") ? "1" : "0",
             xrust.has_feature(version_output, "outbound.vless.encryption") ? "1" : "0",
-            join(",", xrust.xray_client_features(version_output))
+            join(",", xrust.xray_client_features(version_output)),
+            xrust.has_feature(version_output, "outbound.socks5") ? "1" : "0"
         ]) + " >" + shell_quote(runtime_log) + " 2>&1"
     );
     if (SINGBOX_CONFIG_FAIL_PHASE == "generate")

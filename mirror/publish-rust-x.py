@@ -142,7 +142,7 @@ def main():
     assert m['apk_signed'] is True
     assert hashlib.sha256((source / 'forkop-apk.pem').read_bytes()).hexdigest() == m['signing_public_key_sha256']
     required = {'x86_64', 'aarch64_cortex-a53'}
-    supported = required | {'aarch64_cortex-a73', 'aarch64_generic', 'mipsel_24kc'}
+    supported = required | {'aarch64_cortex-a73', 'aarch64_generic', 'mipsel_24kc', 'arm_cortex-a9_vfpv3-d16'}
     actual = {(a['architecture'], a['format']) for a in m['assets']}
     architectures = {arch for arch, _ in actual}
     complete = {(arch, fmt) for arch in architectures for fmt in ('apk', 'ipk')}

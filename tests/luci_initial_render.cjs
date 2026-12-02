@@ -13,6 +13,7 @@ async function checkInitialRender(assetDir, { saved, supported, readonly = false
   let resolveCapabilities;
   let coreOptions;
   let bitTorrent;
+  let loadSectionCapabilities;
   const modules = [];
   const writes = [];
   const scheduled = [];
@@ -56,7 +57,11 @@ async function checkInitialRender(assetDir, { saved, supported, readonly = false
     uci: {}, view: { extend: value => value }, baseclass: { extend: value => value },
     widgets: {}, E: (_tag, _attrs, text) => ({ text, replaceChildren(...children) { this.children = children; } }),
     window: { setTimeout: fn => scheduled.push(fn) },
-    section: tab, dashboard: tab, monitoring: tab, whatsapp: tab,
+    section: {
+      configureSectionSection() {},
+      createSectionContent(_section, load) { loadSectionCapabilities = load; },
+    },
+    dashboard: tab, monitoring: tab, whatsapp: tab,
     diagnostic: tab, updates: tab,
     console,
   });
@@ -72,16 +77,71 @@ async function checkInitialRender(assetDir, { saved, supported, readonly = false
   assert.deepEqual(widget.children[0], { value: saved ?? '0', readonly: true });
   scheduled[0]();
   const capabilities = coreOptions.waitForLogWatcherStart();
+  assert.equal(loadSectionCapabilities(), capabilities, 'the section modal reuses the pending capability request');
   assert.equal(calls, 1, 'capability probe starts in background');
   bitTorrent.write('settings', '0');
   bitTorrent.remove('settings');
   assert.deepEqual(writes, [], 'saving during capability detection preserves UCI');
 
-  resolveCapabilities({ success: true, data: { xrust_tailscale: 1, xrust_bittorrent_direct: supported ? 1 : 0 } });
+  resolveCapabilities({ success: true, data: {
+    xrust_tailscale: 1, xrust_bittorrent_direct: supported ? 1 : 0, xrust_socks5: supported ? 1 : 0,
+  } });
   assert.equal((await capabilities).xrustTailscale, true);
+  assert.equal((await capabilities).xrustSocks5, supported);
   assert.deepEqual(widget.children[0], { value: saved ?? (supported ? '1' : '0'), readonly: !supported || readonly });
   bitTorrent.write('settings', '0');
   assert.deepEqual(writes, supported && !readonly ? ['0'] : []);
+}
+
+async function checkManualSocks5Connection(assetDir) {
+  const extendable = { extend(values) { return Object.assign(Object.create(this), values); } };
+  const context = vm.createContext({
+    baseclass: extendable,
+    ui: { DynamicList: extendable, Dropdown: extendable },
+    form: { DynamicList: extendable, MultiValue: extendable },
+    TextEncoder, URL, URLSearchParams, console, structuredClone,
+    document: {
+      documentElement: { lang: 'en' },
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    },
+    MutationObserver: class { observe() {} },
+    uci: {}, fs: {},
+  });
+  context.main = loadLuciEntry(dir, 'main', context);
+  const rules = loadLuciEntry(assetDir, 'section', context);
+  const open = 'socks5://127.0.0.1:1080';
+  const auth = 'socks5://u+%3A:p%2F%40%23@[::1]:1080#Label';
+  const done = new Error('Configured the connection URL field');
+  const stored = [open];
+  let option;
+  let resolveCapabilities;
+  const capabilities = new Promise(resolve => { resolveCapabilities = resolve; });
+  const section = {
+    tab() {},
+    taboption(_tab, _type, name, _label, description) {
+      if (option) throw done;
+      const field = {
+        description, load: () => stored, cfgvalue: () => stored,
+        depends() {}, value() {}, remove() {},
+      };
+      if (name === 'selector_proxy_links') option = field;
+      return field;
+    },
+  };
+  assert.throws(() => rules.createSectionContent(section, () => capabilities), error => error === done);
+  assert.equal(option.modalonly, true);
+  assert.match(option.description, /socks5:\/\//);
+  assert.equal(option.validate('rule', open), true, 'preserve an existing URL while the capability is unknown');
+  assert.notEqual(option.validate('rule', auth), true, 'reject a new URL until the core advertises SOCKS5');
+  const loading = option.load('rule');
+  resolveCapabilities({ xrustSocks5: true });
+  assert.deepEqual(await loading, stored);
+  for (const url of [open, auth]) assert.equal(option.validate('rule', url), true);
+  for (const url of ['socks4://127.0.0.1:1080', 'socks5://user@127.0.0.1:1080',
+    'socks5://user:@127.0.0.1:1080', 'socks5://127.0.0.1:1080?security=tls']) {
+    assert.notEqual(option.validate('rule', url), true);
+  }
 }
 
 function checkDownloadChoices() {
@@ -254,10 +314,11 @@ function checkEditorScroll() {
     await checkInitialRender(assetDir, { saved: '1', supported: false });
     await checkInitialRender(assetDir, { supported: true, readonly: true });
     await checkInitialRender(assetDir, { supported: true, lite: true });
+    await checkManualSocks5Connection(assetDir);
     await checkTailscaleStatusOrder(assetDir);
   }
   checkDownloadChoices();
   checkEditorScroll();
   checkRussianCatalog();
-  console.log('Initial rendering with stalled RPC, BitTorrent Direct and live download choices: PASS');
+  console.log('Initial rendering with stalled RPC, SOCKS5 connection URLs, BitTorrent Direct and live download choices: PASS');
 })().catch(error => { console.error(error); process.exitCode = 1; });

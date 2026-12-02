@@ -18,7 +18,7 @@ class RustCatalogTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
 
-    def release(self, version, beam=False, generic=False, mips=False):
+    def release(self, version, beam=False, generic=False, mips=False, armv7=False):
         folder = self.root / 'releases' / version
         folder.mkdir(parents=True)
         assets = []
@@ -27,6 +27,8 @@ class RustCatalogTests(unittest.TestCase):
             architectures += ('aarch64_generic',)
         if mips:
             architectures += ('mipsel_24kc',)
+        if armv7:
+            architectures += ('arm_cortex-a9_vfpv3-d16',)
         for arch in architectures:
             for fmt in ('apk', 'ipk'):
                 revision = 'r1' if fmt == 'apk' else '1'
@@ -76,8 +78,8 @@ class RustCatalogTests(unittest.TestCase):
         self.assertIn('mipsel_24kc', entries[0]['architectures'])
         self.assertNotIn('mipsel_24kc', entries[1]['architectures'])
 
-    def test_publish_generic_and_mips_pairs_and_keep_historical_archives(self):
-        source, assets = self.release('0.0.29', beam=True, generic=True, mips=True)
+    def test_publish_architecture_pairs_and_keep_historical_archives(self):
+        source, assets = self.release('0.0.29', beam=True, generic=True, mips=True, armv7=True)
         public_key = b'public test key'
         (source / 'forkop-apk.pem').write_bytes(public_key)
         for asset in assets:
@@ -92,10 +94,11 @@ class RustCatalogTests(unittest.TestCase):
         with patch('sys.argv', ['publish-rust-x.py', str(source), str(destination), '--latest']):
             publisher.main()
         latest = json.loads((destination / 'latest.json').read_text())
-        self.assertEqual(len(latest['assets']), 10)
+        self.assertEqual(len(latest['assets']), 12)
         catalog = json.loads((destination / 'releases.json').read_text())
         self.assertIn('aarch64_generic', catalog['releases'][0]['architectures'])
         self.assertIn('mipsel_24kc', catalog['releases'][0]['architectures'])
+        self.assertIn('arm_cortex-a9_vfpv3-d16', catalog['releases'][0]['architectures'])
         # Re-running the publisher is idempotent; changing an archived package fails.
         with patch('sys.argv', ['publish-rust-x.py', str(source), str(destination), '--latest']):
             publisher.main()

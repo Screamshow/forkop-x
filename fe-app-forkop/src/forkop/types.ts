@@ -428,6 +428,7 @@ export namespace Forkop {
 
   export interface GetUiCapabilities {
     xrust_tailscale: 0 | 1;
+    xrust_socks5?: 0 | 1;
   }
 
   export type ServiceAction = 'start' | 'stop' | 'restart' | 'reload';

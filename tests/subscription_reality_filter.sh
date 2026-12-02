@@ -14,6 +14,41 @@ ucode -e 'let v=json(require("fs").readfile(ARGV[0])); assert(v.skipped==2 && le
 printf '%s\n' "$base&pbk=bad#Broken" > "$WORK/invalid"
 if normalize "$WORK/invalid" "$WORK/out"; then exit 1; fi
 [ ! -e "$WORK/out" ]
+
+reality="$base&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+printf '%s\n' "$reality&sid=abc#Odd" "$reality&sid=abXZ#NonHex" \
+    "$reality&sid=001122334455667788#TooLong" "$reality&sid=0123456789aBcDeF#Valid" \
+    "$reality#Omitted" "$reality&sid=#Empty" > "$WORK/short-ids"
+normalize "$WORK/short-ids" "$WORK/out"
+ucode -e '
+let v=json(require("fs").readfile(ARGV[0]));
+assert(v.skipped==3 && length(v.outbounds)==3);
+assert(v.outbounds[0].tag=="Valid" && v.outbounds[0].tls.reality.short_id=="0123456789aBcDeF");
+assert(v.outbounds[1].tag=="Omitted" && v.outbounds[2].tag=="Empty");
+' "$WORK/out"
+printf '%s\n' "$reality&sid=abc#Odd" > "$WORK/invalid-short-id"
+if normalize "$WORK/invalid-short-id" "$WORK/out"; then exit 1; fi
+[ ! -e "$WORK/out" ]
+
+cat > "$WORK/reality-json" <<'JSON'
+{"outbounds":[
+ {"type":"vless","tag":"ordinary-tls","server":"node.example","server_port":443,"uuid":"00000000-0000-4000-8000-000000000001","tls":{"enabled":true,"reality":{"public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","short_id":"abc"}}},
+ {"type":"vless","tag":"tls-disabled","server":"node.example","server_port":443,"uuid":"00000000-0000-4000-8000-000000000001","tls":{"enabled":false,"reality":{"enabled":true,"public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","short_id":"abc"}}},
+ {"type":"vless","tag":"broken","server":"node.example","server_port":443,"uuid":"00000000-0000-4000-8000-000000000001","tls":{"enabled":true,"reality":{"enabled":true,"public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","short_id":"abc"}}},
+ {"type":"vless","tag":"split-broken","server":"node.example","server_port":443,"uuid":"00000000-0000-4000-8000-000000000001","transport":{"type":"xhttp","mode":"packet-up","download_settings":{"server":"down.example","server_port":443,"transport":{"type":"xhttp"},"tls":{"reality":{"enabled":true,"public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","short_id":"abc"}}}}},
+ {"type":"selector","tag":"provider","outbounds":["broken","split-broken","ordinary-tls"],"default":"broken"}
+]}
+JSON
+normalize "$WORK/reality-json" "$WORK/out"
+ucode -e '
+let v=json(require("fs").readfile(ARGV[0]));
+assert(v.skipped==2 && length(v.outbounds)==3);
+assert(v.outbounds[0].tag=="ordinary-tls" && v.outbounds[1].tag=="tls-disabled");
+let group=v.outbounds[2];
+assert(group.tag=="provider" && group.default==null &&
+    length(group.outbounds)==1 && group.outbounds[0]=="ordinary-tls");
+' "$WORK/out"
+
 printf '%s\n' '{"outbounds":[{"tag":"broken","type":"vless","detour":"relay","tls":{"reality":{"public_key":"bad"}}},{"tag":"relay","type":"vless","server":"relay.example","uuid":"00000000-0000-4000-8000-000000000001"}]}' > "$WORK/invalid-chain"
 if normalize "$WORK/invalid-chain" "$WORK/out"; then exit 1; fi
 [ ! -e "$WORK/out" ]

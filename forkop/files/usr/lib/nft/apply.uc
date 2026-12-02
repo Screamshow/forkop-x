@@ -832,7 +832,9 @@ function nft_create_runtime_base(table, localv4_set, common_set, port_set, ip_po
         !nft_add_rule(table, "mangle_output", [ "jump", "priority_output_rules" ]))
         return false;
 
-    if (arg_bool(exclude_ntp) && !nft_insert_rule(table, "mangle", [ "udp", "dport", "123", "return" ]))
+    if (arg_bool(exclude_ntp) &&
+        (!nft_insert_rule(table, "mangle", [ "udp", "dport", "123", "return" ]) ||
+         !nft_insert_rule(table, "mangle_output", [ "udp", "dport", "123", "return" ])))
         return false;
 
     return true;

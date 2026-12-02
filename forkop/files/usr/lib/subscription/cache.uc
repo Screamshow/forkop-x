@@ -447,16 +447,19 @@ function command_output_from_args(args) {
     return command_output(command_from_args(args));
 }
 
-let xrust_subscription_user_agent;
+let xrust_subscription_version_output;
+
+function installed_subscription_version_output() {
+    if (xrust_subscription_version_output == null)
+        xrust_subscription_version_output = fs.access(xrust.PATH, "x")
+            ? command_output_from_args([ xrust.PATH, "version" ])
+            : "";
+    return xrust_subscription_version_output;
+}
 
 function installed_subscription_user_agent() {
-    if (xrust_subscription_user_agent == null) {
-        let version = fs.access(xrust.PATH, "x")
-            ? xrust.version_from_output(command_output_from_args([ xrust.PATH, "version" ]))
-            : "";
-        xrust_subscription_user_agent = version != "" ? "xrust/OpenWrt (" + version + ")" : SUBSCRIPTION_USER_AGENT;
-    }
-    return xrust_subscription_user_agent;
+    let version = xrust.version_from_output(installed_subscription_version_output());
+    return version != "" ? "xrust/OpenWrt (" + version + ")" : SUBSCRIPTION_USER_AGENT;
 }
 
 function command_success_from_args(args) {
@@ -1367,6 +1370,10 @@ function subscription_has_proxy_candidates(value) {
             return true;
         if ((outbound.type == "hysteria2" || outbound.type == "trojan") &&
             trim(as_string(outbound.password)) != "")
+            return true;
+        if (outbound.type == "socks" &&
+            xrust.has_feature(installed_subscription_version_output(), "outbound.socks5") &&
+            subscription_parser().unsupported_socks_options(outbound) == "")
             return true;
     }
     return false;

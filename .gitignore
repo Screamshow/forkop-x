@@ -24,6 +24,7 @@ ops/deployed-nginx/
 !/tests/lite_backend.sh
 !/tests/lite_yacd_cleanup.sh
 !/tests/lite_installer.sh
+!/tests/armv7_package_selection.sh
 !/tests/forkop_upgrade_recovery.sh
 !/tests/vless_encryption_capabilities.sh
 !/tests/subscription_recovery.uc

@@ -77,6 +77,8 @@ expect_rejected 25.12.5 0
 expect_native_fallback 24.10.4 0 ramips/mt7621 mipsel_24kc
 expect_native_fallback 24.10.4 0 mediatek/filogic mipsel_24kc
 expect_native_fallback 25.12.5 1 x86/64 x86_64
+expect_native_fallback 24.10.4 0 mvebu/cortexa9 arm_cortex-a9_vfpv3-d16
+expect_native_fallback 25.12.5 1 mvebu/cortexa9 arm_cortex-a9_vfpv3-d16
 
 # Beam WRT numbers its own releases; any of them, on either channel and
 # after a reinstall with a different build revision, must be accepted.

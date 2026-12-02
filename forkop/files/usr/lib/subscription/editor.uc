@@ -85,7 +85,8 @@ let flags = map([ 'transport.xhttp', 'outbound.trojan', 'sniff.bittorrent-extend
     feature => xrust.has_feature(version_output, feature) ? '1' : '0');
 let features = xrust.xray_client_features(version_output);
 cmd += join(' ', map([ dir+'/fixture.json', dir+'/candidate.json', '127.0.0.1', '0',
-    flags[0], '', version, flags[1], flags[2], flags[3], join(',', features) ], q));
+    flags[0], '', version, flags[1], flags[2], flags[3], join(',', features),
+    xrust.has_feature(version_output, 'outbound.socks5') ? '1' : '0' ], q));
 if (system(cmd+' >'+q(dir+'/generate.log')+' 2>&1') != 0) fail('Cannot build subscription catalogue');
 let state = json(fs.readfile(dir+'/candidate.json.section-cache/editor.json') || '{}');
 let metadata = state.outboundMetadata || {};
