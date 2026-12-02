@@ -461,17 +461,31 @@ function reality_public_key_valid(value) {
     return match(as_string(value), /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/) != null;
 }
 
-function subscription_reality_valid(outbound) {
-    let reality = outbound?.tls?.reality;
-    return type(reality) != "object" || reality.enabled === false || reality_public_key_valid(reality.public_key);
+function reality_short_id_valid(reality) {
+    let short_id = reality?.short_id;
+    return reality?.enabled !== true || type(short_id) != "string" ||
+        (length(short_id) <= 16 && length(short_id) % 2 == 0 &&
+            match(short_id, /[^0-9a-fA-F]/) == null);
 }
 
-function validate_subscription_value(value) {
+function subscription_reality_valid(outbound, check_short_id) {
+    let reality = outbound?.tls?.reality;
+    if (type(reality) == "object" && reality.enabled !== false && !reality_public_key_valid(reality.public_key))
+        return false;
+
+    if (!check_short_id)
+        return true;
+    let transport = outbound?.transport;
+    return (outbound?.tls?.enabled !== true || reality_short_id_valid(reality)) &&
+        (transport?.type != "xhttp" || reality_short_id_valid(transport.download_settings?.tls?.reality));
+}
+
+function validate_subscription_value(value, check_short_id) {
     if (type(value) != "object" || type(value.outbounds) != "array" || length(value.outbounds) == 0)
         return false;
 
     for (let outbound in value.outbounds) {
-        if (!subscription_reality_valid(outbound))
+        if (!subscription_reality_valid(outbound, check_short_id))
             return false;
     }
 
@@ -3519,7 +3533,7 @@ function discard_invalid_reality_outbounds(outbounds) {
         let outbound = outbounds[i], tag = sing_box_outbound_tag(outbound);
         if (tag != "")
             available[tag] = (available[tag] || 0) + 1;
-        if (!subscription_reality_valid(outbound))
+        if (!subscription_reality_valid(outbound, true))
             push(queue, i);
         if (outbound.detour) {
             detours[outbound.detour] ||= [];
@@ -3590,7 +3604,8 @@ function normalize_content_value(input_file, output_file) {
         return null;
 
     let value = read_json_file(output_file);
-    if (validate_subscription_value(value)) return value;
+    // Filter new downloads without invalidating existing last-working caches.
+    if (validate_subscription_value(value, true)) return value;
     if (type(value?.outbounds) != "array") return null;
     let valid = discard_invalid_reality_outbounds(value.outbounds);
     if (!length(valid)) {
