@@ -44,6 +44,13 @@ OpenWrt SNAPSHOT и 25.12-SNAPSHOT поддерживаются условно.
 
 ❗️ Важные нюансы:
 - Сторонние подписки поддерживаются, но корректная работа не гарантируется
-- User-Agent INCY/(версия Forkop X) для подписок, фоллбек на sing-box sing-box/1.14.2
+
+**User-Agent для подписок** (в порядке запроса)
+
+- `xrust/OpenWrt (<версия Xrust>)`
+- `INCY/<версия Forkop X>`
+- `sing-box/1.14.2`
+
+**Форматы подписок** — список ссылок (обычный текст или Base64), Xray JSON (`xray_json`), sing-box JSON и Clash YAML.
 
 Телеграмм чат https://t.me/Flint_2/37459
