@@ -78,11 +78,11 @@ class LiteReleaseTests(unittest.TestCase):
 
     def test_extended_core_packages_and_architecture_pairing(self):
         app = self.make_app('3.2.0')
-        self.make_core(signer.LITE_EXTENDED_ARCHES)
-        verified = self.verify(app, expected_apks=8)
+        self.make_core(signer.LITE_ARMV7_ARCHES)
+        verified = self.verify(app, expected_apks=9)
         publisher.publish_locked(app, self.core, self.root, verified)
         core = json.loads((self.root / 'lite/rust-x/releases/0.0.53/manifest.json').read_text())
-        self.assertEqual({asset['architecture'] for asset in core['assets']}, signer.LITE_EXTENDED_ARCHES)
+        self.assertEqual({asset['architecture'] for asset in core['assets']}, signer.LITE_ARMV7_ARCHES)
         manifest = json.loads((self.core / 'openwrt-manifest.json').read_text())
         manifest['assets'].pop()
         with self.assertRaisesRegex(ValueError, 'Incomplete'):
