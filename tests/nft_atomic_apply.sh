@@ -13,6 +13,11 @@ cat >"$WORK_DIR/bin/nft" <<'EOF_NFT'
 #!/bin/sh
 printf '%s\n' "$*" >>"$NFT_ATOMIC_LOG"
 [ -n "${NFT_ATOMIC_CAPTURE:-}" ] && [ "$1" = "-f" ] && cat "$2" >>"$NFT_ATOMIC_CAPTURE"
+if [ "$1" = "-f" ] && [ -n "${NFT_ATOMIC_INCLUDED:-}" ] &&
+   grep -Fxq 'include "/proc/self/fd/3"' "$2"; then
+    cat <&3 >"$NFT_ATOMIC_INCLUDED" || exit 1
+    [ "${NFT_ATOMIC_REJECT_AUGMENTED:-0}" = "0" ] || exit 1
+fi
 [ "${NFT_ATOMIC_FAIL:-}" = "$1 $2" ] && exit 1
 [ "$1" = "list" ] && exit 1
 exit 0
@@ -37,6 +42,36 @@ PATH="$WORK_DIR/bin:$PATH" NFT_ATOMIC_LOG="$WORK_DIR/nft.log" \
 [ "$(wc -l <"$WORK_DIR/nft.log")" -eq 2 ] || fail "candidate was not applied as one check/apply pair"
 grep -Fxq -- "-c -f $WORK_DIR/candidate.nft" "$WORK_DIR/nft.log" || fail "candidate syntax check missing"
 grep -Fxq -- "-f $WORK_DIR/candidate.nft" "$WORK_DIR/nft.log" || fail "candidate apply missing"
+
+mkdir -p "$WORK_DIR/modules/service"
+cat >"$WORK_DIR/modules/service/bypass.uc" <<'EOF_BYPASS'
+return {
+    CHAIN: "service_bypass",
+    candidate_rules: (table) => 'add rule inet ' + table + ' service_bypass socket cgroupv2 level 3 "services/telemt/instance1" counter accept comment "telemt:123"\n'
+};
+EOF_BYPASS
+
+for reject in 0 1; do
+  : >"$WORK_DIR/nft.log"
+  : >"$WORK_DIR/augmented.nft"
+  : >"$WORK_DIR/included.nft"
+  PATH="$WORK_DIR/bin:$PATH" NFT_ATOMIC_LOG="$WORK_DIR/nft.log" \
+    NFT_ATOMIC_CAPTURE="$WORK_DIR/augmented.nft" NFT_ATOMIC_INCLUDED="$WORK_DIR/included.nft" \
+    NFT_ATOMIC_REJECT_AUGMENTED="$reject" \
+    ucode -L "$WORK_DIR/modules" -L "$FORKOP_LIB" "$NFT_UC" \
+      nft-apply-candidate-batch "$WORK_DIR/candidate.nft" ForkopTable ||
+    fail "applying candidate with optional service rules failed"
+  cmp -s "$WORK_DIR/candidate.nft" "$WORK_DIR/included.nft" ||
+    fail "augmented transaction did not include the unchanged base candidate"
+  grep -Fq 'add rule inet ForkopTable service_bypass socket cgroupv2 level 3 "services/telemt/instance1"' \
+    "$WORK_DIR/augmented.nft" || fail "augmented transaction omitted the service rule"
+  [ "$(wc -l <"$WORK_DIR/nft.log")" -eq "$((2 + reject))" ] ||
+    fail "unexpected transaction count after service rule attempt"
+  if [ "$reject" = 1 ]; then
+    [ "$(tail -n 1 "$WORK_DIR/nft.log")" = "-f $WORK_DIR/candidate.nft" ] ||
+      fail "failed service rule attempt did not fall back to the base candidate"
+  fi
+done
 
 : >"$WORK_DIR/nft.log"
 if PATH="$WORK_DIR/bin:$PATH" NFT_ATOMIC_LOG="$WORK_DIR/nft.log" FORKOP_NFT_CANDIDATE_FAIL_PHASE=prepare \

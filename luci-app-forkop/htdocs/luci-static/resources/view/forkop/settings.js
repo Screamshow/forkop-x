@@ -937,6 +937,89 @@ function createSettingsContent(section) {
   o.rmempty = false;
 
   o = section.option(
+    form.MultiValue,
+    "bypass_services",
+    _("Services outside interception"),
+    _("Selected OpenWrt services use their existing routes for connections to real IP addresses. FakeIP destinations are handled by Xrust. Services need a dedicated cgroup. LAN devices follow Forkop rules."),
+  );
+  o.rmempty = true;
+  const loadBypassServices = o.load;
+  const renderBypassServices = o.renderWidget;
+  let bypassSupport;
+  o.load = async function (sectionId) {
+    const saved = await loadBypassServices.call(this, sectionId);
+    this.keylist = [];
+    this.vallist = [];
+    bypassSupport = undefined;
+    let services = [];
+    try {
+      const result = await (main.isReadOnlyForkopView?.()
+        ? main.readForkopStatus("service_bypass_status")
+        : fs.exec("/usr/bin/forkop", ["service_bypass_status"]));
+      if (result.code !== 0) throw new Error("service_bypass_status");
+      const state = JSON.parse(result.stdout);
+      if (!Array.isArray(state?.services)) throw new Error("service_bypass_status");
+      services = state.services;
+      bypassSupport = state.support;
+    } catch (_error) {
+      bypassSupport = "unknown";
+    }
+    const labels = {
+      active: _("Active"),
+      missing: _("Service unavailable"),
+      pending: _("Waiting for interception rules"),
+      shared: _("No dedicated cgroup"),
+      stopped: _("Stopped"),
+    };
+    for (const { name, state } of services) {
+      this.value(name, labels[state] ? "%s (%s)".format(name, labels[state]) : name);
+    }
+    for (const name of L.toArray(saved)) {
+      if (!this.keylist.includes(name)) this.value(name);
+    }
+    return saved;
+  };
+  o.renderWidget = function (...args) {
+    const field = renderBypassServices.apply(this, args);
+    if (bypassSupport === "ready") return field;
+
+    const messages = {
+      missing: _("Service exclusions require the optional kmod-nft-socket package."),
+      unavailable: _("This firmware does not expose dedicated service cgroups."),
+      unknown: _("Unable to read the OpenWrt service list."),
+    };
+    const notice = E("div", { class: "cbi-value-description" }, messages[bypassSupport]);
+    if (bypassSupport !== "missing" || this.map.readonly || main.isReadOnlyForkopView?.()) {
+      return E("div", {}, [field, notice]);
+    }
+
+    const install = E("button", { type: "button", class: "btn cbi-button" },
+      _("Install kernel support"));
+    install.addEventListener("click", async () => {
+      install.disabled = true;
+      notice.textContent = _("Installing kernel support for service exclusions…");
+      try {
+        const start = await main.ForkopShellMethods.componentActionStart("service_bypass", "install");
+        if (!start.success) throw new Error();
+        const result = await main.ForkopShellMethods.waitComponentActionJob(start.data.job_id);
+        if (!result.success || !result.data.success) {
+          const message = result.data?.message === "Could not refresh the OpenWrt package indexes"
+            ? _("Could not refresh the OpenWrt package indexes.")
+            : "";
+          throw new Error(message);
+        }
+        bypassSupport = "ready";
+        install.remove();
+        notice.textContent = _("Kernel support for service exclusions is ready.");
+      } catch (error) {
+        notice.textContent = error?.message || _("Failed to install kernel support for service exclusions.");
+        install.disabled = false;
+      }
+    });
+    return E("div", {}, [field, notice, install]);
+  };
+
+  o = section.option(
     form.Flag,
     "exclude_ntp",
     _("Exclude NTP"),

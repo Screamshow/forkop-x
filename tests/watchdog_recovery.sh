@@ -10,6 +10,9 @@ trap 'rm -rf "$WORK"' EXIT
     cat <<'UC'
 const GRACE_SECONDS = 0, FAILURE_SECONDS = 2, INTERVAL_SECONDS = 1, UPDATE_CHECK_INTERVAL_SECONDS = 60;
 const BIN_PATH = "forkop";
+const CONFIG_NAME = "forkop";
+let uci = { reload: () => true };
+let service_bypass = { selected: () => [], reconcile: () => true };
 let now = 0, kind, guarded, recoveries, commands;
 function clock(monotonic) { return [now, 0]; }
 function active() { return true; }

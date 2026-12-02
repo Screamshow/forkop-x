@@ -2485,7 +2485,7 @@ function component_action_async(component, action, version) {
         exit(1);
     }
     component = as_string(component);
-    if (!valid_component_name(component)) {
+    if (!valid_component_name(component) && !(component == "service_bypass" && action == "install")) {
         component_job_json_response(false, "", "Unknown component");
         exit(1);
     }

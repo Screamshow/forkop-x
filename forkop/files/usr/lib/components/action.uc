@@ -1947,6 +1947,28 @@ function set_torrserver_direct(action) {
         target_enabled, target_enabled, current_enabled == target_enabled ? 0 : 1, "", "");
 }
 
+function install_service_bypass_support(action) {
+    let bypass = require("service.bypass");
+    let support = bypass.socket_support();
+    if (support == "unavailable")
+        action_fail("service_bypass", action, "This firmware does not expose dedicated service cgroups");
+    if (support == "ready")
+        action_success("service_bypass", action, "Kernel support for service exclusions is ready");
+
+    // Refresh the kernel's package feed for opkg and after boot when APK's
+    // index cache is empty. The installer can still use an existing index.
+    let indexes_ready = ensure_repository_indexes();
+    let installed = run_logged("Installing kernel support for service exclusions", pkg_install_name_command("kmod-nft-socket"));
+    if (installed) {
+        command_success_from_args([ "modprobe", "nft_socket" ]);
+        if (bypass.socket_support() == "ready")
+            action_success("service_bypass", action, "Kernel support for service exclusions is ready", "", "", 1);
+    }
+    if (!indexes_ready && !installed)
+        action_fail("service_bypass", action, "Could not refresh the OpenWrt package indexes");
+    action_fail("service_bypass", action, "This firmware does not provide usable kmod-nft-socket support");
+}
+
 function component_action(component, action, version) {
     component = as_string(component);
     action = as_string(action);
@@ -1979,6 +2001,8 @@ function component_action(component, action, version) {
         set_direct_proxy(action);
     else if (component == "torrserver_direct" && (action == "enable" || action == "disable"))
         set_torrserver_direct(action);
+    else if (component == "service_bypass" && action == "install")
+        install_service_bypass_support(action);
     else
         action_fail(component != "" ? component : "unknown", action != "" ? action : "unknown", "Unknown component action");
 }

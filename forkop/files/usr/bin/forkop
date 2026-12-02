@@ -163,6 +163,7 @@ function command_spec(command) {
         reload: [ "service/initd.uc", "reload-service", 1 ],
         dns_failover_apply: [ "service/lifecycle.uc", "dns-failover-apply", 1 ],
         provider_dns: [ "xrust/provider_dns.uc", "show", 0 ],
+        service_bypass_status: [ "service/ui.uc", "service-bypass-status", 0 ],
         restart: [ "service/initd.uc", "restart-service", 0 ],
         manual_restart: [ "service/lifecycle.uc", "manual-restart", 0 ],
         enable: [ "service/lifecycle.uc", "enable", 0 ],

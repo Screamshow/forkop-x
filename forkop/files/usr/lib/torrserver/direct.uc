@@ -2,6 +2,7 @@
 
 let fs = require("fs");
 let uci = require("core.uci");
+let cgroups = require("core.service_cgroup");
 
 const CONFIG_NAME = getenv("FORKOP_CONFIG_NAME") || "forkop";
 const TABLE = "ForkopTorrServerDirect";
@@ -27,7 +28,6 @@ function command_output(args) {
     let status = pipe.close();
     return status == 0 && data != null ? text(data) : "";
 }
-function read(path) { let value = fs.readfile(path); return value == null ? "" : text(value); }
 function is_torrserver_executable(path) {
     return match(lc(text(path)), /\/torrserver([_.-][a-z0-9_.-]+)?( \(deleted\))?$/) != null;
 }
@@ -36,46 +36,13 @@ function numeric_pid(path) {
     let pid = length(parts) > 2 ? parts[2] : "";
     return match(pid, /^[0-9]+$/) != null ? pid : "";
 }
-function process_cgroup(pid) {
-    for (let line in split(read("/proc/" + pid + "/cgroup"), "\n")) {
-        let match_value = match(line, /^[0-9]+::(\/.+)$/);
-        if (match_value != null) return match_value[1];
-    }
-    return "";
-}
-function valid_cgroup(path) {
-    if (match(path, /^\/[A-Za-z0-9_.@:-]+(\/[A-Za-z0-9_.@:-]+)+$/) == null)
-        return false;
-    return path != "/services" && path != "/system.slice" && path != "/user.slice";
-}
-function dedicated_cgroup(path) {
-    let pending = [ "/sys/fs/cgroup" + path ];
-    let found = false;
-    while (length(pending)) {
-        let group = pop(pending);
-        let pids = fs.readfile(group + "/cgroup.procs");
-        let entries = fs.lsdir(group);
-        if (pids == null || entries == null) return false;
-        for (let pid in split(trim(pids), /[\r\n]+/)) {
-            if (pid == "") continue;
-            if (!match(pid, /^[0-9]+$/) || !is_torrserver_executable(fs.readlink("/proc/" + pid + "/exe")))
-                return false;
-            found = true;
-        }
-        // nft's cgroup level also matches descendants of this exact group.
-        for (let entry in entries)
-            if (entry != "." && entry != ".." && fs.lstat(group + "/" + entry)?.type == "directory")
-                push(pending, group + "/" + entry);
-    }
-    return found;
-}
 function discover() {
     let found = { running: 0, available: 0, pid: "", cgroup: "" };
     for (let executable in fs.glob("/proc/[0-9]*/exe") || []) {
         let pid = numeric_pid(executable);
         if (pid == "" || !is_torrserver_executable(fs.readlink(executable))) continue;
-        let path = process_cgroup(pid);
-        if (valid_cgroup(path) && dedicated_cgroup(path))
+        let path = cgroups.process_cgroup(pid);
+        if (cgroups.dedicated_cgroup(path, (member) => is_torrserver_executable(fs.readlink("/proc/" + member + "/exe"))))
             return { running: 1, available: 1, pid, cgroup: path };
         if (!found.running)
             found = { running: 1, available: 0, pid, cgroup: path };

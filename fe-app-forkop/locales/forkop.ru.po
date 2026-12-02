@@ -2320,3 +2320,48 @@ msgstr "). В панели Routerich откройте «Маршруты» у э
 
 msgid "Exit Node: awaiting approval. Enable Exit Node for this router in the Routerich panel."
 msgstr "Exit Node ожидает одобрения. Включите Exit Node у этого роутера в панели Routerich."
+
+
+msgid "Services outside interception"
+msgstr "Службы вне перехвата"
+
+msgid "Selected OpenWrt services use their existing routes for connections to real IP addresses. FakeIP destinations are handled by Xrust. Services need a dedicated cgroup. LAN devices follow Forkop rules."
+msgstr "Выбранные службы OpenWrt используют свои маршруты для соединений с реальными IP-адресами. Адреса FakeIP обрабатывает Xrust. Для службы нужна отдельная cgroup. Трафик устройств в локальной сети идёт по правилам Forkop."
+
+msgid "Unable to read the OpenWrt service list."
+msgstr "Не удалось получить список служб OpenWrt."
+
+msgid "Service unavailable"
+msgstr "Служба недоступна"
+
+msgid "Waiting for interception rules"
+msgstr "Ожидает применения правил"
+
+msgid "No dedicated cgroup"
+msgstr "Нет отдельной cgroup"
+
+msgid "Stopped"
+msgstr "Остановлена"
+
+
+msgid "Service exclusions require the optional kmod-nft-socket package."
+msgstr "Для исключений служб нужен дополнительный пакет kmod-nft-socket."
+
+msgid "This firmware does not expose dedicated service cgroups."
+msgstr "Эта прошивка не предоставляет отдельные cgroup для служб."
+
+msgid "Install kernel support"
+msgstr "Установить модуль ядра"
+
+msgid "Installing kernel support for service exclusions…"
+msgstr "Установка модуля ядра для исключений служб…"
+
+msgid "Kernel support for service exclusions is ready."
+msgstr "Модуль ядра для исключений служб готов к работе."
+
+msgid "Failed to install kernel support for service exclusions."
+msgstr "Не удалось установить модуль ядра для исключений служб."
+
+
+msgid "Could not refresh the OpenWrt package indexes."
+msgstr "Не удалось обновить списки пакетов OpenWrt."

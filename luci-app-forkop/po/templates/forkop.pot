@@ -3202,3 +3202,48 @@ msgstr ""
 
 msgid "DNS server used to resolve upstream DNS and proxy hostnames directly through WAN. Enter an IPv4 or IPv6 address of a server that supports the selected protocol."
 msgstr ""
+
+
+msgid "Services outside interception"
+msgstr ""
+
+msgid "Selected OpenWrt services use their existing routes for connections to real IP addresses. FakeIP destinations are handled by Xrust. Services need a dedicated cgroup. LAN devices follow Forkop rules."
+msgstr ""
+
+msgid "Unable to read the OpenWrt service list."
+msgstr ""
+
+msgid "Service unavailable"
+msgstr ""
+
+msgid "Waiting for interception rules"
+msgstr ""
+
+msgid "No dedicated cgroup"
+msgstr ""
+
+msgid "Stopped"
+msgstr ""
+
+
+msgid "Service exclusions require the optional kmod-nft-socket package."
+msgstr ""
+
+msgid "This firmware does not expose dedicated service cgroups."
+msgstr ""
+
+msgid "Install kernel support"
+msgstr ""
+
+msgid "Installing kernel support for service exclusions…"
+msgstr ""
+
+msgid "Kernel support for service exclusions is ready."
+msgstr ""
+
+msgid "Failed to install kernel support for service exclusions."
+msgstr ""
+
+
+msgid "Could not refresh the OpenWrt package indexes."
+msgstr ""

@@ -1562,6 +1562,8 @@ if (mode == "ui-state-json")
     ui_state_json();
 else if (mode == "get-ui-capabilities")
     ui_capabilities_json();
+else if (mode == "service-bypass-status")
+    write_json(require("service.bypass").status());
 else if (mode == "get-ui-state")
     current_ui_state_json();
 else if (mode == "get-ui-action-state")

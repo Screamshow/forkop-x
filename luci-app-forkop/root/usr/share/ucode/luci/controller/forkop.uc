@@ -17,6 +17,7 @@ const UI_READ_COMMANDS = {
 	get_ui_state: 'get_ui_state',
 	get_xrust_status: 'get_xrust_status',
 	provider_dns: 'provider_dns',
+	service_bypass_status: 'service_bypass_status',
 	tailscale_native_status: 'tailscale_native_status'
 };
 const UI_READ_MAX_BYTES = 2097152;
