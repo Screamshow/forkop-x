@@ -3097,6 +3097,19 @@ download_xrust_archive() {
     verify_pinned_xrust_package "$archive" || fail "$label package identity is invalid"
 }
 
+check_fresh_xrust_conflicts() {
+    local core_path
+    pkg_is_installed "$FORKOP_CORE_PACKAGE" && return 0
+    for core_path in /usr/bin/xrust /usr/lib/rust-x/sing-box; do
+        if [ -e "$core_path" ] || [ -L "$core_path" ]; then
+            fail "Forkop $FORKOP_RELEASE_TAG found an existing Xrust file at $core_path without the $FORKOP_CORE_PACKAGE package. Check and move the file before retrying."
+        fi
+    done
+    if sing_box_is_present; then
+        fail "Forkop $FORKOP_RELEASE_TAG requires its Xrust package. Remove the existing standalone core first."
+    fi
+}
+
 stage_fresh_pinned_xrust() {
     set_xrust_package_identity
     if pkg_is_installed "$FORKOP_CORE_PACKAGE"; then
@@ -3104,9 +3117,6 @@ stage_fresh_pinned_xrust() {
             fail "The existing standalone Xrust installation must be $core_package_version for this Forkop release."
         CORE_PACKAGE_SPACE_KB=0
         return
-    fi
-    if sing_box_is_present || [ -e /usr/bin/xrust ] || [ -e /usr/lib/rust-x/sing-box ]; then
-        fail "Forkop $FORKOP_RELEASE_TAG requires its Xrust package. Remove the existing standalone core first."
     fi
     XRUST_PACKAGE_FILE="$TMP_DIR/${core_url##*/}"
     download_xrust_archive "$XRUST_PACKAGE_FILE" "Xrust $FORKOP_XRUST_VERSION"
@@ -3736,7 +3746,6 @@ main() {
     [ "$FORKOP_EDITION" = lite ] || detect_legacy_installation
     detect_install_mode
     decide_i18n_installation
-    select_sing_box_installation
 
     pkg_list_update || fail "Failed to update package lists"
     ensure_bootstrap_ucode_runtime
@@ -3747,6 +3756,9 @@ main() {
     if [ "$FORKOP_EDITION" = lite ]; then
         FORKOP_XRUST_REVISION="$(printf '%s' "$FORKOP_RELEASE_JSON" | install_json_ucode release-xrust-revision)" ||
             fail "Missing or invalid Xrust Lite package revision for Forkop $FORKOP_RELEASE_TAG"
+    fi
+    if [ -z "$FORKOP_XRUST_VERSION" ] || [ "$INSTALL_MODE" != clean ]; then
+        select_sing_box_installation
     fi
     if [ -n "$FORKOP_XRUST_VERSION" ]; then
         if [ "$INSTALL_MODE" != "clean" ]; then
@@ -3840,6 +3852,7 @@ install_forkop_upgrade_bridge() (
 
 install_resolved_forkop_release() {
     select_sing_box_for_release
+    [ -z "$FORKOP_XRUST_VERSION" ] || check_fresh_xrust_conflicts
     msg "Downloading Forkop X packages before making system changes"
     download_forkop_packages
     prepare_core_package_plan
