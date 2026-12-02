@@ -53,6 +53,6 @@ OpenWrt SNAPSHOT и 25.12-SNAPSHOT поддерживаются условно.
 
 **Форматы подписок**
 
-xray_json, Base64, список ссылок, sing-box JSON и Clash YAML.
+xray_json, Base64, sing-box JSON и Clash YAML.
 
 Телеграмм чат https://t.me/Flint_2/37459
