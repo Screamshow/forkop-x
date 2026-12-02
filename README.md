@@ -51,6 +51,8 @@ OpenWrt SNAPSHOT и 25.12-SNAPSHOT поддерживаются условно.
 - `INCY/<версия Forkop X>`
 - `sing-box/1.14.2`
 
-**Форматы подписок** — xray_json, Base64, список ссылок, sing-box JSON и Clash YAML.
+**Форматы подписок**
+
+xray_json, Base64, список ссылок, sing-box JSON и Clash YAML.
 
 Телеграмм чат https://t.me/Flint_2/37459
