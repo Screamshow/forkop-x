@@ -945,6 +945,7 @@ function createSettingsContent(section) {
   o.rmempty = true;
   const loadBypassServices = o.load;
   const renderBypassServices = o.renderWidget;
+  const pendingBypassLabel = _("Waiting for the rule to apply");
   let bypassSupport;
   o.load = async function (sectionId) {
     const saved = await loadBypassServices.call(this, sectionId);
@@ -967,12 +968,17 @@ function createSettingsContent(section) {
     const labels = {
       active: _("Active"),
       missing: _("Service unavailable"),
-      pending: _("Waiting for interception rules"),
+      pending: pendingBypassLabel,
       shared: _("No dedicated cgroup"),
       stopped: _("Stopped"),
     };
     for (const { name, state } of services) {
-      this.value(name, labels[state] ? "%s (%s)".format(name, labels[state]) : name);
+      if (bypassSupport === "missing" && (state === "ready" || state === "pending")) {
+        this.value(name, E("span", {}, [name, E("span", { "data-bypass-module": state },
+          " (%s)".format(_("Kernel module required")))]));
+      } else {
+        this.value(name, labels[state] ? "%s (%s)".format(name, labels[state]) : name);
+      }
     }
     for (const name of L.toArray(saved)) {
       if (!this.keylist.includes(name)) this.value(name);
@@ -984,19 +990,20 @@ function createSettingsContent(section) {
     if (bypassSupport === "ready") return field;
 
     const messages = {
-      missing: _("Service exclusions require the optional kmod-nft-socket package."),
       unavailable: _("This firmware does not expose dedicated service cgroups."),
       unknown: _("Unable to read the OpenWrt service list."),
     };
-    const notice = E("div", { class: "cbi-value-description" }, messages[bypassSupport]);
-    if (bypassSupport !== "missing" || this.map.readonly || main.isReadOnlyForkopView?.()) {
-      return E("div", {}, [field, notice]);
+    if (bypassSupport !== "missing") {
+      return E("div", {}, [field, E("div", { class: "cbi-value-description" }, messages[bypassSupport])]);
     }
+    if (this.map.readonly || main.isReadOnlyForkopView?.()) return field;
 
+    const notice = E("div", { class: "cbi-value-description", hidden: true });
     const install = E("button", { type: "button", class: "btn cbi-button" },
-      _("Install kernel support"));
+      _("Install kernel module"));
     install.addEventListener("click", async () => {
       install.disabled = true;
+      notice.hidden = false;
       notice.textContent = _("Installing kernel support for service exclusions…");
       try {
         const start = await main.ForkopShellMethods.componentActionStart("service_bypass", "install");
@@ -1009,6 +1016,17 @@ function createSettingsContent(section) {
           throw new Error(message);
         }
         bypassSupport = "ready";
+        const updateLabels = (root) => {
+          for (const label of root.querySelectorAll("[data-bypass-module]")) {
+            label.textContent = label.getAttribute("data-bypass-module") === "pending"
+              ? " (%s)".format(pendingBypassLabel) : "";
+            label.removeAttribute("data-bypass-module");
+          }
+        };
+        updateLabels(field);
+        for (const label of this.vallist) {
+          if (typeof label !== "string") updateLabels(label);
+        }
         install.remove();
         notice.textContent = _("Kernel support for service exclusions is ready.");
       } catch (error) {

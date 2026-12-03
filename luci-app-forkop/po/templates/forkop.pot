@@ -3216,7 +3216,7 @@ msgstr ""
 msgid "Service unavailable"
 msgstr ""
 
-msgid "Waiting for interception rules"
+msgid "Waiting for the rule to apply"
 msgstr ""
 
 msgid "No dedicated cgroup"
@@ -3226,13 +3226,13 @@ msgid "Stopped"
 msgstr ""
 
 
-msgid "Service exclusions require the optional kmod-nft-socket package."
+msgid "Kernel module required"
 msgstr ""
 
 msgid "This firmware does not expose dedicated service cgroups."
 msgstr ""
 
-msgid "Install kernel support"
+msgid "Install kernel module"
 msgstr ""
 
 msgid "Installing kernel support for service exclusions…"

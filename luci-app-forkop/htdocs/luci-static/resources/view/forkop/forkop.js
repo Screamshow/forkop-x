@@ -99,6 +99,56 @@ function configureForkopApplyHoldoff() {
 
 const UCI_PACKAGE = main.FORKOP_UCI_PACKAGE;
 
+function configureMultiSelectScrolling() {
+  const dropdown = ui.Dropdown?.prototype;
+  if (!dropdown?.setFocus || dropdown.forkopMultiSelectScrollingConfigured) return;
+  dropdown.forkopMultiSelectScrollingConfigured = true;
+  const setFocus = dropdown.setFocus;
+  const getScrollParent = dropdown.getScrollParent;
+  const prefix = `cbid.${UCI_PACKAGE}.`;
+  const isForkopMultiSelect = (instance, widget) =>
+    instance.options.multiple && widget.id.startsWith(prefix);
+
+  if (getScrollParent) {
+    dropdown.getScrollParent = function (widget) {
+      const parent = getScrollParent.call(this, widget);
+      if (!isForkopMultiSelect(this, widget) || "ontouchstart" in window) return parent;
+
+      // On desktop LuCI positions the menu using the scroll parent's bounds.
+      // The document body can extend well beyond the visible viewport.
+      return {
+        getBoundingClientRect() {
+          const bounds = parent.getBoundingClientRect();
+          return {
+            top: Math.max(0, bounds.top),
+            bottom: Math.min(window.innerHeight, bounds.bottom),
+          };
+        },
+      };
+    };
+  }
+
+  dropdown.setFocus = function (widget, item, scroll) {
+    if (!isForkopMultiSelect(this, widget)) {
+      return setFocus.apply(this, arguments);
+    }
+
+    if (!item || widget.hasAttribute("locked-in")) return;
+    widget.querySelectorAll(".focus").forEach((current) => current.classList.remove("focus"));
+    item.classList.add("focus");
+    const list = item.parentElement;
+    if (list?.classList.contains("dropdown")) {
+      const top = list.getBoundingClientRect().top + list.clientTop;
+      const bottom = top + list.clientHeight;
+      const row = item.getBoundingClientRect();
+      if (scroll || row.top < top) list.scrollTop += row.top - top;
+      else if (row.bottom > bottom) list.scrollTop += row.bottom - bottom;
+    }
+    // Keep focus and keyboard navigation without scrolling the page or modal.
+    item.focus({ preventScroll: true });
+  };
+}
+
 function renderSectionAdd(sectionRef, extra_class) {
   const el = form.GridSection.prototype.renderSectionAdd.apply(sectionRef, [
     extra_class,
@@ -275,6 +325,7 @@ const EntryPoint = {
 
   async render() {
     configureForkopApplyHoldoff();
+    configureMultiSelectScrolling();
     main.injectGlobalStyles();
     const uiCapabilities = {
       loaded: false,

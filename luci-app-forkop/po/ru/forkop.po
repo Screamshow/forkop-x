@@ -2334,8 +2334,8 @@ msgstr "Не удалось получить список служб OpenWrt."
 msgid "Service unavailable"
 msgstr "Служба недоступна"
 
-msgid "Waiting for interception rules"
-msgstr "Ожидает применения правил"
+msgid "Waiting for the rule to apply"
+msgstr "Ожидает применения правила"
 
 msgid "No dedicated cgroup"
 msgstr "Нет отдельной cgroup"
@@ -2344,13 +2344,13 @@ msgid "Stopped"
 msgstr "Остановлена"
 
 
-msgid "Service exclusions require the optional kmod-nft-socket package."
-msgstr "Для исключений служб нужен дополнительный пакет kmod-nft-socket."
+msgid "Kernel module required"
+msgstr "Требуется модуль ядра"
 
 msgid "This firmware does not expose dedicated service cgroups."
 msgstr "Эта прошивка не предоставляет отдельные cgroup для служб."
 
-msgid "Install kernel support"
+msgid "Install kernel module"
 msgstr "Установить модуль ядра"
 
 msgid "Installing kernel support for service exclusions…"
