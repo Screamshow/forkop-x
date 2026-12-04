@@ -216,6 +216,10 @@ function internal_flag(value) {
     return value === true || value == 1 || value == "1" || value == "true" || value == "yes";
 }
 
+function has_xray_client_feature(feature) {
+    return index(runtime_xray_client_features, feature) >= 0;
+}
+
 function subscription_group_outbound(outbound) {
     if (type(outbound) != "object")
         return false;
@@ -227,6 +231,12 @@ function subscription_urltest_group_outbound(outbound) {
     if (type(outbound) != "object")
         return false;
     return as_string(outbound.type || "") == "urltest" && internal_flag(outbound.__forkop_allow_group);
+}
+
+function native_xray_balancer(outbound) {
+    return subscription_urltest_group_outbound(outbound) && type(outbound.__forkop_xray_balancer) == "object" &&
+        has_xray_client_feature("routing.xray-balancer")
+        ? outbound.__forkop_xray_balancer : null;
 }
 
 let provider_urltest_start_seed = "";
@@ -361,6 +371,9 @@ function subscription_retained_dependencies(outbounds) {
             push(pending, outbound.detour);
         if (subscription_group_outbound(outbound))
             push(pending, ...array_or_empty(outbound.outbounds));
+        let native = native_xray_balancer(outbound);
+        if (native != null)
+            push(pending, native.fallback, native.default, ...array_or_empty(native.observatory?.outbounds));
     }
     return required;
 }
@@ -625,7 +638,9 @@ function supported_subscription_outbound(outbound) {
     let t = as_string(outbound.type);
     if (subscription_group_outbound(outbound))
         return true;
-    if (t == "direct" || t == "selector" || t == "urltest" || t == "dns" || t == "block")
+    if (t == "direct" || t == "block")
+        return has_xray_client_feature("routing.xray-balancer") && internal_flag(outbound.__forkop_xray_dependency);
+    if (t == "selector" || t == "urltest" || t == "dns")
         return false;
     return t == "vless" || t == "vmess" || t == "trojan" || t == "shadowsocks" ||
         t == "socks" || t == "hysteria2";
@@ -634,10 +649,6 @@ function supported_subscription_outbound(outbound) {
 function outbound_uses_xhttp(outbound) {
     return type(outbound) == "object" && type(outbound.transport) == "object" &&
         lc(as_string(outbound.transport.type || "")) == "xhttp";
-}
-
-function has_xray_client_feature(feature) {
-    return index(runtime_xray_client_features, feature) >= 0;
 }
 
 function unsupported_xray_tls(tls) {
@@ -895,7 +906,11 @@ function subscription_reference_available(reference, source_refs, retained_refs)
     return reference == "" || !source_refs[reference] || retained_refs[reference];
 }
 
-function subscription_group_has_retained_member(outbound, retained_refs) {
+function subscription_group_is_available(outbound, retained_refs) {
+    // A native Xray group with no usable entries still implements the
+    // provider's route through its fallback or a generated block.
+    if (native_xray_balancer(outbound) != null)
+        return true;
     for (let reference in array_or_empty(outbound.outbounds))
         if (retained_refs[as_string(reference)])
             return true;
@@ -973,7 +988,7 @@ function compatible_subscription_outbounds(outbounds, section) {
                 continue;
             }
             if (subscription_group_outbound(outbound) &&
-                !subscription_group_has_retained_member(outbound, retained_refs)) {
+                !subscription_group_is_available(outbound, retained_refs)) {
                 warn_skipped_subscription_outbound(section_name, outbound, "group has no compatible outbounds");
                 changed = true;
                 continue;
@@ -1060,7 +1075,9 @@ function copy_subscription_outbound(outbound, new_tag) {
         if (key != "tag" && key != "remark" && key != "share_link" &&
             key != "__forkop_hidden" && key != "__forkop_allow_group" &&
             key != "__forkop_description" && key != "__forkop_filter_names" &&
-            key != "__forkop_socks_transport_checked")
+            key != "__forkop_socks_transport_checked" && key != "__forkop_xray_balancer" &&
+            key != "__forkop_xray_dependency" && key != "__forkop_xray_legacy_only" &&
+            key != "__forkop_xray_legacy_primary")
             copy[key] = value;
     }
     if (as_string(copy.type || "") == "hysteria2" &&
@@ -1109,9 +1126,12 @@ function rewrite_subscription_outbound_references(outbounds, tag_map, source_ref
                 if (tag_map[tag_name])
                     push(rewritten, tag_map[tag_name]);
             }
-            outbound.outbounds = merged_members ? unique_string_array(rewritten) : rewritten;
+            outbound.outbounds = merged_members && outbound.type != "xray_balancer"
+                ? unique_string_array(rewritten) : rewritten;
 
-            if (as_string(outbound.type || "") == "urltest") {
+            if (outbound.type == "xray_balancer")
+                continue;
+            if (outbound.type == "urltest") {
                 delete outbound.default;
             }
             else {
@@ -1130,6 +1150,70 @@ function rewrite_subscription_outbound_references(outbounds, tag_map, source_ref
     }
 }
 
+function unique_tag(base, taken) {
+    base = as_string(base);
+    if (base == "")
+        base = "server";
+    if (!taken[base])
+        return base;
+    for (let i = 1; i < 100000; i++) {
+        let candidate = base + "-" + i;
+        if (!taken[candidate])
+            return candidate;
+    }
+    return base + "-overflow";
+}
+
+function generate_subscription_xray_balancer(config, group, native, context) {
+    let tag_map = context.tag_map;
+    let source_refs = context.source_refs;
+    let result = {
+        type: "xray_balancer",
+        tag: group.tag,
+        outbounds: group.outbounds,
+        strategy: native.strategy,
+        outbound_names: []
+    };
+    for (let source in array_or_empty(group.outbounds))
+        if (tag_map[source])
+            push(result.outbound_names, native.source_names[source]);
+    let target_key = native.explicit_fallback ? "fallback" : "default";
+    let target = native[target_key];
+    if (source_refs[target] > 1)
+        runtime_generate_unsupported("Xray balancer reference '" + target + "' matches duplicate provider tags");
+    if (tag_map[target])
+        result[target_key] = tag_map[target];
+    else {
+        // An unavailable provider target must not fall through to the first
+        // outbound of the generated router config, which is Forkop Direct.
+        if (!context.unavailable_tag) {
+            let tag = unique_tag(context.source_section + "-xray-unavailable", context.taken);
+            context.taken[tag] = true;
+            context.unavailable_tag = tag;
+            runtime_prunable_outbounds[tag] = true;
+            push(config.outbounds, { type: "block", tag });
+        }
+        result[target_key] = context.unavailable_tag;
+    }
+    let observer = native.observatory;
+    if (observer != null) {
+        result.observatory = context.source_section + "/" + observer.id;
+        config.xray_observatories ||= {};
+        if (!config.xray_observatories[result.observatory]) {
+            let copy = { ...observer, outbounds: [] };
+            delete copy.id;
+            for (let source in array_or_empty(observer.outbounds)) {
+                if (source_refs[source] > 1)
+                    runtime_generate_unsupported("Xray observatory reference '" + source + "' matches duplicate provider tags");
+                if (tag_map[source])
+                    push(copy.outbounds, tag_map[source]);
+            }
+            config.xray_observatories[result.observatory] = copy;
+        }
+    }
+    return result;
+}
+
 function subscription_skip_summary(skipped) {
     let parts = [];
     for (let t in sort(keys(skipped)))
@@ -1146,21 +1230,7 @@ function urltest_leaf_candidate_outbound(outbound) {
         return false;
 
     let t = lc(as_string(outbound.type || ""));
-    return t != "selector" && t != "urltest" && t != "dns" && t != "block";
-}
-
-function unique_tag(base, taken) {
-    base = as_string(base);
-    if (base == "")
-        base = "server";
-    if (!taken[base])
-        return base;
-    for (let i = 1; i < 100000; i++) {
-        let candidate = base + "-" + i;
-        if (!taken[candidate])
-            return candidate;
-    }
-    return base + "-overflow";
+    return t != "selector" && t != "urltest" && t != "xray_balancer" && t != "dns" && t != "block";
 }
 
 function reserved_runtime_tag_set(outbounds) {
@@ -1203,6 +1273,11 @@ function add_subscription_source_with_state(config, section, source_index, sourc
         connections.subscription_user_agent(section, source_entry),
         connections.subscription_hwid(section, source_entry)
     );
+    if (has_xray_client_feature("routing.xray-balancer")) {
+        source_outbounds = filter(source_outbounds, outbound => !internal_flag(outbound?.__forkop_xray_legacy_only));
+        source_outbounds = map(source_outbounds, outbound => internal_flag(outbound?.__forkop_xray_legacy_primary)
+            ? { ...outbound, __forkop_hidden: true, __forkop_xray_dependency: true } : outbound);
+    }
     source_outbounds = subscription_exclude_regex_outbounds(
         source_outbounds,
         effective_subscription_exclude_regex(section, source_entry)
@@ -1229,6 +1304,11 @@ function add_subscription_source_with_state(config, section, source_index, sourc
         ? subscription_retained_dependencies(outbounds) : {};
     let replacements = include_urltest_groups === false
         ? merge_subscription_urltest_members(outbounds, visibility_refs, hide_detour_outbounds) : {};
+    for (let outbound in outbounds) {
+        if (required[subscription_outbound_tag(outbound)] && native_xray_balancer(outbound) != null)
+            for (let member in array_or_empty(outbound.outbounds))
+                delete replacements[member];
+    }
     node_prefix = trim(as_string(node_prefix));
     let prepared = [];
     let tag_map = {};
@@ -1239,6 +1319,9 @@ function add_subscription_source_with_state(config, section, source_index, sourc
         if (hidden_dependency && !required[subscription_outbound_tag(outbound)])
             continue;
         if (replacements[outbound.tag])
+            continue;
+        let xray_dependency = internal_flag(outbound.__forkop_xray_dependency);
+        if (xray_dependency && !has_xray_client_feature("routing.xray-balancer"))
             continue;
         let display_name = as_string(outbound.remark || outbound.tag || ("server-" + (i + 1)));
         let base = as_string(outbound.tag || outbound.remark || ("server-" + (i + 1)));
@@ -1264,7 +1347,9 @@ function add_subscription_source_with_state(config, section, source_index, sourc
             display_name,
             source_link,
             is_group: subscription_group_outbound(outbound),
-            hidden: hidden_dependency ||
+            native_balancer: native_xray_balancer(outbound),
+            xray_dependency,
+            hidden: hidden_dependency || xray_dependency ||
                 subscription_hidden_outbound(outbound, visibility_refs, hide_urltest_group_outbounds, hide_detour_outbounds),
             description: as_string(outbound.__forkop_description || ""),
             filter_names: map(array_or_empty(outbound.__forkop_filter_names),
@@ -1278,8 +1363,14 @@ function add_subscription_source_with_state(config, section, source_index, sourc
     let replaced_tags = keys(replacements);
     for (let old_tag in replaced_tags)
         tag_map[old_tag] = tag_map[replacements[old_tag]];
+    let source_refs = subscription_reference_set(source_outbounds);
+    let xray_context = { source_section, tag_map, source_refs, taken };
+    for (let node in prepared)
+        if (node.native_balancer != null)
+            node.outbound = generate_subscription_xray_balancer(config, node.outbound,
+                node.native_balancer, xray_context);
     rewrite_subscription_outbound_references(map(prepared, node => node.outbound), tag_map,
-        subscription_reference_set(source_outbounds), length(replaced_tags) > 0);
+        source_refs, length(replaced_tags) > 0);
     let added = 0;
     for (let node in prepared) {
         let outbound = node.outbound;
@@ -1288,7 +1379,7 @@ function add_subscription_source_with_state(config, section, source_index, sourc
                 outbound.outbounds = runtime_urltest.rotate_start(outbound.outbounds, urltest_start_seed(), outbound.tag);
             urltest_override.apply(outbound, section_name, as_string(outbound.tag || ""));
         }
-        if (node.is_group && length(array_or_empty(outbound.outbounds)) == 0) {
+        if (node.is_group && length(array_or_empty(outbound.outbounds)) == 0 && !outbound.fallback && !outbound.default) {
             warn("skipped empty subscription group for rule '", section_name, "': ", as_string(node.display_name || outbound.tag || "unknown"), "\n");
             continue;
         }
@@ -1297,7 +1388,9 @@ function add_subscription_source_with_state(config, section, source_index, sourc
         added++;
         if (type(state.subscriptionOutbounds) != "object") state.subscriptionOutbounds = {};
         state.subscriptionOutbounds[outbound.tag] = true;
-        if (!node.is_group)
+        if (node.xray_dependency)
+            runtime_prunable_outbounds[outbound.tag] = true;
+        if (!node.is_group && !node.xray_dependency)
             push(urltest_candidate_tags, outbound.tag);
         runtime_subscription.remember_source_outbound(
             state,
@@ -1670,6 +1763,9 @@ function grouped_selector_outbounds(section, selector_tags, group_outbounds, sta
         return selector_tags;
 
     let selected = [];
+    for (let tag_name in selector_tags)
+        if (state.outboundMetadata.protocols[tag_name] == "xray_balancer")
+            push(selected, tag_name);
     for (let group_name in keys(object_or_empty(group_outbounds)))
         for (let tag_name in array_or_empty(group_outbounds[group_name]))
             push(selected, tag_name);
@@ -1879,7 +1975,7 @@ function apply_section_detour_to_connection_outbounds(config, start_index, detou
         let outbound_type = lc(as_string(outbound.type || ""));
         if (outbound_type == "" ||
             outbound_type == "selector" ||
-            outbound_type == "urltest" || outbound_type == "dns" ||
+            outbound_type == "urltest" || outbound_type == "xray_balancer" || outbound_type == "dns" ||
             outbound_type == "block")
             continue;
 
@@ -1888,7 +1984,13 @@ function apply_section_detour_to_connection_outbounds(config, start_index, detou
             if (outbound_type == "socks")
                 runtime_generate_unsupported("outbound '" + as_string(outbound.tag) +
                     "' requires a SOCKS5 detour, which Xrust does not support");
-            outbound.detour = detour_tag;
+            if (outbound_type == "direct") {
+                // A plain provider freedom outbound has no protocol layer.
+                // Use the cascade target under the original provider tag.
+                outbounds[i] = { type: "selector", tag: outbound.tag, outbounds: [detour_tag], default: detour_tag };
+            } else {
+                outbound.detour = detour_tag;
+            }
         }
     }
 }

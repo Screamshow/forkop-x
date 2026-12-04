@@ -150,13 +150,13 @@ ucode -e '
             settings: { address: "flat.example", port: 1081, user: "fixture", pass: "secret",
                 servers: [{ address: "old-nested.example", port: 1080 }] }
         })] },
-        { outbounds: [socks("proxy", "proxysettings.example", { proxySettings: { tag: "upstream" } }),
+        { outbounds: [socks("proxy", "proxysettings.example", { ProxySettings: { Tag: "upstream" } }),
             socks("upstream", "upstream.example", {})] },
         { outbounds: [socks("proxy", "missing.example", {
             streamSettings: { sockopt: { dialerProxy: "unconverted" } }
         }), { tag: "unconverted", protocol: "freedom" }] },
         { outbounds: [socks("proxy", "legacy-sockopt.example", {
-            sockopt: { dialerProxy: "missing" }
+            Sockopt: { DialerProxy: "missing" }
         })] },
         { outbounds: [socks("proxy", "masked.example", {
             streamSettings: { finalmask: { tcp: [{ type: "test-mask" }] } }

@@ -2584,6 +2584,20 @@ function xray_display_name(original_tag) {
     return original_tag;
 }
 
+function xray_config_fields(value, names) {
+    // Xray's JSON decoder matches fields case-insensitively. Keep the values
+    // as provided, including case-sensitive outbound tags and selectors.
+    let canonical = {}, fields = {};
+    for (let name in names)
+        canonical[lc(name)] = name;
+    for (let key, item in object_or_empty(value)) {
+        let name = canonical[lc(key)];
+        if (name != null)
+            fields[name] = item;
+    }
+    return fields;
+}
+
 function xray_config_display_name(config, fallback) {
     let name = xray_first_string([config.remarks, config.remark, config.name, config.ps]);
     return name != "" ? name : fallback;
@@ -2656,15 +2670,14 @@ function convert_xray_vless(outbound, tag) {
 }
 
 function xray_outbound_detour(outbound) {
-    let stream = object_or_empty(outbound.streamSettings);
-    let sockopt = object_or_empty(stream.sockopt);
-    if (as_string(sockopt.dialerProxy || "") != "")
-        return as_string(sockopt.dialerProxy);
+    let stream = xray_config_fields(outbound.streamSettings, ["sockopt"]);
+    let detour = as_string(xray_config_fields(stream.sockopt, ["dialerProxy"]).dialerProxy);
+    if (detour != "")
+        return detour;
 
-    sockopt = object_or_empty(outbound.sockopt);
-    let detour = as_string(sockopt.dialerProxy || "");
+    detour = as_string(xray_config_fields(outbound.sockopt, ["dialerProxy"]).dialerProxy);
     if (detour == "" && lc(as_string(outbound.protocol)) == "socks")
-        return trim(object_or_empty(outbound.proxySettings).tag);
+        return trim(xray_config_fields(outbound.proxySettings, ["tag"]).tag);
     return detour;
 }
 
@@ -2781,28 +2794,14 @@ function convert_xray_outbound(outbound, tag) {
     return null;
 }
 
-function xray_outbound_supported(outbound) {
-    return convert_xray_outbound(outbound, "probe") != null;
-}
+function xray_primary_source_tag(routing, planned) {
+    let supported_tags = {};
+    for (let item in planned)
+        if (item.builtin == "")
+            supported_tags[item.original_tag] = true;
 
-function xray_supported_source_tags(source_outbounds) {
-    let result = {};
-    for (let i = 0; i < length(source_outbounds); i++) {
-        let outbound = source_outbounds[i];
-        if (type(outbound) != "object" || !xray_outbound_supported(outbound))
-            continue;
-
-        let tag = xray_source_tag(outbound, lc(as_string(outbound.protocol || "server")) + "-" + (i + 1));
-        result[tag] = true;
-    }
-    return result;
-}
-
-function xray_primary_source_tag(config, source_outbounds) {
-    let supported_tags = xray_supported_source_tags(source_outbounds);
-
-    for (let rule in array_or_empty(object_or_empty(config.routing).rules)) {
-        let outbound_tag = as_string(object_or_empty(rule).outboundTag || "");
+    for (let rule in array_or_empty(routing.rules)) {
+        let outbound_tag = as_string(xray_config_fields(rule, ["outboundTag"]).outboundTag || "");
         if (supported_tags[outbound_tag])
             return outbound_tag;
     }
@@ -2810,15 +2809,9 @@ function xray_primary_source_tag(config, source_outbounds) {
     if (supported_tags["proxy"])
         return "proxy";
 
-    for (let i = 0; i < length(source_outbounds); i++) {
-        let outbound = source_outbounds[i];
-        if (type(outbound) != "object" || !xray_outbound_supported(outbound))
-            continue;
-
-        let tag = xray_source_tag(outbound, lc(as_string(outbound.protocol || "server")) + "-" + (i + 1));
-        if (xray_outbound_detour(outbound) == "")
-            return tag;
-    }
+    for (let item in planned)
+        if (item.builtin == "" && item.detour == "")
+            return item.original_tag;
 
     for (let tag in keys(supported_tags))
         return tag;
@@ -2826,12 +2819,17 @@ function xray_primary_source_tag(config, source_outbounds) {
     return "";
 }
 
-function xray_balancer_selector_matches(selector, tag) {
-    selector = as_string(selector);
-    tag = as_string(tag);
-    if (selector == "" || tag == "")
-        return false;
-    return tag == selector || starts_with(tag, selector + "-") || starts_with(tag, selector);
+function xray_selected_tags(selectors, tagged_outbounds) {
+    let result = [];
+    for (let tag in sort(keys(tagged_outbounds))) {
+        for (let selector in selectors) {
+            if (type(selector) == "string" && starts_with(tag, selector)) {
+                push(result, tag);
+                break;
+            }
+        }
+    }
+    return result;
 }
 
 function xray_urltest_option_string(value) {
@@ -2839,10 +2837,23 @@ function xray_urltest_option_string(value) {
     return value != "" ? value : "";
 }
 
-function xray_config_urltest_options(config) {
-    let observatory = object_or_empty(config.observatory);
-    let burst_observatory = object_or_empty(config.burstObservatory || config.burst_observatory);
-    let ping_config = object_or_empty(burst_observatory.pingConfig || burst_observatory.ping_config);
+function xray_observatory_fields(config) {
+    let simple = config.observatory;
+    let burst = config.burstObservatory || config.burst_observatory;
+    let ping = xray_config_fields(burst, ["pingConfig", "ping_config"]);
+    return {
+        simple: type(simple) == "object" ? xray_config_fields(simple,
+            ["subjectSelector", "probeURL", "probe_url", "probeInterval", "probe_interval", "enableConcurrency"]) : null,
+        burst: type(burst) == "object" ? xray_config_fields(burst, ["subjectSelector"]) : null,
+        ping: xray_config_fields(ping.pingConfig || ping.ping_config, [
+            "destination", "url", "connectivity", "interval", "sampling", "timeout", "httpMethod"
+        ])
+    };
+}
+
+function xray_config_urltest_options(observers) {
+    let observatory = object_or_empty(observers.simple);
+    let ping_config = observers.ping;
     // Xray's leastLoad tolerance is a probe failure ratio, while sing-box URLTest
     // tolerance is a latency delta in milliseconds. Keep the sing-box defaults
     // explicit instead of copying a value with incompatible semantics.
@@ -2855,7 +2866,6 @@ function xray_config_urltest_options(config) {
         ping_config.destination,
         ping_config.url,
         observatory.probeURL,
-        observatory.probeUrl,
         observatory.probe_url
     ]);
     if (url != "")
@@ -2886,69 +2896,182 @@ function xray_apply_urltest_options(group, options) {
         group.interrupt_exist_connections = options.interrupt_exist_connections;
 }
 
-function xray_balancer_plans(config, source_outbounds) {
-    let supported_tags = xray_supported_source_tags(source_outbounds);
-    let result = [];
-    let urltest_options = xray_config_urltest_options(config);
+function xray_config_observatory(observers, tagged_outbounds, observer_id) {
+    let observer = observers.simple ?? observers.burst;
+    if (observer == null)
+        return null;
 
-    for (let balancer in array_or_empty(object_or_empty(config.routing).balancers)) {
-        let selectors = array_or_empty(object_or_empty(balancer).selector);
-        let selected = {};
-        let tags = [];
-        for (let tag in keys(supported_tags)) {
-            for (let selector in selectors) {
-                if (xray_balancer_selector_matches(selector, tag) && !selected[tag]) {
-                    selected[tag] = true;
-                    push(tags, tag);
-                    break;
-                }
+    // Both Xray observers register the same feature. The simple observer is
+    // registered first when a profile defines both types.
+    let result = {
+        id: observer_id,
+        type: observers.simple != null ? "simple" : "burst",
+        outbounds: map(xray_selected_tags(array_or_empty(observer.subjectSelector), tagged_outbounds),
+            tag => tagged_outbounds[tag])
+    };
+    if (result.type == "simple") {
+        let url = xray_first_string([observer.probeURL, observer.probe_url]);
+        let interval = xray_first_string([observer.probeInterval, observer.probe_interval]);
+        if (url != "")
+            result.probeURL = url;
+        if (interval != "")
+            result.probeInterval = interval;
+        if (observer.enableConcurrency != null)
+            result.enableConcurrency = observer.enableConcurrency;
+    }
+    else {
+        let ping = observers.ping;
+        result.pingConfig = {};
+        for (let key in [ "destination", "connectivity", "interval", "sampling", "timeout", "httpMethod" ])
+            if (ping[key] != null)
+                result.pingConfig[key] = ping[key];
+        if (result.pingConfig.destination == null && type(ping.url) == "string")
+            result.pingConfig.destination = ping.url;
+    }
+    return result;
+}
+
+function xray_balancer_plans(routing) {
+    let result = [];
+    for (let entry in array_or_empty(routing.balancers)) {
+        let balancer = xray_config_fields(entry, ["tag", "selector", "strategy", "fallbackTag"]);
+        let selectors = type(balancer.selector) == "string"
+            ? split(balancer.selector, ",") : array_or_empty(balancer.selector);
+        let tag = as_string(balancer.tag || "");
+        if (tag == "" || length(selectors) == 0)
+            continue;
+
+        let options = xray_config_fields(balancer.strategy, ["type", "settings"]);
+        let strategy_type = lc(as_string(options.type || "random"));
+        let strategy = { type: ({
+            random: "random", roundrobin: "roundRobin", leastping: "leastPing", leastload: "leastLoad"
+        })[strategy_type] };
+        if (strategy.type == null)
+            continue;
+        if (strategy.type == "leastLoad") {
+            strategy.settings = xray_config_fields(options.settings, ["expected", "baselines", "maxRTT", "tolerance", "costs"]);
+            if (type(strategy.settings.costs) == "array") {
+                strategy.settings.costs = map(strategy.settings.costs,
+                    cost => type(cost) == "object" ? xray_config_fields(cost, ["match", "regexp", "value"]) : cost);
             }
         }
-        if (length(tags) > 0) {
-            push(result, {
-                tag: as_string(object_or_empty(balancer).tag || ""),
-                source_tags: tags,
-                urltest_options
-            });
-        }
+        push(result, {
+            tag,
+            selectors,
+            fallback: as_string(balancer.fallbackTag || ""),
+            strategy
+        });
     }
 
     return result;
 }
 
-function xray_balancer_group_base(plan, display_name, config_index, config_count, plan_index, plan_count) {
-    let balancer_tag = as_string(object_or_empty(plan).tag || "");
-    display_name = as_string(display_name);
-    if (plan_count == 1 && display_name != "")
-        return display_name;
-    if (balancer_tag != "")
-        return balancer_tag;
-    if (display_name != "")
-        return display_name + "-" + (plan_index + 1);
-    return xray_tag_base("urltest", config_index, config_count);
+function xray_balancer_builtin(outbound) {
+    if (as_string(outbound.sendThrough) != "" || length(object_or_empty(outbound.streamSettings)) > 0 ||
+        length(object_or_empty(outbound.proxySettings)) > 0 ||
+        xray_config_fields(outbound.mux, ["enabled"]).enabled === true || xray_outbound_detour(outbound) != "")
+        return "";
+
+    let settings = object_or_empty(outbound.settings);
+    let protocol = lc(as_string(outbound.protocol));
+    if (protocol == "freedom") {
+        let target_strategy = lc(as_string(outbound.targetStrategy));
+        if (target_strategy != "" && target_strategy != "asis")
+            return "";
+        for (let key in keys(settings))
+            if (lc(key) != "targetstrategy" && lc(key) != "domainstrategy" && lc(key) != "userlevel")
+                return "";
+        settings = xray_config_fields(settings, ["targetStrategy", "domainStrategy", "userLevel"]);
+        let strategy = lc(as_string(settings.targetStrategy || settings.domainStrategy));
+        if ((strategy == "" || strategy == "asis") && int(settings.userLevel || 0) == 0)
+            return "direct";
+    }
+    if (protocol == "blackhole") {
+        for (let key in keys(settings))
+            if (lc(key) != "response")
+                return "";
+        let response = xray_config_fields(settings, ["response"]).response;
+        response = lc(as_string(xray_config_fields(response, ["type"]).type));
+        if (response == "" || response == "none")
+            return "block";
+    }
+    return "";
 }
 
-function xray_plan_config_outbounds(config, config_index, config_count, taken) {
-    let source_outbounds = array_or_empty(config.outbounds);
-    let planned = [];
-    let tag_map = {};
-
+function xray_convertible_outbounds(source_outbounds, has_balancers) {
+    let referenced = {};
+    for (let outbound in source_outbounds) {
+        let detour = type(outbound) == "object" ? xray_outbound_detour(outbound) : "";
+        if (detour != "")
+            referenced[detour] = true;
+    }
+    let entries = [];
     for (let i = 0; i < length(source_outbounds); i++) {
         let outbound = source_outbounds[i];
-        if (type(outbound) != "object" || !xray_outbound_supported(outbound))
+        if (type(outbound) != "object")
             continue;
-
-        let original_tag = xray_source_tag(outbound, lc(as_string(outbound.protocol || "server")) + "-" + (i + 1));
-        let tag = xray_unique_tag(xray_tag_base(original_tag, config_index, config_count), taken);
-        taken[tag] = true;
-        tag_map[original_tag] = tag;
-        push(planned, { outbound, original_tag, tag });
+        let protocol = lc(as_string(outbound.protocol || ""));
+        let source_tag = as_string(outbound.tag);
+        let builtin = has_balancers || referenced[source_tag] ? xray_balancer_builtin(outbound) : "";
+        let original_tag = xray_source_tag(outbound, (protocol || "server") + "-" + (i + 1));
+        let converted = builtin == "" ? convert_xray_outbound(outbound, original_tag) : { type: builtin };
+        if (!converted)
+            continue;
+        push(entries, {
+            original_tag, source_tag, converted, builtin, first: i == 0,
+            detour: xray_outbound_detour(outbound)
+        });
     }
-
-    return { planned, tag_map };
+    return entries;
 }
 
-function xray_retag_planned_outbound(planned, tag_map, source_tag, new_base, config_index, config_count, taken) {
+function xray_plan_config_outbounds(source_outbounds, config_index, config_count, taken, has_balancers) {
+    let entries = xray_convertible_outbounds(source_outbounds, has_balancers);
+    let blocked = {}, dependents = {}, pending = [];
+    for (let entry in entries) {
+        if (entry.builtin == "block" && entry.source_tag != "")
+            push(pending, entry.source_tag);
+        else if (entry.detour != "" && entry.converted.type != "socks") {
+            dependents[entry.detour] ||= [];
+            push(dependents[entry.detour], entry.source_tag);
+        }
+    }
+    for (let i = 0; i < length(pending); i++) {
+        let tag = pending[i];
+        if (tag != "" && !blocked[tag]) {
+            blocked[tag] = true;
+            push(pending, ...array_or_empty(dependents[tag]));
+        }
+    }
+    let planned = [];
+    let tagged_outbounds = {};
+    let default_outbound = null;
+    for (let item in entries) {
+        // Xrust accepts a detour field for VLESS and Hysteria2 but does not
+        // perform the nested dial. A plain blackhole can be represented as a
+        // block at the provider tag. Other such chains cannot be imported.
+        // SOCKS retains its detour for the existing compatibility diagnostic.
+        if (item.detour != "" && item.converted.type != "socks") {
+            if (!blocked[item.detour])
+                continue;
+            item.builtin = "block";
+            item.converted = { type: "block" };
+            item.detour = "";
+        }
+        let tag = xray_unique_tag(xray_tag_base(item.original_tag, config_index, config_count), taken);
+        taken[tag] = true;
+        item.tag = tag;
+        if (item.source_tag != "")
+            tagged_outbounds[item.source_tag] = tag;
+        if (item.first)
+            default_outbound = item;
+        push(planned, item);
+    }
+
+    return { planned, tagged_outbounds, default_outbound };
+}
+
+function xray_retag_planned_outbound(planned, tagged_outbounds, source_tag, new_base, taken) {
     source_tag = as_string(source_tag);
     new_base = as_string(new_base);
     if (source_tag == "" || new_base == "")
@@ -2967,7 +3090,8 @@ function xray_retag_planned_outbound(planned, tag_map, source_tag, new_base, con
             delete taken[old_tag];
         taken[new_tag] = true;
         item.tag = new_tag;
-        tag_map[source_tag] = new_tag;
+        if (item.source_tag != "")
+            tagged_outbounds[item.source_tag] = new_tag;
         return;
     }
 }
@@ -2977,11 +3101,9 @@ function xray_server_description(config) {
     return as_string(meta.serverDescription || meta.server_description || object_or_empty(config)["server-description"] || "");
 }
 
-function xray_add_converted_outbound(result, item, tag_map, visible, display_name, server_description) {
-    let converted = convert_xray_outbound(item.outbound, item.tag);
-    if (!converted)
-        return;
-
+function xray_add_converted_outbound(result, item, tagged_outbounds, visible, display_name, server_description) {
+    let converted = item.converted;
+    converted.tag = item.tag;
     if (visible && display_name != "")
         converted.remark = display_name;
     if (visible && as_string(server_description) != "")
@@ -2989,75 +3111,115 @@ function xray_add_converted_outbound(result, item, tag_map, visible, display_nam
     if (!visible)
         converted.__forkop_hidden = true;
 
-    let detour = xray_outbound_detour(item.outbound);
-    if (detour != "" && tag_map[detour])
-        converted.detour = tag_map[detour];
+    if (item.detour != "" && tagged_outbounds[item.detour])
+        converted.detour = tagged_outbounds[item.detour];
 
     push(result, converted);
 }
 
 function xray_config_outbounds(config, config_index, config_count, taken) {
-    let source_outbounds = array_or_empty(config.outbounds);
-    let plan = xray_plan_config_outbounds(config, config_index, config_count, taken);
-    let planned = array_or_empty(plan.planned);
-    let tag_map = object_or_empty(plan.tag_map);
+    let fields = xray_config_fields(config, ["outbounds", "routing", "observatory", "burstObservatory", "burst_observatory"]);
+    let routing = xray_config_fields(fields.routing, ["rules", "balancers"]);
+    let observers = xray_observatory_fields(fields);
+    let balancers = xray_balancer_plans(routing);
+    let source_outbounds = map(array_or_empty(fields.outbounds),
+        outbound => type(outbound) == "object" ? xray_config_fields(outbound, [
+            "protocol", "tag", "settings", "streamSettings", "sendThrough", "proxySettings", "mux", "sockopt", "targetStrategy"
+        ]) : outbound);
+    let plan = xray_plan_config_outbounds(source_outbounds, config_index, config_count, taken, length(balancers) > 0);
+    let planned = plan.planned;
     let display_name = xray_config_display_name(config, "");
     let server_description = xray_server_description(config);
-    let balancer_plans = xray_balancer_plans(config, source_outbounds);
+    let legacy_options = xray_config_urltest_options(observers);
     let visible_source_tags = {};
     let dependency_tags = {};
+    let balancer_dependencies = {};
     let result = [];
 
-    if (length(balancer_plans) > 0) {
-        for (let plan_index = 0; plan_index < length(balancer_plans); plan_index++) {
-            let plan = balancer_plans[plan_index];
-            let urltest_outbounds = [];
-            for (let source_tag in array_or_empty(plan.source_tags)) {
-                if (tag_map[source_tag]) {
-                    visible_source_tags[source_tag] = false;
-                    push(urltest_outbounds, tag_map[source_tag]);
-                }
-            }
-
-            if (length(urltest_outbounds) > 0) {
-                let group_base = xray_balancer_group_base(plan, display_name, config_index, config_count, plan_index, length(balancer_plans));
-                let group_tag = xray_unique_tag(group_base, taken);
-                taken[group_tag] = true;
-                let group = {
-                    type: "urltest",
-                    tag: group_tag,
-                    outbounds: urltest_outbounds,
-                    remark: group_base != "" ? group_base : group_tag,
-                    __forkop_allow_group: true
-                };
-                if (server_description != "")
-                    group.__forkop_description = server_description;
-                xray_apply_urltest_options(group, plan.urltest_options);
-                push(result, group);
-            }
-        }
-    } else {
-        let primary_tag = xray_primary_source_tag(config, source_outbounds);
+    let legacy_tags = {};
+    for (let item in planned)
+        if (item.builtin == "" && item.source_tag != "")
+            legacy_tags[item.source_tag] = true;
+    let legacy_group = false;
+    for (let balancer in balancers) {
+        balancer.source_tags = xray_selected_tags(balancer.selectors, plan.tagged_outbounds);
+        if (length(filter(balancer.source_tags, source => legacy_tags[source])) > 0)
+            legacy_group = true;
+    }
+    if (!legacy_group) {
+        let primary_tag = xray_primary_source_tag(routing, planned);
         if (primary_tag != "") {
-            xray_retag_planned_outbound(planned, tag_map, primary_tag, display_name, config_index, config_count, taken);
+            xray_retag_planned_outbound(planned, plan.tagged_outbounds, primary_tag, display_name, taken);
             visible_source_tags[primary_tag] = true;
         }
     }
 
+    let observer = xray_config_observatory(observers, plan.tagged_outbounds, "xray-" + (config_index + 1));
+    for (let balancer in balancers) {
+        let fallback = plan.tagged_outbounds[balancer.fallback] || "";
+        let default_tag = balancer.fallback == "" ? plan.default_outbound?.tag : null;
+        let group_base = length(balancers) == 1 && display_name != "" ? display_name : balancer.tag;
+        let group_tag = xray_unique_tag(group_base, taken);
+        taken[group_tag] = true;
+        let native = { strategy: balancer.strategy, source_names: {} };
+        for (let source_tag in balancer.source_tags) {
+            visible_source_tags[source_tag] = false;
+            native.source_names[plan.tagged_outbounds[source_tag]] = source_tag;
+        }
+        if (fallback != "") {
+            native.fallback = fallback;
+            balancer_dependencies[native.fallback] = true;
+        }
+        if (balancer.fallback != "")
+            native.explicit_fallback = true;
+        if (default_tag) {
+            native.default = default_tag;
+            balancer_dependencies[native.default] = true;
+        }
+        if (observer && (length(balancer.source_tags) > 0 || fallback != "" || default_tag) &&
+            (balancer.strategy.type == "leastPing" || balancer.strategy.type == "leastLoad" || balancer.fallback != "")) {
+            native.observatory = observer;
+            for (let tag in observer.outbounds)
+                balancer_dependencies[tag] = true;
+        }
+        // The native generator can close a group even when the provider's
+        // members and fallback could not be converted.
+        let group = {
+            type: "urltest",
+            tag: group_tag,
+            outbounds: map(balancer.source_tags, source_tag => plan.tagged_outbounds[source_tag]),
+            remark: group_base,
+            __forkop_allow_group: true,
+            __forkop_xray_balancer: native
+        };
+        if (server_description != "")
+            group.__forkop_description = server_description;
+        xray_apply_urltest_options(group, legacy_options);
+        push(result, group);
+    }
+
     for (let item in planned) {
-        let detour = xray_outbound_detour(item.outbound);
-        if (detour != "" && tag_map[detour])
+        let detour = plan.tagged_outbounds[item.detour];
+        if (detour)
             dependency_tags[detour] = true;
     }
 
     for (let item in planned) {
         let visible = visible_source_tags[item.original_tag] === true;
-        let hidden = !visible;
-        if (visible || dependency_tags[item.original_tag] || visible_source_tags[item.original_tag] === false) {
+        let is_member = visible_source_tags[item.original_tag] === false;
+        if (visible || dependency_tags[item.tag] || is_member || balancer_dependencies[item.tag]) {
             let item_display_name = visible && display_name != ""
                 ? display_name
                 : xray_display_name(item.original_tag);
-            xray_add_converted_outbound(result, item, tag_map, !hidden, item_display_name, server_description);
+            xray_add_converted_outbound(result, item, plan.tagged_outbounds, visible, item_display_name, server_description);
+            if (item.builtin != "" || (!visible && !is_member && balancer_dependencies[item.tag] && !dependency_tags[item.tag]))
+                item.converted.__forkop_xray_dependency = true;
+            if (length(balancers) > 0 && !legacy_group) {
+                if (!is_member && !balancer_dependencies[item.tag])
+                    item.converted.__forkop_xray_legacy_only = true;
+                else if (visible)
+                    item.converted.__forkop_xray_legacy_primary = true;
+            }
         }
     }
 
@@ -3065,11 +3227,12 @@ function xray_config_outbounds(config, config_index, config_count, taken) {
 }
 
 function is_xray_config(value) {
-    if (type(value) != "object" || type(value.outbounds) != "array")
+    let outbounds = xray_config_fields(value, ["outbounds"]).outbounds;
+    if (type(outbounds) != "array")
         return false;
 
-    for (let outbound in value.outbounds) {
-        if (type(outbound) == "object" && type(outbound.protocol) == "string")
+    for (let outbound in outbounds) {
+        if (type(xray_config_fields(outbound, ["protocol"]).protocol) == "string")
             return true;
     }
 
@@ -3314,6 +3477,10 @@ function normalize_sing_box_json_outbounds(candidates) {
     for (let outbound in candidates) {
         if (type(outbound) != "object")
             continue;
+        delete outbound.__forkop_xray_balancer;
+        delete outbound.__forkop_xray_dependency;
+        delete outbound.__forkop_xray_legacy_only;
+        delete outbound.__forkop_xray_legacy_primary;
         if (outbound.type == "socks")
             outbound.__forkop_socks_transport_checked = SOCKS_TRANSPORT_CHECK_VERSION;
         outbound = normalize_sing_box_hysteria2_outbound(outbound);
@@ -3539,8 +3706,17 @@ function discard_invalid_reality_outbounds(outbounds) {
             push(detours[outbound.detour], i);
         }
         if ((outbound.type == "selector" || outbound.type == "urltest") && type(outbound.outbounds) == "array") {
-            members[i] = length(outbound.outbounds);
+            let alternatives = {};
             for (let member in outbound.outbounds) {
+                alternatives[member] = true;
+            }
+            let native = outbound.__forkop_xray_balancer;
+            if (native?.fallback)
+                alternatives[native.fallback] = true;
+            if (native?.default)
+                alternatives[native.default] = true;
+            members[i] = length(alternatives);
+            for (let member in keys(alternatives)) {
                 groups[member] ||= [];
                 push(groups[member], i);
             }
@@ -3558,7 +3734,7 @@ function discard_invalid_reality_outbounds(outbounds) {
         for (let dependent in detours[tag] || [])
             push(queue, dependent);
         for (let group in groups[tag] || [])
-            if (--members[group] == 0)
+            if (--members[group] == 0 && !outbounds[group].__forkop_xray_balancer)
                 push(queue, group);
     }
 
@@ -3566,7 +3742,7 @@ function discard_invalid_reality_outbounds(outbounds) {
     for (let i = 0; i < length(outbounds); i++) {
         if (removed[i]) continue;
         let outbound = outbounds[i];
-        if (members[i] != null && members[i] != length(outbound.outbounds)) {
+        if (members[i] != null) {
             outbound.outbounds = filter(outbound.outbounds, tag => available[tag] !== 0);
             if (available[outbound.default] === 0)
                 delete outbound.default;

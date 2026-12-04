@@ -85,6 +85,7 @@ ops/deployed-nginx/
 !/tests/whatsapp_real_dns_vm.sh
 !/tests/log_hygiene.sh
 !/tests/urltest_groups.sh
+!/tests/xray_balancer_import.sh
 !/tests/urltest_empty_groups.sh
 !/tests/filtered_outbound_runtime.sh
 !/tests/shell_inventory.sh

@@ -209,7 +209,7 @@ function remember_source_outbound(state, tag_name, display_name, outbound, sourc
     if (server_description != "")
         state.outboundMetadata.descriptions[tag_name] = server_description;
     let outbound_type = as_string(outbound.type || "");
-    if (outbound_type != "selector" && outbound_type != "urltest") {
+    if (outbound_type != "selector" && outbound_type != "urltest" && outbound_type != "xray_balancer") {
         if (subscription_share_link.is_copyable_link(source_link))
             state.links[tag_name] = source_link;
     }

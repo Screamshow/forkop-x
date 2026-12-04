@@ -118,6 +118,7 @@ export namespace Forkop {
     code: string;
     sectionName?: string;
     displayName: string;
+    providerBalancer?: boolean;
     selectedCode?: string;
     selectedName?: string;
     url?: string;

@@ -978,6 +978,78 @@ describe('getDashboardSections', () => {
     ]);
   });
 
+  it.each([
+    ['provider-second', 'Second live node'],
+    ['provider-fallback', 'Backup exit'],
+  ])('shows the live provider balancer details for %s', async (now, name) => {
+    mocks.getConfigSections.mockResolvedValue([
+      proxySection({
+        subscription_urls: ['https://provider.example/sub'],
+        selector_proxy_links: [],
+        urltests: [],
+      }),
+    ]);
+    mocks.getClashApiProxies.mockResolvedValue({
+      success: true,
+      data: {
+        proxies: {
+          'main-out': proxy('Selector', {
+            now: 'provider-balance',
+            all: ['provider-balance'],
+          }),
+          'provider-balance': proxy('LoadBalance', {
+            name: 'Provider group',
+            now,
+            all: ['provider-first', 'provider-second'],
+          }),
+          'provider-first': proxy('VLESS', { name: 'First live node' }),
+          'provider-second': proxy('VLESS', { name: 'Second live node' }),
+          'provider-fallback': proxy('VLESS', { name: 'Fallback tag' }),
+        },
+      },
+    });
+    mocks.fsRead.mockResolvedValue(
+      JSON.stringify({
+        outboundMetadata: { names: { 'provider-fallback': 'Backup exit' } },
+        urltestGroups: {
+          'provider-balance': {
+            displayName: 'Old URLTest',
+            outbounds: ['stale-member'],
+            url: 'https://probe.example/204',
+            interval: '3m',
+            tolerance: 50,
+          },
+        },
+      }),
+    );
+
+    const result = await getDashboardSections();
+    const [balancer] = result.data[0].outbounds;
+    expect(result.success).toBe(true);
+    expect(balancer).toMatchObject({
+      code: 'provider-balance',
+      type: 'LoadBalance',
+      selected: true,
+      urlTestInfo: {
+        providerBalancer: true,
+        displayName: 'Provider group',
+        selectedCode: now,
+        selectedName: name,
+        url: undefined,
+        interval: undefined,
+        tolerance: undefined,
+      },
+    });
+    const members = balancer.urlTestInfo?.outbounds || [];
+    expect(members.map((member) => member.code).sort()).toEqual([
+      'provider-first',
+      'provider-second',
+    ]);
+    expect(members.find((member) => member.selected)?.code).toBe(
+      now === 'provider-fallback' ? undefined : now,
+    );
+  });
+
   it('sorts outbounds by latency only when enabled and does not prioritize URLTest groups except Fastest', async () => {
     mocks.getConfigSections.mockResolvedValue([
       proxySection({ sort_by_latency: '1' }),

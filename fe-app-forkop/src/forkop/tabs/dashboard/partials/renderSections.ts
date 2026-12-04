@@ -382,6 +382,9 @@ function renderDefaultState({
       outbound.latency ? `${outbound.latency}ms` : 'N/A',
     );
     const footerLabel = getOutboundFooterLabel(outbound);
+    const groupDetailsLabel = outbound.urlTestInfo?.providerBalancer
+      ? _('Nodes')
+      : _('URLTest details');
     const priorityMembers = renderPriorityMembers(outbound);
     const selectorSwitching = Boolean(selectorSwitchingTag);
     const outboundSwitching = selectorSwitchingTag === outbound.code;
@@ -470,8 +473,8 @@ function renderDefaultState({
                     type: 'button',
                     class:
                       'btn fkp_dashboard-page__outbound-grid__item__copy-button',
-                    title: _('URLTest details'),
-                    'aria-label': _('URLTest details'),
+                    title: groupDetailsLabel,
+                    'aria-label': groupDetailsLabel,
                     click: (event: MouseEvent) => {
                       event.stopPropagation();
                       onShowUrlTestInfo(outbound);

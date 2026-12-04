@@ -949,6 +949,7 @@ function buildUrlTestInfo({
   sectionName,
   displayName,
   entry,
+  providerBalancer,
   groupCache,
   proxyByCode,
   manualLinkByCode,
@@ -959,6 +960,7 @@ function buildUrlTestInfo({
   sectionName: string;
   displayName: string;
   entry?: ClashProxyEntry;
+  providerBalancer?: boolean;
   groupCache?: UrlTestCacheGroup;
   proxyByCode: Map<string, ClashProxyEntry>;
   manualLinkByCode: Map<string, string>;
@@ -996,12 +998,20 @@ function buildUrlTestInfo({
   );
   const selectedName =
     outbounds.find((outbound) => outbound.code === selectedCode)?.displayName ||
-    selectedCode;
+    (providerBalancer && selectedCode
+      ? getOutboundDisplayName(
+          selectedCode,
+          proxyByCode.get(selectedCode),
+          manualLinkByCode.get(selectedCode) || '',
+          outboundMetadata,
+        )
+      : selectedCode);
 
   return {
     code,
     sectionName,
     displayName: groupCache?.displayName || displayName,
+    providerBalancer,
     selectedCode: selectedCode || undefined,
     selectedName: selectedName || undefined,
     url: groupCache?.url,
@@ -1229,6 +1239,8 @@ function buildProxyGroupOutbounds(
       urlTestConfig?.displayName ||
       getOutboundDisplayName(code, item, link, outboundMetadata);
     const isRuntimeUrlTest = isUrlTestProxyEntry(item);
+    const isProviderBalancer =
+      item?.value.type?.toLowerCase() === 'loadbalance';
 
     return [
       {
@@ -1243,13 +1255,16 @@ function buildProxyGroupOutbounds(
           : undefined,
         runtimeAvailable: item ? undefined : false,
         urlTestInfo:
-          urlTestConfig || isRuntimeUrlTest
+          urlTestConfig || isRuntimeUrlTest || isProviderBalancer
             ? buildUrlTestInfo({
                 code,
                 sectionName,
                 displayName,
                 entry: item,
-                groupCache: urltestGroups[code],
+                providerBalancer: isProviderBalancer || undefined,
+                groupCache: isProviderBalancer
+                  ? undefined
+                  : urltestGroups[code],
                 proxyByCode,
                 manualLinkByCode,
                 outboundMetadata,
