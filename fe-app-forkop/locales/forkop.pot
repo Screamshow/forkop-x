@@ -1116,7 +1116,7 @@ msgid "Forkop service is stopped. Start the service to display the dashboard."
 msgstr ""
 
 #: ../luci-app-forkop/htdocs/luci-static/resources/view/forkop/settings.js:702
-msgid "Forkop will not modify your DHCP configuration"
+msgid "Forkop X will not modify your DHCP configuration"
 msgstr ""
 
 #: src/forkop/tabs/updates/fullUninstall.ts:91
@@ -3176,7 +3176,7 @@ msgstr ""
 msgid "Services outside interception"
 msgstr ""
 
-msgid "Exclusions apply to real IPs. Xrust handles FakeIP. A dedicated cgroup is required."
+msgid "The exclusion applies only to IP addresses. Connections by domain name follow the general routing rules."
 msgstr ""
 
 msgid "Unable to read the OpenWrt service list."

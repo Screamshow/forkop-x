@@ -857,7 +857,7 @@ function createSettingsContent(section) {
     form.Flag,
     "dont_touch_dhcp",
     _("Dont Touch My DHCP!"),
-    _("Forkop will not modify your DHCP configuration"),
+    _("Forkop X will not modify your DHCP configuration"),
   );
   o.default = "0";
   o.rmempty = false;
@@ -940,7 +940,7 @@ function createSettingsContent(section) {
     form.MultiValue,
     "bypass_services",
     _("Services outside interception"),
-    _("Exclusions apply to real IPs. Xrust handles FakeIP. A dedicated cgroup is required."),
+    _("The exclusion applies only to IP addresses. Connections by domain name follow the general routing rules."),
   );
   o.rmempty = true;
   const loadBypassServices = o.load;

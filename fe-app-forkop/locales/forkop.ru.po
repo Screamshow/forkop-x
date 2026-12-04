@@ -776,8 +776,8 @@ msgstr "Служба Forkop остановлена. Запустите серв�
 msgid "Forkop service is stopped. Start the service to display the dashboard."
 msgstr "Служба Forkop остановлена. Запустите сервис для отображения дашборда."
 
-msgid "Forkop will not modify your DHCP configuration"
-msgstr "Forkop не будет изменять вашу конфигурацию DHCP"
+msgid "Forkop X will not modify your DHCP configuration"
+msgstr "Forkop X не будет изменять вашу конфигурацию DHCP"
 
 msgid "Forkop X has been removed."
 msgstr "Forkop X удалён."
@@ -2304,8 +2304,8 @@ msgstr "Exit Node ожидает одобрения. Включите Exit Node 
 msgid "Services outside interception"
 msgstr "Службы вне перехвата"
 
-msgid "Exclusions apply to real IPs. Xrust handles FakeIP. A dedicated cgroup is required."
-msgstr "Исключение действует для реальных IP. FakeIP обрабатывает Xrust. Нужна отдельная cgroup."
+msgid "The exclusion applies only to IP addresses. Connections by domain name follow the general routing rules."
+msgstr "Исключение действует только для IP. Соединения по доменам обрабатываются общими правилами."
 
 msgid "Unable to read the OpenWrt service list."
 msgstr "Не удалось получить список служб OpenWrt."
