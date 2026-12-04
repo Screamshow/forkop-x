@@ -54,7 +54,6 @@ expected_shell_scripts="$(
     'forkop/files/etc/init.d/forkop' \
     'forkop/files/etc/init.d/forkop-support' \
     'forkop/files/etc/init.d/forkop-tailscale' \
-    'forkop/files/etc/init.d/forkop-torrserver-direct' \
     'forkop/files/etc/init.d/forkop-xrust' \
     'forkop/files/usr/lib/full-uninstall.sh' \
     'forkop/files/usr/lib/support/lite-install.sh' \

@@ -77,7 +77,6 @@ ops/deployed-nginx/
 !/tests/rust_x_vless_encryption.sh
 !/tests/rust_x_reality_pqv.sh
 !/tests/byedpi_removed.sh
-!/tests/torrserver_direct_fakeip.sh
 !/tests/installer_release_dependencies.sh
 !/tests/sing_box_extended_manual_only.sh
 !/tests/rust_x_release_selection.sh

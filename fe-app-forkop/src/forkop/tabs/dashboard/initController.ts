@@ -1865,13 +1865,6 @@ async function renderServicesInfoWidget() {
           ),
         },
       ),
-      ...(IS_FORKOP_LITE
-        ? []
-        : nestedServiceRow(
-            _('TorrServer Direct'),
-            servicesInfoWidget.data.torrserverDirect,
-            _('Its own worker; part of the Forkop X total above.'),
-          )),
       serviceRow(
         XRUST_NAME,
         Boolean(servicesInfoWidget.data.xrust),

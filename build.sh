@@ -228,7 +228,6 @@ build_backend_root() {
   install -m 0755 "$ROOT_DIR/forkop/files/etc/init.d/forkop-xrust" "$output_root/etc/init.d/forkop-xrust"
   install -m 0755 "$ROOT_DIR/forkop/files/etc/init.d/forkop-support" "$output_root/etc/init.d/forkop-support"
   install -m 0755 "$ROOT_DIR/forkop/files/etc/init.d/forkop-tailscale" "$output_root/etc/init.d/forkop-tailscale"
-  install -m 0755 "$ROOT_DIR/forkop/files/etc/init.d/forkop-torrserver-direct" "$output_root/etc/init.d/forkop-torrserver-direct"
   install -m 0644 "$ROOT_DIR/forkop/files/etc/config/forkop" "$output_root/etc/config/forkop"
   install -m 0644 "$ROOT_DIR/forkop/files/etc/config/forkop" "$output_root/usr/share/forkop/defaults/forkop"
   install -m 0755 "$ROOT_DIR/forkop/files/usr/share/forkop/mirror-migration.sh" "$output_root/usr/share/forkop/mirror-migration.sh"
@@ -252,7 +251,6 @@ build_backend_root() {
     "$output_root/usr/lib/forkop/tailscale/lan.sh" \
     "$output_root/usr/lib/forkop/tailscale/transport.sh" \
     "$output_root/usr/lib/forkop/support/ssh-gate.sh" \
-    "$output_root/etc/init.d/forkop-torrserver-direct" \
     "$output_root/usr/bin/forkop" \
     "$output_root/usr/share/forkop/mirror-migration.sh" \
     "$output_root/usr/share/forkop/zapret-manager-migrate.sh" \
@@ -264,11 +262,11 @@ build_backend_root() {
     printf '%s\n' lite > "$output_root/usr/share/forkop/edition"
     install -m 0644 "$ROOT_DIR/forkop/lite/yacd-cleanup.sh" "$ROOT_DIR/forkop/lite/yacd-stock.sha256" \
       "$output_root/usr/lib/forkop/service/"
-    rm -rf -- "$output_root/usr/lib/forkop/"{support,tailscale,torrserver}
-    rm -f -- "$output_root/etc/init.d/forkop-"{support,tailscale,torrserver-direct} \
+    rm -rf -- "$output_root/usr/lib/forkop/"{support,tailscale}
+    rm -f -- "$output_root/etc/init.d/forkop-"{support,tailscale} \
       "$output_root/usr/lib/forkop/service/proxy_transport.uc" \
       "$output_root/usr/share/forkop/zapret-manager-"{migrate,upgrade}.sh
-    sed -i -E '/[[:space:]]option (enable_yacd|support_operator_ip|direct_proxy_enabled|direct_proxy_port|torrserver_direct_enabled)[[:space:]]/d' \
+    sed -i -E '/[[:space:]]option (enable_yacd|support_operator_ip|direct_proxy_enabled|direct_proxy_port)[[:space:]]/d' \
       "$output_root/etc/config/forkop" "$output_root/usr/share/forkop/defaults/forkop"
   fi
   sed -i -e "s/@FORKOP_EDITION@/$FORKOP_EDITION/g" "$output_root/usr/share/forkop/upgrade-recovery"

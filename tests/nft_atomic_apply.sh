@@ -16,7 +16,12 @@ printf '%s\n' "$*" >>"$NFT_ATOMIC_LOG"
 if [ "$1" = "-f" ] && [ -n "${NFT_ATOMIC_INCLUDED:-}" ] &&
    grep -Fxq 'include "/proc/self/fd/3"' "$2"; then
     cat <&3 >"$NFT_ATOMIC_INCLUDED" || exit 1
-    [ "${NFT_ATOMIC_REJECT_AUGMENTED:-0}" = "0" ] || exit 1
+    case "${NFT_ATOMIC_REJECT_AUGMENTED:-never}" in
+      always) exit 1 ;;
+      stale)
+        if grep -Fq 'services/restarting/instance1' "$2"; then exit 1; fi
+        ;;
+    esac
 fi
 [ "${NFT_ATOMIC_FAIL:-}" = "$1 $2" ] && exit 1
 [ "$1" = "list" ] && exit 1
@@ -45,13 +50,20 @@ grep -Fxq -- "-f $WORK_DIR/candidate.nft" "$WORK_DIR/nft.log" || fail "candidate
 
 mkdir -p "$WORK_DIR/modules/service"
 cat >"$WORK_DIR/modules/service/bypass.uc" <<'EOF_BYPASS'
+let discoveries = 0;
 return {
     CHAIN: "service_bypass",
-    candidate_rules: (table) => 'add rule inet ' + table + ' service_bypass socket cgroupv2 level 3 "services/telemt/instance1" counter accept comment "telemt:123"\n'
+    candidate_rules: (table) => {
+        let rules = 'add rule inet ' + table + ' service_bypass socket cgroupv2 level 3 "services/telemt/instance1" counter accept comment "telemt:123"\n';
+        discoveries++;
+        if (discoveries == 1 && getenv("NFT_ATOMIC_REJECT_AUGMENTED") == "stale")
+            rules += 'add rule inet ' + table + ' service_bypass socket cgroupv2 level 3 "services/restarting/instance1" counter accept comment "restarting:456"\n';
+        return rules;
+    }
 };
 EOF_BYPASS
 
-for reject in 0 1; do
+for reject in never stale always; do
   : >"$WORK_DIR/nft.log"
   : >"$WORK_DIR/augmented.nft"
   : >"$WORK_DIR/included.nft"
@@ -65,12 +77,24 @@ for reject in 0 1; do
     fail "augmented transaction did not include the unchanged base candidate"
   grep -Fq 'add rule inet ForkopTable service_bypass socket cgroupv2 level 3 "services/telemt/instance1"' \
     "$WORK_DIR/augmented.nft" || fail "augmented transaction omitted the service rule"
-  [ "$(wc -l <"$WORK_DIR/nft.log")" -eq "$((2 + reject))" ] ||
-    fail "unexpected transaction count after service rule attempt"
-  if [ "$reject" = 1 ]; then
-    [ "$(tail -n 1 "$WORK_DIR/nft.log")" = "-f $WORK_DIR/candidate.nft" ] ||
-      fail "failed service rule attempt did not fall back to the base candidate"
-  fi
+  case "$reject" in
+    never)
+      [ "$(wc -l <"$WORK_DIR/nft.log")" -eq 2 ] ||
+        fail "successful service rule application performed extra transactions"
+      ;;
+    stale)
+      [ "$(wc -l <"$WORK_DIR/nft.log")" -eq 3 ] &&
+      [ "$(grep -Fc 'services/telemt/instance1' "$WORK_DIR/augmented.nft")" -eq 2 ] &&
+      [ "$(grep -Fc 'services/restarting/instance1' "$WORK_DIR/augmented.nft")" -eq 1 ] &&
+      ! grep -Fxq -- "-f $WORK_DIR/candidate.nft" "$WORK_DIR/nft.log" ||
+        fail "retry did not preserve the stable service rule after rediscovery"
+      ;;
+    always)
+      [ "$(wc -l <"$WORK_DIR/nft.log")" -eq 4 ] &&
+      [ "$(tail -n 1 "$WORK_DIR/nft.log")" = "-f $WORK_DIR/candidate.nft" ] ||
+        fail "failed service rules did not fall back after one retry"
+      ;;
+  esac
 done
 
 : >"$WORK_DIR/nft.log"

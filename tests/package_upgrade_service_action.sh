@@ -72,3 +72,139 @@ ui package-upgrade-transition-active && fail 'dead PID still blocked' || true
 job=$(ui service-action-begin-if-idle restart watchdog) || fail 'dead marker blocked guarded restart'
 ui service-action-finish "$job" true done 0 >/dev/null || fail 'could not finish dead-owner fixture'
 echo 'PASS: package upgrade waits for active service action and blocks concurrent starts'
+
+export FORKOP_RETIRED_FIXTURE="$work/retired"
+export FORKOP_PACKAGE_TEST_ROOT="$FORKOP_RETIRED_FIXTURE"
+mkdir -p "$FORKOP_RETIRED_FIXTURE/bin" "$FORKOP_RETIRED_FIXTURE/etc/rc.d" "$FORKOP_RETIRED_FIXTURE/tmp"
+PATH="$FORKOP_RETIRED_FIXTURE/bin:$PATH"
+export PATH
+cat > "$FORKOP_RETIRED_FIXTURE/bin/ubus" <<'SH'
+#!/bin/sh
+set -eu
+root="$FORKOP_RETIRED_FIXTURE"
+json=$(printf '%s' "$4" | tr -d '[:space:]')
+[ "$1:$2:$json" = 'call:service:{"name":"forkop-torrserver-direct"}' ] || exit 1
+if [ "$3" = list ]; then
+    [ ! -e "$root/ubus-unavailable" ] || exit 1
+    if [ -e "$root/registered" ]; then
+        printf '{"forkop-torrserver-direct":{"instances":{"instance1":{"pid":%s}}}}\n' "$(cat "$root/worker-pid")"
+    else
+        printf '{}\n'
+    fi
+elif [ "$3" = delete ]; then
+    printf 'stop worker\n' >> "$root/actions"
+    rm "$root/registered"
+else
+    exit 1
+fi
+SH
+cat > "$FORKOP_RETIRED_FIXTURE/bin/nft" <<'SH'
+#!/bin/sh
+set -eu
+root="$FORKOP_RETIRED_FIXTURE"
+case "$*" in
+    'list tables')
+        [ -e "$root/empty-ruleset" ] || printf 'table inet ForkopTable\n'
+        if [ -e "$root/legacy-table" ]; then
+            printf 'table inet ForkopTorrServerDirect\n'
+        fi
+        ;;
+    'delete table inet ForkopTorrServerDirect')
+        [ ! -e "$root/registered" ] && ! kill -0 "$(cat "$root/worker-pid")" 2>/dev/null || exit 1
+        printf 'delete legacy table\n' >> "$root/actions"
+        rm "$root/legacy-table"
+        ;;
+    *) exit 1 ;;
+esac
+SH
+chmod +x "$FORKOP_RETIRED_FIXTURE/bin/ubus" "$FORKOP_RETIRED_FIXTURE/bin/nft"
+rc_dir="$FORKOP_RETIRED_FIXTURE/etc/rc.d"
+ruleset="$FORKOP_RETIRED_FIXTURE/tmp/forkop-torrserver-direct.nft"
+ln -s ../init.d/forkop-torrserver-direct "$rc_dir/S100forkop-torrserver-direct"
+ln -s /etc/init.d/forkop-torrserver-direct "$rc_dir/K9forkop-torrserver-direct"
+ln -s ../init.d/torrserver "$rc_dir/S99torrserver"
+ln -s ../init.d/unrelated "$rc_dir/S98forkop-torrserver-direct"
+: > "$FORKOP_RETIRED_FIXTURE/registered"
+: > "$FORKOP_RETIRED_FIXTURE/legacy-table"
+: > "$ruleset"
+: > "$FORKOP_RETIRED_FIXTURE/tmp/unrelated.nft"
+sleep 2 &
+worker=$!
+printf '%s\n' "$worker" > "$FORKOP_RETIRED_FIXTURE/worker-pid"
+pkg retire-torrserver-direct "$rc_dir" || fail 'legacy helper retirement failed'
+wait "$worker"
+printf 'stop worker\ndelete legacy table\n' | cmp -s - "$FORKOP_RETIRED_FIXTURE/actions" ||
+    fail 'legacy table was removed before the old helper exited'
+[ ! -L "$rc_dir/S100forkop-torrserver-direct" ] && [ ! -L "$rc_dir/K9forkop-torrserver-direct" ] ||
+    fail 'legacy autostart links remained after update'
+[ -L "$rc_dir/S99torrserver" ] && [ -L "$rc_dir/S98forkop-torrserver-direct" ] ||
+    fail 'retirement touched an unrelated link'
+[ ! -e "$ruleset" ] && [ -e "$FORKOP_RETIRED_FIXTURE/tmp/unrelated.nft" ] ||
+    fail 'retirement did not remove only the legacy scratch rules'
+pkg retire-torrserver-direct "$rc_dir" || fail 'legacy retirement is not idempotent'
+[ "$(wc -l < "$FORKOP_RETIRED_FIXTURE/actions")" -eq 2 ] || fail 'retirement repeated a completed mutation'
+: > "$FORKOP_RETIRED_FIXTURE/empty-ruleset"
+pkg retire-torrserver-direct "$rc_dir" || fail 'retirement rejected a clean installation with no nftables tables'
+
+: > "$FORKOP_RETIRED_FIXTURE/ubus-unavailable"
+: > "$FORKOP_RETIRED_FIXTURE/legacy-table"
+ln -s ../init.d/forkop-torrserver-direct "$rc_dir/S100forkop-torrserver-direct"
+ln -s /etc/init.d/forkop-torrserver-direct "$rc_dir/K9forkop-torrserver-direct"
+if pkg retire-torrserver-direct "$rc_dir"; then
+    fail 'unavailable procd was treated as a stopped helper'
+fi
+[ -e "$FORKOP_RETIRED_FIXTURE/legacy-table" ] || fail 'retirement deleted a table without verifying the helper stopped'
+[ -L "$rc_dir/S100forkop-torrserver-direct" ] && [ -L "$rc_dir/K9forkop-torrserver-direct" ] ||
+    fail 'failed retirement removed legacy links needed on rollback'
+echo 'PASS: package hook retires only the legacy TorrServer Direct worker, links, and table'
+
+export FORKOP_CONFIG_PATH="$work/forkop.conf"
+export FORKOP_UCI_STATE_FILE="$work/uci.state"
+export FORKOP_BYTECODE_CACHE_DIR="$work/bytecode"
+export FORKOP_COMPONENT_UPDATE_CHECK_CACHE_DIR="$work/component-cache"
+export FORKOP_COMPONENT_UPDATE_CHECK_STATE_FILE="$work/component-state"
+export FORKOP_INIT="$work/test-init"
+printf 'config settings settings\n\toption torrserver_direct_enabled 1\n' > "$FORKOP_CONFIG_PATH"
+printf 'forkop.settings=settings\nforkop.settings.torrserver_direct_enabled=1\n' > "$FORKOP_UCI_STATE_FILE"
+cat > "$FORKOP_INIT" <<'SH'
+#!/bin/sh
+case "$1" in
+    start) touch "$FORKOP_RETIRED_FIXTURE/main-started" ;;
+    status) [ -e "$FORKOP_RETIRED_FIXTURE/main-started" ] ;;
+    *) exit 1 ;;
+esac
+SH
+chmod +x "$FORKOP_INIT"
+touch "$FORKOP_PACKAGE_UPGRADE_STATE" "$FORKOP_PACKAGE_UPGRADE_QUIESCE_FILE"
+# Model package replacement having dropped the old init links after preinst saved them.
+printf '%s\n' 'S100 ../init.d/forkop-torrserver-direct' 'K9 /etc/init.d/forkop-torrserver-direct' \
+    > "$FORKOP_RETIRED_FIXTURE/tmp/forkop-legacy-torrserver-links"
+rm "$rc_dir/S100forkop-torrserver-direct" "$rc_dir/K9forkop-torrserver-direct"
+if pkg postinst > "$work/postinst.log" 2>&1; then
+    fail 'postinst reported successful retirement with unavailable procd'
+fi
+grep -q 'Could not completely remove the legacy TorrServer Direct helper state' "$work/postinst.log" ||
+    fail 'retirement failure was not reported by postinst'
+[ -e "$FORKOP_RETIRED_FIXTURE/main-started" ] && [ ! -e "$FORKOP_PACKAGE_UPGRADE_STATE" ] &&
+    [ ! -e "$FORKOP_PACKAGE_UPGRADE_QUIESCE_FILE" ] || fail 'retirement failure skipped restoring the main service'
+[ "$(readlink "$rc_dir/S100forkop-torrserver-direct")" = ../init.d/forkop-torrserver-direct ] &&
+    [ "$(readlink "$rc_dir/K9forkop-torrserver-direct")" = /etc/init.d/forkop-torrserver-direct ] ||
+    fail 'failed postinst did not restore the exact boot links from preinst'
+[ ! -e "$FORKOP_RETIRED_FIXTURE/tmp/forkop-legacy-torrserver-links" ] || fail 'rollback kept the temporary link snapshot'
+rm "$FORKOP_RETIRED_FIXTURE/ubus-unavailable"
+if [ ! -e /lib/apk/db/installed ]; then
+    pkg postinst || fail 'pending opkg configuration blocked rollback of other packages'
+    [ -e "$FORKOP_RETIRED_FIXTURE/legacy-table" ] && [ -L "$rc_dir/S100forkop-torrserver-direct" ] &&
+        [ -L "$rc_dir/K9forkop-torrserver-direct" ] || fail 'opkg reconfigured the legacy helper during rollback'
+    pkg prerm upgrade || fail 'opkg could not prepare to replace the retried backend during rollback'
+    [ "$(readlink "$rc_dir/S100forkop-torrserver-direct")" = ../init.d/forkop-torrserver-direct ] &&
+        [ "$(readlink "$rc_dir/K9forkop-torrserver-direct")" = /etc/init.d/forkop-torrserver-direct ] &&
+        [ ! -e "$FORKOP_RETIRED_FIXTURE/tmp/forkop-legacy-torrserver-links.rollback" ] ||
+        fail 'opkg retry discarded the boot links needed by the previous backend'
+fi
+pkg postinst || fail 'postinst could not retry retirement after package replacement'
+[ ! -e "$FORKOP_RETIRED_FIXTURE/legacy-table" ] && grep -qx 'forkop.settings.torrserver_direct_enabled=1' "$FORKOP_UCI_STATE_FILE" ||
+    fail 'postinst retry did not remove the legacy table or changed rollback settings'
+[ ! -L "$rc_dir/S100forkop-torrserver-direct" ] && [ ! -L "$rc_dir/K9forkop-torrserver-direct" ] ||
+    fail 'postinst retry did not remove legacy links'
+echo 'PASS: postinst surfaces retirement failure after restoring Forkop and can retry'

@@ -48,6 +48,59 @@ ucode "$WORK/watchdog.uc"
 
 {
     cat <<'UC'
+const TABLE = "ForkopTable", CHAIN = "service_bypass";
+let active, snapshots, reads, batches;
+function chain_rules() { return active; }
+function desired_rules(configured) { return snapshots[reads++]; }
+let fs = {
+    popen: function(command, mode) {
+        assert(command == "nft -f - 2>/dev/null" && mode == "w");
+        return {
+            write: function(batch) { push(batches, batch); return length(batch); },
+            close: function() { return length(batches) == 1 ? 1 : 0; }
+        };
+    }
+};
+UC
+    sed -n '/^function build_rules(/,/^}/p;
+            /^function rule_commands(/,/^}/p;
+            /^function reconcile(/,/^}/p' "$LIB/service/bypass.uc"
+    cat <<'UC'
+let steady = build_rules("steady", { "/services/steady/instance1": 100 });
+let starting = build_rules("starting", { "/services/starting/instance1": 200 });
+let restarted = build_rules("starting", { "/services/starting/instance1": 201 });
+let base = { ...steady, ...starting };
+let fresh = { ...steady, ...restarted };
+let unstable = { ...base, ...build_rules("flapping", { "/services/flapping/instance1": 300 }) };
+for (let fixture in [
+    { first: unstable, latest: base, ok: true, writes: 2, restored: "starting:200" },
+    { first: base, latest: fresh, ok: true, writes: 2, restored: "starting:201" },
+    { first: base, latest: base, ok: false, writes: 1 },
+    { first: base, latest: null, ok: false, writes: 1 },
+    { first: base, latest: steady, ok: true, writes: 1 }
+]) {
+    active = ["steady:100"];
+    snapshots = [fixture.first, fixture.latest];
+    reads = 0;
+    batches = [];
+    assert(reconcile(["steady", "starting", "flapping"]) == fixture.ok, "unexpected exclusion reconcile result");
+    assert(reads == 2 && length(batches) == fixture.writes, "exclusion reconcile did not retry with a bounded fresh snapshot");
+    if (fixture.writes == 2) {
+        let batch = batches[1];
+        assert(index(batch, "flush chain inet ForkopTable service_bypass\n") == 0, "retry is not a full atomic update");
+        assert(index(batch, 'comment "steady:100"') >= 0, "retry lost the steady service exclusion");
+        assert(index(batch, 'comment "' + fixture.restored + '"') >= 0, "retry lost the refreshed service exclusion");
+        assert(index(batch, 'comment "flapping:300"') < 0, "retry retained the vanished cgroup");
+        if (fixture.restored == "starting:201")
+            assert(index(batch, 'comment "starting:200"') < 0, "retry retained the old cgroup inode at the same path");
+    }
+}
+UC
+} >"$WORK/service-bypass.uc"
+ucode "$WORK/service-bypass.uc"
+
+{
+    cat <<'UC'
 let fs = require("fs");
 let common = require("core.common");
 let read_json_file = common.read_json_file;
@@ -149,4 +202,4 @@ assert(watchdog_recover() == 2 && index(calls, "stop-owned-runtime") < 0, "owner
 UC
 } >"$WORK/lifecycle.uc"
 ucode -L "$LIB" "$WORK/lifecycle.uc" "$WORK"
-echo 'Watchdog ownership, interrupted guard rollback, and DNS retry checks passed'
+echo 'Watchdog ownership, service exclusion retry, interrupted guard rollback, and DNS retry checks passed'

@@ -40,7 +40,6 @@ config settings 'settings'
         option support_operator_ip '100.114.74.44'
         option direct_proxy_enabled '0'
         option direct_proxy_port '2080'
-        option torrserver_direct_enabled '0'
         # Forkop releases and maintained lists are downloaded from this mirror.
         option mirror_base_url 'https://mirror.51343.ru'
         option latency_test_url 'https://www.gstatic.com/generate_204'

@@ -17,10 +17,7 @@ const SERVICE_NAME = getenv("FORKOP_SERVICE_NAME") || "forkop";
 // the core actually occupies. A name procd does not know is a component that is
 // not installed and simply adds nothing.
 const TAILSCALE_SERVICE_NAME = "forkop-tailscale";
-const TORRSERVER_SERVICE_NAME = "forkop-torrserver-direct";
 const CORE_SERVICE_NAMES = constants.FORKOP_LITE ? [ xrust.SERVICE_NAME ] : [ xrust.SERVICE_NAME, TAILSCALE_SERVICE_NAME ];
-// Forkop's own workers, each in a procd service of its own.
-const FORKOP_SERVICE_NAMES = constants.FORKOP_LITE ? [ SERVICE_NAME ] : [ SERVICE_NAME, TORRSERVER_SERVICE_NAME ];
 const STATE_UC = LIB_DIR + "/service/state.uc";
 const UI_UC = LIB_DIR + "/service/ui.uc";
 const STATE_DIR = getenv("FORKOP_UI_STATE_DIR") || "/var/run/forkop/ui-state";
@@ -1032,7 +1029,7 @@ function current_ui_state_json() {
             forkop: {
                 running: forkop_is_running,
                 memory_rss_bytes: process_memory.services_group_rss_bytes(
-                    procd_services, FORKOP_SERVICE_NAMES, "/proc"),
+                    procd_services, [ SERVICE_NAME ], "/proc"),
                 restart_blocked: restart_blocked ? 1 : 0,
                 stop_available: stop_available ? 1 : 0,
                 enabled: forkop_is_enabled,
@@ -1046,15 +1043,10 @@ function current_ui_state_json() {
                 enabled: sing_box_is_enabled,
                 status: sing_box_status
             },
-            // The two totals above stay totals; these break out the share of
-            // each that belongs to a service the dashboard names separately.
-            // Disabled optional modules have no row; enabled failures remain visible.
+            // Report the native Tailscale share of the Xrust total separately.
             tailscale: constants.FORKOP_LITE ? null : process_memory.optional_services_state(
                 procd_services, TAILSCALE_SERVICE_NAME, "/proc",
-                fs.stat("/etc/forkop-tailscale/enabled") != null),
-            torrserver_direct: constants.FORKOP_LITE ? null : process_memory.optional_services_state(
-                procd_services, TORRSERVER_SERVICE_NAME, "/proc",
-                trim(as_string(uci_core.get(CONFIG_NAME + ".settings.torrserver_direct_enabled"))) == "1")
+                fs.stat("/etc/forkop-tailscale/enabled") != null)
         },
         runtime_config: forkop_is_running ? monitoring_runtime_config(procd_services) : null,
         config_error,

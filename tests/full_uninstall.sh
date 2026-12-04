@@ -9,7 +9,7 @@ fixture() {
     ROOT="$WORK/$1"
     mkdir -p "$ROOT/etc/opkg" "$ROOT/usr/bin" "$ROOT/bin" "$ROOT/packages" \
         "$ROOT/etc/forkop" "$ROOT/etc/sing-box" "$ROOT/etc/xrust" "$ROOT/etc/config" "$ROOT/etc/init.d" \
-        "$ROOT/usr/lib/forkop/torrserver" "$ROOT/tmp/xrust-rulesets" "$ROOT/tmp/tachyon-rulesets"
+        "$ROOT/usr/lib/forkop/service" "$ROOT/tmp/xrust-rulesets" "$ROOT/tmp/tachyon-rulesets"
     mkdir -p "$ROOT/usr/share/forkop" "$ROOT/etc/forkop-backups"
     cp "$REPO/forkop/files/usr/share/forkop/mirror-migration.sh" "$ROOT/usr/share/forkop/"
     printf 'src/gz base https://vendor.example.test/releases/24.10.2/packages/x86/base\n' > "$ROOT/etc/opkg/distfeeds.conf.pre-forkop-mirror"
@@ -25,7 +25,7 @@ fixture() {
         "$ROOT/etc/config/sing-box-opkg" "$ROOT/etc/config/sing-box.opkg-new" \
         "$ROOT/etc/config/sing-box.opkg-old" "$ROOT/etc/config/sing-box.opkg-dist"
     touch "$ROOT/etc/forkop/secret" "$ROOT/usr/lib/forkop/test" \
-        "$ROOT/usr/lib/forkop/torrserver/direct.uc" "$ROOT/etc/config/forkop"
+        "$ROOT/usr/lib/forkop/service/package.uc" "$ROOT/etc/config/forkop"
     for file in etc/sing-box/config.json etc/xrust/config.json etc/config/sing-box usr/bin/sing-box usr/bin/xrust \
         tmp/xrust-rulesets/main-remote-domains-ruleset.tsrs tmp/tachyon-rulesets/main-remote-domains-ruleset.tsrs; do
         printf 'independent core data\n' > "$ROOT/$file"
@@ -70,7 +70,8 @@ SH
     ln -s ../init.d/tailscale "$ROOT/etc/rc.d/S80tailscale"
     cat > "$ROOT/usr/bin/ucode" <<'SH'
 #!/bin/sh
-printf 'torrserver-direct-rule %s\n' "$*" >> "$FORKOP_UNINSTALL_ROOT/service-calls"
+printf 'torrserver-direct-cleanup %s\n' "$*" >> "$FORKOP_UNINSTALL_ROOT/service-calls"
+exit "${FAIL_TORRSERVER_CLEANUP:-0}"
 SH
     cat > "$ROOT/bin/opkg" <<'SH'
 #!/bin/sh
@@ -148,13 +149,10 @@ for file in sing-box.apk-new sing-box.apk-old sing-box-opkg sing-box.opkg-new si
 done
 grep -qx dnsmasq_restore "$ROOT/service-calls"
 grep -qx 'forkop stop internal=1' "$ROOT/service-calls"
-grep -qx 'torrserver-direct stop' "$ROOT/service-calls"
-grep -qx 'torrserver-direct disable' "$ROOT/service-calls"
 grep -qx 'support stop' "$ROOT/service-calls"
 [ ! -e "$ROOT/etc/init.d/forkop-support" ]
 grep -qx 'user Tailscale installation' "$ROOT/etc/init.d/tailscale"
-grep -Fq 'torrserver-direct-rule ' "$ROOT/service-calls"
-grep -Fq 'torrserver/direct.uc remove' "$ROOT/service-calls"
+grep -Fxq "torrserver-direct-cleanup -L $ROOT/usr/lib/forkop $ROOT/usr/lib/forkop/service/package.uc retire-torrserver-direct $ROOT/etc/rc.d" "$ROOT/service-calls"
 [ ! -e "$ROOT/etc/init.d/forkop-torrserver-direct" ]
 
 fixture missing_backup
@@ -212,6 +210,11 @@ grep -Fq 'Packages were not removed: forkop' "$ROOT"/tmp/forkop-uninstall.*/outp
 fixture failed_dns_restore
 FAIL_DNS_RESTORE=1 run_case failed
 [ -e "$ROOT/packages/forkop" ] && [ -e "$ROOT/usr/lib/forkop/test" ]
+
+fixture failed_torrserver_cleanup
+FAIL_TORRSERVER_CLEANUP=1 run_case complete
+[ ! -e "$ROOT/packages/forkop" ]
+grep -Fq 'Could not completely remove the legacy TorrServer Direct helper state' "$ROOT"/tmp/forkop-uninstall.*/output.log
 
 fixture apk
 mkdir -p "$ROOT/etc/apk/repositories.d" "$ROOT/etc/apk/keys"

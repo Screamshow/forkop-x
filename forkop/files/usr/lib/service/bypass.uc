@@ -165,23 +165,34 @@ function status() {
 }
 
 function reconcile(configured) {
-    let current = chain_rules();
-    if (current == null)
-        return false;
-    let desired = desired_rules(configured);
-    if (desired == null)
-        return false;
-    let ids = sort(keys(desired));
-    if (join("\n", current) == join("\n", ids))
-        return true;
+    let rejected_batch = "";
+    for (let attempt = 0; attempt < 2; attempt++) {
+        let current = chain_rules();
+        if (current == null)
+            return false;
+        let desired = desired_rules(configured);
+        if (desired == null)
+            return false;
+        let ids = sort(keys(desired));
+        if (join("\n", current) == join("\n", ids))
+            return true;
 
-    let batch = "flush chain inet " + TABLE + " " + CHAIN + "\n" +
-        rule_commands(TABLE, desired, ids);
-    let pipe = fs.popen("nft -f - 2>/dev/null", "w");
-    if (!pipe)
-        return false;
-    let written = pipe.write(batch);
-    return pipe.close() == 0 && written == length(batch);
+        let batch = "flush chain inet " + TABLE + " " + CHAIN + "\n" +
+            rule_commands(TABLE, desired, ids);
+        if (batch == rejected_batch)
+            return false;
+        let pipe = fs.popen("nft -f - 2>/dev/null", "w");
+        if (!pipe)
+            return false;
+        let written = pipe.write(batch);
+        if (pipe.close() == 0 && written == length(batch))
+            return true;
+
+        // A cgroup can disappear before nft looks it up. The atomic failure
+        // leaves the existing chain intact. Retry once with fresh cgroup IDs.
+        rejected_batch = batch;
+    }
+    return false;
 }
 
 return { CHAIN, selected, status, candidate_rules, reconcile, socket_support };

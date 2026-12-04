@@ -10,8 +10,8 @@ if [ -z "$MIRROR" ]; then MIRROR="$(uci -q get forkop.settings.mirror_base_url 2
 MIRROR="${MIRROR:-https://mirror.51343.ru}"
 BIN="$ROOT/usr/bin/forkop"
 TORRSERVER_DIRECT_INIT="$ROOT/etc/init.d/forkop-torrserver-direct"
-TORRSERVER_DIRECT_UC="$ROOT/usr/lib/forkop/torrserver/direct.uc"
 UCODE_BIN="$ROOT/usr/bin/ucode"
+PACKAGE_UC="$ROOT/usr/lib/forkop/service/package.uc"
 LOCK="$ROOT/tmp/forkop-full-uninstall.lock"
 COMPONENT_LOCK="$ROOT/var/run/forkop/component-action.lock"
 EDITION="${FORKOP_UNINSTALL_EDITION:-full}"
@@ -154,16 +154,10 @@ run() {
         echo "Could not restore dnsmasq; removal stopped before deleting packages" >&2
         return 1
     fi
-    # Direct proxy is served by the Forkop-managed sing-box runtime, so
-    # stopping Forkop above closes its listener. TorrServer Direct owns a
-    # separate service and nftables table: stop both explicitly before its
-    # configuration and binaries disappear.
-    if [ "$EDITION" = full ] && [ -x "$TORRSERVER_DIRECT_INIT" ]; then
-        "$TORRSERVER_DIRECT_INIT" stop || true
-        "$TORRSERVER_DIRECT_INIT" disable || true
-    fi
-    if [ "$EDITION" = full ] && [ -x "$UCODE_BIN" ] && [ -f "$TORRSERVER_DIRECT_UC" ]; then
-        "$UCODE_BIN" -L "$ROOT/usr/lib/forkop" "$TORRSERVER_DIRECT_UC" remove || true
+    # Retry cleanup of a legacy worker if a previous package update was interrupted.
+    if [ "$EDITION" = full ] && [ -x "$UCODE_BIN" ] && [ -f "$PACKAGE_UC" ]; then
+        "$UCODE_BIN" -L "$ROOT/usr/lib/forkop" "$PACKAGE_UC" retire-torrserver-direct "$ROOT/etc/rc.d" ||
+            echo "Could not completely remove the legacy TorrServer Direct helper state" >&2
     fi
     PHASE=repositories
     state running

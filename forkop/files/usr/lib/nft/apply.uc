@@ -1681,11 +1681,7 @@ function nft_validate_candidate_batch(path) {
     return run_args([ "nft", "-c", "-f", path ]);
 }
 
-function nft_commit_candidate_with_service_rules(path, table) {
-    let rules = service_bypass.candidate_rules(table);
-    if (rules == "")
-        return false;
-
+function nft_commit_candidate_with_service_rules(path, rules) {
     // Include the complete original candidate in the same nft transaction
     // without modifying or duplicating a potentially large list generation.
     // The fd keeps the filename out of nft's include/glob syntax.
@@ -1706,11 +1702,19 @@ function nft_commit_candidate_batch(path, table) {
         return false;
     if (NFT_CANDIDATE_FAIL_PHASE == "apply")
         return false;
-    // A selected service can disappear before nft looks up its cgroup.
-    // The rejected transaction changes nothing. Commit the validated base
-    // policy and let the watchdog retry the optional rules in that case.
-    if (table && nft_commit_candidate_with_service_rules(path, table))
-        return true;
+    if (table) {
+        // A selected service can disappear before nft looks up its cgroup.
+        // Rediscover the groups once after a rejected transaction to preserve
+        // the exclusions for the other services during the same commit.
+        for (let attempt = 0; attempt < 2; attempt++) {
+            let rules = service_bypass.candidate_rules(table);
+            if (rules == "")
+                break;
+            if (nft_commit_candidate_with_service_rules(path, rules))
+                return true;
+        }
+    }
+    // The watchdog retries any optional rules that could not be applied.
     return run_args([ "nft", "-f", path ]);
 }
 

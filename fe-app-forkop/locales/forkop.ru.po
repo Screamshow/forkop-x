@@ -389,9 +389,6 @@ msgstr "Дашборд"
 msgid "Dashboard currently unavailable"
 msgstr "Дашборд сейчас недоступен"
 
-msgid "Dedicated cgroup unavailable"
-msgstr "Отдельная cgroup недоступна"
-
 msgid "Default address for checking server availability and latency. URLTest uses its own address."
 msgstr "Адрес по умолчанию для проверки доступности и задержки серверов. Для URLTest используется собственный адрес."
 
@@ -1072,9 +1069,6 @@ msgstr "Только IPv6"
 
 msgid "Issues detected"
 msgstr "Обнаружены проблемы"
-
-msgid "Its own worker; part of the Forkop X total above."
-msgstr "Отдельный воркер; входит в итог Forkop X выше."
 
 msgid "JSON outbound"
 msgstr "JSON outbound"
@@ -1823,12 +1817,6 @@ msgstr "Допуск"
 msgid "Top level has the highest priority; lower levels are used as fallback"
 msgstr "Верхний уровень имеет самый высокий приоритет; нижние уровни используются как резерв"
 
-msgid "TorrServer Direct"
-msgstr "Прямой TorrServer"
-
-msgid "TorrServer not found"
-msgstr "TorrServer не найден"
-
 msgid "Traffic"
 msgstr "Трафик"
 
@@ -1987,9 +1975,6 @@ msgstr "Укажите имя пользователя и пароль длин�
 
 msgid "Invalid SOCKS5 URL: unsupported transport options"
 msgstr "Неверная ссылка SOCKS5: неподдерживаемые параметры транспорта"
-
-msgid "Waiting for TorrServer"
-msgstr "Ожидание TorrServer"
 
 msgid "Action when this section matches"
 msgstr "Действие при совпадении условий секции"

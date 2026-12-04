@@ -68,7 +68,7 @@ if generate "$LITE" "$WORK/lite.json" >"$WORK/error" 2>&1; then
 fi
 grep -F 'WARP is unavailable in Forkop X Lite' "$WORK/error" >/dev/null
 
-for component in direct_proxy torrserver_direct zapret_manager; do
+for component in direct_proxy zapret_manager; do
     if FORKOP_LIB=$LITE ucode -L "$LITE" "$LITE/components/action.uc" component-action \
         "$component" enable >"$WORK/error"; then
         echo "Lite accepted component action for $component" >&2

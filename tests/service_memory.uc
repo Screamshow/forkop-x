@@ -50,7 +50,7 @@ let core_names = [ "sing-box", "forkop-tailscale" ];
 check(memory.services_group_rss_bytes(services, core_names, root), 8699904,
     "Both services of the core are summed");
 check(memory.services_group_rss_bytes(services, [ "sing-box", "forkop-tailscale",
-    "forkop-torrserver-direct" ], root), 8699904,
+    "absent-component" ], root), 8699904,
     "A component procd does not know adds nothing");
 check(memory.services_group_rss_bytes(services, [ "absent-a", "absent-b" ], root), null,
     "No known service leaves the figure unavailable rather than zero");

@@ -557,10 +557,6 @@ msgstr ""
 msgid "Dashboard currently unavailable"
 msgstr ""
 
-#: src/forkop/tabs/updates/initController.ts:900
-msgid "Dedicated cgroup unavailable"
-msgstr ""
-
 #: ../luci-app-forkop/htdocs/luci-static/resources/view/forkop/settings.js:643
 msgid "Default address for checking server availability and latency. URLTest uses its own address."
 msgstr ""
@@ -1530,10 +1526,6 @@ msgstr ""
 #: src/forkop/tabs/diagnostic/checks/getCheckItemsMeta.ts:17
 #: src/forkop/tabs/diagnostic/helpers/getMeta.ts:20
 msgid "Issues detected"
-msgstr ""
-
-#: src/forkop/tabs/dashboard/initController.ts:1881
-msgid "Its own worker; part of the Forkop X total above."
 msgstr ""
 
 #: ../luci-app-forkop/htdocs/luci-static/resources/view/forkop/section.js:726
@@ -2605,15 +2597,6 @@ msgstr ""
 msgid "Top level has the highest priority; lower levels are used as fallback"
 msgstr ""
 
-#: src/forkop/tabs/dashboard/initController.ts:1879
-#: src/forkop/tabs/updates/initController.ts:894
-msgid "TorrServer Direct"
-msgstr ""
-
-#: src/forkop/tabs/updates/initController.ts:898
-msgid "TorrServer not found"
-msgstr ""
-
 #: src/forkop/tabs/dashboard/initController.ts:1689
 #: src/forkop/tabs/dashboard/partials/renderSections.ts:120
 msgid "Traffic"
@@ -2864,10 +2847,6 @@ msgstr ""
 
 #: src/validators/validateSocksUrl.ts:67 src/validators/validateSocksUrl.ts:77
 msgid "Invalid SOCKS5 URL: unsupported transport options"
-msgstr ""
-
-#: src/forkop/tabs/updates/initController.ts:904
-msgid "Waiting for TorrServer"
 msgstr ""
 
 #: ../luci-app-forkop/htdocs/luci-static/resources/view/forkop/section.js:4809
