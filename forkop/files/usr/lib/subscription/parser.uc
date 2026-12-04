@@ -3170,8 +3170,11 @@ function xray_config_outbounds(config, config_index, config_count, taken) {
             native.fallback = fallback;
             balancer_dependencies[native.fallback] = true;
         }
-        if (balancer.fallback != "")
+        if (balancer.fallback != "") {
             native.explicit_fallback = true;
+            if (balancer.fallback == "direct")
+                native.block_direct_fallback = true;
+        }
         if (default_tag) {
             native.default = default_tag;
             balancer_dependencies[native.default] = true;

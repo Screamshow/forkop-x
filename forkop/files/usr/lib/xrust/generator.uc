@@ -1179,13 +1179,14 @@ function generate_subscription_xray_balancer(config, group, native, context) {
             push(result.outbound_names, native.source_names[source]);
     let target_key = native.explicit_fallback ? "fallback" : "default";
     let target = native[target_key];
-    if (source_refs[target] > 1)
+    // Older normalized caches retain the literal tag only if it was not renamed.
+    let block_direct = native.explicit_fallback && (native.block_direct_fallback === true || target == "direct");
+    if (!block_direct && source_refs[target] > 1)
         runtime_generate_unsupported("Xray balancer reference '" + target + "' matches duplicate provider tags");
-    if (tag_map[target])
+    if (!block_direct && tag_map[target])
         result[target_key] = tag_map[target];
     else {
-        // An unavailable provider target must not fall through to the first
-        // outbound of the generated router config, which is Forkop Direct.
+        // Explicit direct reserves and unavailable provider targets fail closed.
         if (!context.unavailable_tag) {
             let tag = unique_tag(context.source_section + "-xray-unavailable", context.taken);
             context.taken[tag] = true;

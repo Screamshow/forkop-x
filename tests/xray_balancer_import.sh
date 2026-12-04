@@ -24,6 +24,7 @@ function http_block(tag) {
 printf("%J\n", [ {
     Outbounds: [node("edge-2"), node("edge-10"), node("watch-only"), node("unreferenced"),
         detoured("through-reject", "reject"),
+        {Protocol: "freedom", Tag: "direct"}, {Protocol: "freedom", Tag: "direct-1"},
         {Protocol: "freedom", Tag: "exit", Settings: {TargetStrategy: "AsIs", DomainStrategy: "UseIPv4"}},
         {Protocol: "freedom", Tag: "exit-legacy", Settings: {DomainStrategy: "AsIs"}},
         {Protocol: "freedom", Tag: "exit-ipv6", Settings: {TargetStrategy: "UseIPv6", DomainStrategy: "AsIs"}},
@@ -37,6 +38,8 @@ printf("%J\n", [ {
     Routing: {Balancers: [
         {tag: "cyclic", selector: "edge,edge-", strategy: {type: "roundRobin"}},
         {tag: "random", selector: ["edge"], fallbacktag: "exit"},
+        {tag: "forced-direct", selector: ["EDGE"], fallbackTag: "direct"},
+        {tag: "named-direct", selector: ["EDGE"], fallbackTag: "direct-1"},
         {tag: "empty", selector: ["EDGE"], fallbackTag: "reject", strategy: {type: "roundRobin"}},
         {tag: "old-freedom", selector: ["EDGE"], fallbackTag: "exit-legacy"},
         {tag: "custom-freedom", selector: ["EDGE"], fallbackTag: "exit-ipv6"},
@@ -71,12 +74,25 @@ printf("%J\n", [ {
     remarks: "Default no members",
     Outbounds: [node("real-default", "real-default.example")],
     routing: {balancers: [{tag: "available-default", selector: ["unmatched"]}]}
+}, {
+    remarks: "Renamed Direct",
+    outbounds: [node("renamed-first"), {protocol: "freedom", tag: "direct"}],
+    routing: {balancers: [{tag: "renamed", selector: ["unmatched"], fallbackTag: "direct"}]}
 } ]);
 ' > "$work/xray.json"
 
 source_cache="$TMP_SUBSCRIPTION_FOLDER/proxy-subscription-1"
 url="https://provider.example/sub"
 ucode -L "$lib" "$lib/subscription/parser.uc" normalize-content-validated "$work/xray.json" "$source_cache.json"
+# Exercise a previously normalized cache alongside the new marker used for renamed tags.
+ucode -e '
+let fs = require("fs");
+let payload = json(fs.readfile(ARGV[0]));
+for (let o in payload.outbounds)
+    if (o.tag == "forced-direct")
+        delete o.__forkop_xray_balancer.block_direct_fallback;
+fs.writefile(ARGV[0], sprintf("%J\n", payload));
+' "$source_cache.json"
 printf '%s\n' "$url" > "$source_cache.url"
 printf 'INCY/%s' "${FORKOP_VERSION%%-canary.*}" > "$source_cache.user_agent"
 cat > "$work/settings.json" <<'JSON'
@@ -120,6 +136,11 @@ for (let group in [cyclic, random, stable, quickest]) {
 }
 assert(cyclic.default == cyclic.outbounds[1] && !cyclic.observatory, "separate implicit default and explicit fallback");
 assert(nodes[random.fallback]?.type == "direct" && nodes[stable.fallback]?.type == "block", "explicit built-in fallbacks");
+assert(nodes[nodes["Feed forced-direct"].fallback]?.type == "block" &&
+    nodes[nodes["Feed Renamed Direct"].fallback]?.type == "block",
+    "literal direct fallback fails closed in old caches and after a parser tag collision");
+assert(nodes[nodes["Feed named-direct"].fallback]?.type == "direct",
+    "a provider tag resembling a renamed direct tag keeps its original fallback");
 assert(nodes[nodes["Feed old-freedom"].fallback]?.type == "direct" &&
     nodes[nodes["Feed custom-freedom"].fallback]?.type == "block" && !nodes["Feed exit-ipv6"],
     "freedom targetStrategy overrides the legacy domainStrategy without losing plain legacy freedom");
