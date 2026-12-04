@@ -5,6 +5,7 @@
 "require ui";
 "require view.forkop.main as main";
 const _ = main.translateForkop;
+const MAX_LOCAL_PORTS = 128;
 
 // Older native workers store Russian event messages. Translate those at the UI
 // boundary as well, so existing history follows the selected interface language.
@@ -25,10 +26,80 @@ function nativeMessage(message) {
     ["Введите ключ Tailscale", _("Enter a Tailscale auth key")],
     ["Routerich requires an updated Xrust", _("Routerich requires an updated Xrust")],
     ["Не удалось передать ключ", _("Failed to pass the auth key")],
-    ["Не удалось определить локальную IPv4-сеть", _("Failed to determine the local IPv4 network")]
+    ["Не удалось определить локальную IPv4-сеть", _("Failed to determine the local IPv4 network")],
+    ["Invalid Tailscale port list", _("Invalid Tailscale port list")],
+    ["Could not change the Tailscale ports", _("Could not change the Tailscale ports")],
+    ["Could not save the Tailscale ports", _("Could not save the Tailscale ports")],
+    ["Could not apply the Tailscale ports. The previous setting was restored.", _("Could not apply the Tailscale ports. The previous setting was restored.")],
+    ["Could not apply the Tailscale ports or restore the previous rules.", _("Could not apply the Tailscale ports or restore the previous rules.")],
   ];
   for (const [russian, english] of messages) text = text.split(russian).join(english);
   return text;
+}
+
+function editLocalPorts(ports, save) {
+  const rows = [];
+  const list = E("div", { style: "display:grid;gap:8px;margin:12px 0" });
+  const add = E("button", { type: "button", class: "cbi-button cbi-button-add" }, _("Add port"));
+  const error = E("p", { role: "alert" });
+  const submit = E("button", { type: "button", class: "cbi-button cbi-button-apply" }, _("Save"));
+  const cancel = E("button", { type: "button", class: "cbi-button cbi-button-neutral", click: () => ui.hideModal() }, _("Cancel"));
+  const controls = E("fieldset", { style: "margin:0;padding:0;border:0;min-width:0" }, [
+    list, add, error,
+    E("div", { class: "right", style: "display:flex;justify-content:flex-end;gap:8px;margin-top:12px" }, [cancel, submit]),
+  ]);
+  function addRow(value = "tcp:") {
+    const [network, number] = value.split(":");
+    const protocol = E("select", { "aria-label": _("Protocol") }, [
+      E("option", { value: "tcp" }, "TCP"), E("option", { value: "udp" }, "UDP"),
+    ]);
+    protocol.value = network;
+    const port = E("input", { type: "text", inputmode: "numeric", maxlength: "5", "aria-label": _("Port"), placeholder: _("Port"), style: "width:6em;min-width:0" });
+    port.value = number;
+    const remove = E("button", { type: "button", class: "cbi-button cbi-button-remove" }, _("Remove"));
+    const element = E("div", { style: "display:flex;align-items:center;gap:8px;flex-wrap:wrap" }, [protocol, port, remove]);
+    const row = { element, protocol, port };
+    rows.push(row);
+    list.appendChild(element);
+    add.disabled = rows.length >= MAX_LOCAL_PORTS;
+    remove.addEventListener("click", () => {
+      const index = rows.indexOf(row);
+      rows.splice(index, 1);
+      element.remove();
+      error.textContent = "";
+      add.disabled = false;
+      (rows[index]?.port || rows[index - 1]?.port || add).focus();
+    });
+    return port;
+  }
+  ports.forEach(value => addRow(value));
+  add.addEventListener("click", () => addRow().focus());
+  submit.addEventListener("click", async () => {
+    const values = new Set();
+    error.textContent = "";
+    for (const { protocol, port } of rows) {
+      const number = Number(port.value);
+      if (!/^[0-9]{1,5}$/.test(port.value) || number < 1 || number > 65535) {
+        error.textContent = _("Port must be between 1 and 65535");
+        port.focus();
+        return;
+      }
+      const value = protocol.value + ":" + number;
+      if (values.has(value)) {
+        error.textContent = _("Each protocol and port combination must be unique.");
+        port.focus();
+        return;
+      }
+      values.add(value);
+    }
+    controls.disabled = true;
+    try {
+      if (await save(Array.from(values).join(","), message => { error.textContent = message; })) ui.hideModal();
+    } finally {
+      controls.disabled = false;
+    }
+  });
+  ui.showModal(_("Additional router ports"), [controls]);
 }
 
 function createTailscaleContent(section) {
@@ -62,6 +133,8 @@ function createTailscaleContent(section) {
     const lanStatus = E("p", { style: helpStyle });
     const exitNode = E("input", { type: "checkbox" });
     const exitStatus = E("p", { style: helpStyle });
+    const localPorts = E("p", { style: "margin:8px 0", "aria-live": "polite" });
+    const editPorts = E("button", { type: "button", class: "cbi-button cbi-button-neutral" }, _("Edit ports"));
     const labels = { disconnected: _("Tailscale is disconnected"), connecting: _("Connecting to Tailscale…"), reconnecting: _("Reconnecting to Tailscale…"), connected: _("Router is connected to Tailscale"), error: _("Connection error"), unavailable: _("Native Tailscale is unavailable") };
     const routerichLabels = { connecting: _("Connecting to Routerich…"), reconnecting: _("Reconnecting to Routerich…"), connected: _("Router is connected to Routerich") };
     function render(data) {
@@ -122,11 +195,28 @@ function createTailscaleContent(section) {
       ssh.checked = Boolean(data.ssh_enabled);
       lan.disabled = readonly || busy || !data.available;
       lan.checked = Boolean(data.lan_enabled);
-      const routes = (data.lan_routes || []).join(", ");
+      const routes = data.lan_routes || [];
+      const approval = Array.isArray(data.lan_approved_routes)
+        ? data.lan_approved_routes
+        : data.routes_approved ? routes : [];
+      const approved = new Set(approval);
+      const approvedRoutes = routes.filter((route) => approved.has(route));
+      const pendingRoutes = routes.filter((route) => !approved.has(route));
       const routeApproval = routerich
         ? _("). In the Routerich panel, open Routes for this router and approve the route.")
         : _("). In the Tailscale admin console: this router → Edit route settings → approve the route.");
-      lanStatus.textContent = !data.lan_enabled ? "" : data.state !== "connected" ? _("LAN: waiting for connection.") : !data.lan_ready ? _("LAN: failed to configure access.") : data.routes_approved ? _("LAN: access allowed (") + routes + ")." : _("LAN: awaiting approval (") + routes + routeApproval;
+      if (!data.lan_enabled) {
+        lanStatus.textContent = "";
+      } else if (data.state !== "connected") {
+        lanStatus.textContent = _("LAN: waiting for connection.");
+      } else if (!data.lan_ready || !routes.length) {
+        lanStatus.textContent = _("LAN: failed to configure access.");
+      } else if (!pendingRoutes.length) {
+        lanStatus.textContent = _("LAN: access allowed (") + routes.join(", ") + ").";
+      } else {
+        const allowed = approvedRoutes.length ? _("LAN: access allowed (") + approvedRoutes.join(", ") + "). " : "";
+        lanStatus.textContent = allowed + _("LAN: awaiting approval (") + pendingRoutes.join(", ") + routeApproval;
+      }
       lanStatus.style.display = lanStatus.textContent ? "" : "none";
       exitNode.disabled = readonly || busy || !data.exit_available;
       exitNode.checked = Boolean(data.exit_enabled);
@@ -135,6 +225,13 @@ function createTailscaleContent(section) {
         : _("Exit Node: awaiting approval. In the Tailscale admin console: this router → Edit route settings → Use as exit node.");
       exitStatus.textContent = !data.exit_enabled ? "" : !data.exit_available ? _("Exit Node is unavailable.") : data.state !== "connected" ? _("Exit Node: waiting for connection.") : !data.exit_ready ? _("Exit Node: failed to configure access.") : !data.exit_approved ? exitApproval : "";
       exitStatus.style.display = exitStatus.textContent ? "" : "none";
+      editPorts.style.display = readonly ? "none" : "";
+      editPorts.disabled = busy || !data.available || !Array.isArray(data.local_ports);
+      if (Array.isArray(data.local_ports)) {
+        const ports = data.local_ports.map(value => value.toUpperCase().replace(":", " "));
+        const summary = ports.length ? ports.join(", ") : _("No additional ports configured.");
+        if (localPorts.textContent !== summary) localPorts.textContent = summary;
+      }
     }
     async function request(action, args = []) {
       const result = action === "status" && main.isReadOnlyForkopView()
@@ -154,12 +251,12 @@ function createTailscaleContent(section) {
         if (isCurrent()) setStatus(_("Failed to retrieve status"), "error");
       }
     }
-    async function act(action, args = []) {
-      if (busy || main.isReadOnlyForkopView()) return;
+    async function act(action, args = [], onError = message => ui.addNotification(null, E("p", {}, message))) {
+      if (busy || main.isReadOnlyForkopView()) return false;
       const needsKey = action === "connect" && (!latest.saved_identity || enteringNewKey);
       const authKey = needsKey ? key.value.trim() : "";
       if (needsKey && !authKey) {
-        ui.addNotification(null, E("p", {}, _("Enter a Tailscale auth key or a Routerich Device Auth Key."))); return;
+        onError(_("Enter a Tailscale auth key or a Routerich Device Auth Key.")); return false;
       }
       statusGeneration++;
       busy = true; render(latest);
@@ -173,10 +270,15 @@ function createTailscaleContent(section) {
         } else {
           data = await request(action, args);
         }
-        if (data.state === "error") ui.addNotification(null, E("p", {}, nativeMessage(data.message) || _("Failed to connect")));
         latest = data;
+        if (data.state === "error") {
+          onError(nativeMessage(data.message) || (action === "ports" ? _("Tailscale action failed") : _("Failed to connect")));
+          return false;
+        }
+        return true;
       } catch (error) {
-        ui.addNotification(null, E("p", {}, error.message));
+        onError(error.message);
+        return false;
       } finally {
         busy = false;
         if (root.isConnected) render(latest);
@@ -224,6 +326,7 @@ function createTailscaleContent(section) {
       }
     });
     exitNode.addEventListener("change", () => act("exit", [exitNode.checked ? "1" : "0"]));
+    editPorts.addEventListener("click", () => editLocalPorts(latest.local_ports, (value, onError) => act("ports", [value], onError)));
     const root = E("div", { class: "cbi-section fkp-tailscale" }, [
       E("style", {}, `.fkp-tailscale { min-width:0; max-width:100%; box-sizing:border-box; overflow-wrap:anywhere; } #cbi-forkop-tailscale_native > h3 { display: none; } .fkp-tailscale-peers th, .fkp-tailscale-peers td { border-bottom:1px solid rgba(148,163,184,.25) !important; } .fkp-tailscale-peers tbody tr:last-child td:last-child { border-bottom:0 !important; }
 @media (max-width:700px) {
@@ -244,6 +347,12 @@ function createTailscaleContent(section) {
       E("div", { style: "margin:14px 0" }, E("label", { style: "display:inline-flex;align-items:center;gap:8px", title: _("Allow SSH access to this router through Tailscale on port 22.") }, [ssh, _("Allow SSH")])),
       E("div", { style: "margin:14px 0" }, [E("label", { style: "display:inline-flex;align-items:center;gap:8px" }, [lan, _("Allow LAN access")]), lanStatus]),
       E("div", { style: "margin:14px 0" }, [E("label", { style: "display:inline-flex;align-items:center;gap:8px", title: _("Allow devices on your tailnet to access the internet through this router and Forkop rules. LAN and SSH access are enabled separately.") }, [exitNode, _("Use this router as an Exit Node")]), exitStatus]),
+      E("div", { style: "margin:14px 0" }, [
+        E("strong", {}, _("Additional router ports")),
+        E("p", { style: helpStyle }, _("Connect to these ports on the router's LAN address through the approved LAN route.")),
+        localPorts,
+        editPorts,
+      ]),
       logPanel,
     ]);
     main.pollLuciTab(root, refresh, 3000);

@@ -97,6 +97,7 @@ let fs = require("fs");
 let core_ip = require("core.ip");
 const DIR = ARGV[0] + '/support', CANCELLED = DIR + '/cancelled', SERVICE = '/fixture/support';
 const STATE = ARGV[0] + '/native', STATUS = ARGV[0] + '/native-status';
+const LAN_CONFIG = STATE + '/lan.json';
 const START_DEADLINE = ARGV[0] + '/native-deadline', INIT = '/fixture/native';
 let stop_called = false, start_calls = 0, clock_seconds = 100, wall_offset = 0;
 let support_running = false;
@@ -118,7 +119,8 @@ UC
     sed -n '/^function request(/,/^}/p' "$LIB/support/session.uc"
     sed -n '/^function mark_connecting(/,/^}/p; /^function start_pending(/,/^}/p;
             /^function native_flag_write(/,/^}/p; /^function change_native_setting(/,/^}/p;
-            /^function private_lan_routes(/,/^}/p' "$LIB/tailscale/action.uc"
+            /^function private_lan_routes(/,/^}/p; /^function query_network(/,/^}/p; /^function query_lan_status(/,/^}/p;
+            /^function sync_lan_snapshot(/,/^}/p' "$LIB/tailscale/action.uc"
     cat <<'UC'
 fs.mkdir(DIR);
 fs.writefile(DIR + '/operation', 'start');
@@ -154,6 +156,36 @@ assert(start_pending());
 clock_seconds += 21;
 assert(!start_pending(), "failed startup never expires");
 print("#26 support stop revokes locally, #28 whole LAN route is private, #29 restart rollback and deadline\n");
+
+let live_status = {up:true, l3_device:'br-lan', 'ipv4-address':[{address:'192.168.1.1', mask:24}]};
+let ubus_failed = false;
+let lan_removed = false;
+fs.popen = function(command) {
+    let dump = index(command, ' dump ') >= 0;
+    return {read: () => sprintf('%J', dump ? {interface:[]} : live_status),
+        close: () => ubus_failed || (lan_removed && !dump) ? 1 : 0};
+};
+assert(sync_lan_snapshot() == null && fs.stat(LAN_CONFIG) == null, 'sync enabled disabled LAN access');
+assert(native_flag_write(LAN_CONFIG, sprintf('%J', private_lan_routes(live_status))));
+let initial_inode = fs.stat(LAN_CONFIG).inode;
+live_status['ipv4-address'][0].address = '192.168.1.9';
+assert(sync_lan_snapshot() == null && fs.stat(LAN_CONFIG).inode == initial_inode, 'same subnet rewrote config');
+live_status['ipv4-address'][0].address = '192.168.90.1';
+ubus_failed = true;
+assert(sync_lan_snapshot()?.state == 'error' && fs.stat(LAN_CONFIG).inode == initial_inode, 'ubus error rewrote config');
+ubus_failed = false;
+assert(sync_lan_snapshot() == null && read_json(LAN_CONFIG).routes[0] == '192.168.90.0/24', 'new subnet was not saved');
+live_status.up = false;
+assert(sync_lan_snapshot() == null && length(read_json(LAN_CONFIG).routes) == 0, 'old subnet survived LAN down');
+live_status.up = true;
+live_status['ipv4-address'][0].address = '198.51.100.1';
+assert(sync_lan_snapshot() == null && length(read_json(LAN_CONFIG).routes) == 0, 'public subnet was published');
+live_status = {up:true, l3_device:'br-home', 'ipv4-address':[{address:'192.168.90.1', mask:24}]};
+assert(sync_lan_snapshot() == null && read_json(LAN_CONFIG).device == 'br-home' &&
+    read_json(LAN_CONFIG).routes[0] == '192.168.90.0/24', 'LAN recovery did not restore the subnet and device');
+lan_removed = true;
+assert(sync_lan_snapshot() == null && length(read_json(LAN_CONFIG).routes) == 0, 'old subnet survived LAN removal');
+print("Tailscale LAN snapshot renews on subnet changes and recovers after interface down\n");
 UC
 } >"$WORK/native.uc"
 ucode -L "$LIB" "$WORK/native.uc" "$WORK"

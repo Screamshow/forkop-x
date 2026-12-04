@@ -9,6 +9,7 @@ command -v flock >/dev/null 2>&1 || { echo "flock is required (BusyBox flock app
 flock -x 9
 state=/etc/forkop-tailscale
 owned=/var/run/forkop/ui-state/tailscale-lan-owned
+mode=${1:-setup}
 # One ucode run for all constants; shell-env quotes every value.
 constants=$(ucode /usr/lib/forkop/core/constants.uc shell-env)
 eval "$constants"
@@ -16,6 +17,11 @@ table=$NFT_TABLE_NAME
 interfaces=$NFT_INTERFACE_SET_NAME
 mark=$NFT_FAKEIP_MARK
 tproxy=$SB_TPROXY_INBOUND_PORT
+private_lan='{ 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 }'
+exit_probe_chain=forkop_ts_exit_probe
+# A transient bit on public TUN ingress only; cleared before mangle or routing.
+exit_probe_mark=0x01000000
+exit_probe_clear=0xfeffffff
 case "$table:$interfaces" in *[!a-zA-Z0-9_:]*) exit 1;; esac
 case "$mark" in 0x*[!0-9a-fA-F]*) exit 1;; esac
 case "$tproxy" in ''|*[!0-9]*) exit 1;; esac
@@ -44,7 +50,13 @@ if [ ! -x "$ip_command" ] || ! supports_route_table "$ip_command"; then
 fi
 ip() { "$ip_command" "$@"; }
 
+remove_exit_probe() {
+    nft flush chain inet "$table" "$exit_probe_chain" 2>/dev/null || true
+    nft delete chain inet "$table" "$exit_probe_chain" 2>/dev/null || true
+}
+
 cleanup() {
+    remove_exit_probe
     for chain in forward input; do
         nft -a list chain inet fw4 "$chain" 2>/dev/null | sed -n '/comment "forkop-native-tailscale"/s/.*# handle \([0-9][0-9]*\).*/\1/p' | while read -r handle; do
             nft delete rule inet fw4 "$chain" handle "$handle" 2>/dev/null || true
@@ -65,24 +77,51 @@ cleanup() {
         rm -f "$owned"
     fi
 }
-[ "${1:-}" = cleanup ] && { cleanup; exit 0; }
+[ "$mode" = cleanup ] && { cleanup; exit 0; }
 [ ! -f /var/run/forkop/ui-state/tailscale-stopping ] || exit 1
 [ -e /sys/class/net/forkop-tslan ] || exit 1
 [ "$(cat /proc/sys/net/ipv4/ip_forward)" = 1 ] || exit 1
-devices=''
+lan_requested=0
+lan_candidate=0
+lan_device=''
 if [ -f "$state/lan.json" ]; then
-    device=$(jsonfilter -i "$state/lan.json" -e '@.device')
-    case "$device" in ''|*[!a-zA-Z0-9_.-]*) exit 1;; esac
-    devices="$device"
+    lan_requested=1
+    lan_device=$(jsonfilter -i "$state/lan.json" -e '@.device' 2>/dev/null || true)
+    case "$lan_device" in
+        ''|forkop-tslan|lo|*[!a-zA-Z0-9_.-]*) ;;
+        *) [ ! -e "/sys/class/net/$lan_device" ] || lan_candidate=1;;
+    esac
 fi
-exit_mode=0
+exit_requested=0
+exit_candidate=0
+wan=''
 if [ -f "$state/exit-enabled" ]; then
-    exit_mode=1
-    wan=$( { ip -4 route show default; ip -6 route show default; } | awk '{for(i=1;i<NF;i++) if($i=="dev") print $(i+1)}' | sort -u)
-    [ -n "$wan" ] || exit 1
-    devices="$devices $wan"
+    exit_requested=1
+    wan=$( { ip -4 route show default; ip -6 route show default; } | awk '
+        { for(i=1;i<NF;i++) if($i=="dev" && $(i+1) !~ /[^a-zA-Z0-9_.-]/ &&
+          $(i+1) != "forkop-tslan" && $(i+1) != "lo") print $(i+1) }' | sort -u)
+    if [ -n "$wan" ] && nft list set inet "$table" "$interfaces" >/dev/null 2>&1 &&
+        nft list chain inet "$table" mangle >/dev/null 2>&1 &&
+        nft list chain inet "$table" proxy >/dev/null 2>&1; then
+        exit_candidate=1
+    fi
 fi
-[ -n "$devices" ] || exit 1
+
+report() {
+    case "$mode" in
+        setup-status) printf 'lan=%s exit=%s\n' "$1" "$2";;
+        setup-lan|check-lan) [ "$1" = 1 ];;
+        *) # The previous Xrust uses the exit status for both modes.
+            [ "$lan_requested$exit_requested" != 00 ] &&
+                [ "$lan_requested$exit_requested" = "$1$2" ];;
+    esac
+}
+
+# Leave a previous installation guarded even if both modes lost prerequisites.
+if [ "$lan_candidate$exit_candidate" = 00 ] && [ ! -f "$owned" ]; then
+    report 0 0
+    exit $?
+fi
 # Refuse another owner's table, priority or overlapping policy selector.
 for family in -4 -6; do
     rules=$(ip "$family" rule show)
@@ -113,16 +152,57 @@ done
 if nft list table inet forkop_native_tailscale >/dev/null 2>&1; then
     [ -f "$owned" ] || exit 1
 fi
-elements=''
-for device in $devices; do
-    case "$device" in ''|forkop-tslan|lo|*[!a-zA-Z0-9_.-]*) exit 1;; esac
-    elements="${elements}${elements:+, }\"$device\""
-done
-signature="$exit_mode $elements $mark $tproxy"
-if [ "$exit_mode" = 1 ]; then
-    nft list set inet "$table" "$interfaces" >/dev/null 2>&1 || exit 1
+case "$mode" in
+    check|check-lan) report "$lan_candidate" "$exit_candidate"; exit $?;;
+esac
+local_rules=''
+local_ports=''
+if [ "$lan_candidate" = 1 ] && [ -f "$state/local-ports" ]; then
+    local_ports=$(cat "$state/local-ports" 2>/dev/null || true)
 fi
-[ "${1:-}" != check ] || exit 0
+if [ -n "$local_ports" ]; then
+    # Use only private addresses currently assigned to the LAN device.
+    # The advertised subnet and tailnet policy are checked before TUN ingress.
+    addresses=$(ip -o -4 addr show dev "$lan_device" scope global 2>/dev/null || true)
+    addresses=$(printf '%s\n' "$addresses" | awk '
+        $3 == "inet" {
+            split($4, cidr, "/")
+            split(cidr[1], ip, ".")
+            if (ip[1] == 10 || (ip[1] == 172 && ip[2] >= 16 && ip[2] <= 31) ||
+                (ip[1] == 192 && ip[2] == 168)) {
+                printf "%s%s", delimiter, cidr[1]
+                delimiter = ", "
+            }
+        }')
+    if [ -n "$addresses" ]; then
+        local_rules=$(printf '%s\n' "$local_ports" | awk -F ',' -v addresses="$addresses" '
+            function rule(proto) {
+                if (ports[proto] != "")
+                    printf "add rule inet fw4 forkop_native_ts_input ip daddr { %s } %s dport { %s } accept\n",
+                        addresses, proto, ports[proto]
+            }
+            NR == 1 && NF <= 128 {
+                for (i = 1; i <= NF; i++) {
+                    if ($i !~ /^(tcp|udp):[1-9][0-9]*$/)
+                        exit
+                    split($i, entry, ":")
+                    proto = entry[1]
+                    port = entry[2]
+                    if (port + 0 > 65535)
+                        exit
+                    if (!seen[$i]++)
+                        ports[proto] = ports[proto] (ports[proto] ? ", " : "") port
+                }
+                valid = 1
+            }
+            END {
+                if (NR != 1 || !valid) exit
+                rule("tcp")
+                rule("udp")
+            }
+        ')
+    fi
+fi
 # Tailscale assigns IPv6 tailnet addresses even with an IPv4-only WAN.
 # A router-wide default can disable IPv6 on this newly created owned TUN.
 # Enable only this interface so its required tailnet route can be installed.
@@ -130,12 +210,11 @@ ipv6_disabled=/proc/sys/net/ipv6/conf/forkop-tslan/disable_ipv6
 if [ -f "$ipv6_disabled" ] && [ "$(cat "$ipv6_disabled")" != 0 ]; then
     printf '0\n' > "$ipv6_disabled"
 fi
-refresh=0
-if [ -f "$owned" ] && [ "$(cat "$owned")" != "$signature" ]; then refresh=1; fi
+created=0
 if ! nft list table inet forkop_native_tailscale >/dev/null 2>&1; then
     ip link set forkop-tslan mtu 1280 up
     if [ ! -f "$owned" ]; then
-        printf '%s\n' "$signature" > "$owned"
+        : > "$owned"
         trap 'cleanup' EXIT
     fi
     [ -n "$(ip -4 route show table 52743 2>/dev/null)" ] || ip -4 route add table 52743 100.64.0.0/10 dev forkop-tslan
@@ -145,7 +224,7 @@ if ! nft list table inet forkop_native_tailscale >/dev/null 2>&1; then
     done
     nft -f - <<EOF
 table inet forkop_native_tailscale {
-    set egress { type ifname; elements = { $elements }; }
+    set egress { type ifname; }
     chain mark_reply { type filter hook prerouting priority -151; policy accept;
         iifname "forkop-tslan" ct mark set (ct mark & 0xff00ffff) | 0x880000
         ct direction reply ct mark & 0xff0000 == 0x880000 meta mark set (meta mark & 0xfb00ffff) | 0x880000
@@ -162,6 +241,7 @@ table inet forkop_native_tailscale {
 }
 EOF
     trap - EXIT
+    created=1
 fi
 [ -f "$owned" ] || exit 1
 # Routes can be lost on interface/network reconfiguration while nftables survives.
@@ -172,30 +252,112 @@ for family in -4 -6; do
 done
 batch=/tmp/forkop-ts-lan.$$.nft
 trap 'rm -f "$batch"' EXIT
-: > "$batch"
-if [ "$refresh" = 1 ]; then
-    printf 'flush set inet forkop_native_tailscale egress\nadd element inet forkop_native_tailscale egress { %s }\n' "$elements" >> "$batch"
+apply_rules() {
+    active_exit=$1
+    elements=''
+    if [ "$lan_candidate" = 1 ]; then
+        elements="\"$lan_device\""
+    fi
+    if [ "$active_exit" = 1 ]; then
+        for device in $wan; do
+            [ "$lan_candidate" != 1 ] || [ "$device" != "$lan_device" ] || continue
+            elements="${elements}${elements:+, }\"$device\""
+        done
+    fi
+    signature="$lan_candidate $active_exit $lan_device $elements $mark $tproxy $local_rules"
+    refresh=$created
+    [ "$(cat "$owned")" = "$signature" ] || refresh=1
+    input_hook=0
+    nft list chain inet fw4 input | grep -q 'comment "forkop-native-tailscale"' && input_hook=1
+    {
+        if ! nft list chain inet forkop_native_tailscale guard_ingress >/dev/null 2>&1; then
+            # Migrate an existing owned table in the same transaction as the modes.
+            printf 'add set inet forkop_native_tailscale lan_egress { type ifname; }\n'
+            printf 'add set inet forkop_native_tailscale exit_ingress { type ifname; }\n'
+            printf 'add chain inet forkop_native_tailscale guard_ingress { type filter hook prerouting priority -152; policy accept; }\n'
+            printf 'add rule inet forkop_native_tailscale guard_ingress iifname != "forkop-tslan" return\n'
+            printf 'add rule inet forkop_native_tailscale guard_ingress ip daddr %s return\n' "$private_lan"
+            printf 'add rule inet forkop_native_tailscale guard_ingress iifname != @exit_ingress drop\n'
+            printf 'insert rule inet forkop_native_tailscale guard iifname "forkop-tslan" ip daddr %s oifname != @lan_egress drop\n' "$private_lan"
+            refresh=1
+        fi
+        if ! nft list chain inet forkop_native_tailscale guard_exit_proxy >/dev/null 2>&1; then
+            # A public packet must see the current proxy table in this traversal.
+            # Use two hooks around its probe and consume the bit before classification.
+            printf 'add chain inet forkop_native_tailscale reset_exit_probe { type filter hook prerouting priority -154; policy accept; }\n'
+            printf 'add rule inet forkop_native_tailscale reset_exit_probe iifname != "forkop-tslan" return\n'
+            printf 'add rule inet forkop_native_tailscale reset_exit_probe ip daddr %s return\n' "$private_lan"
+            printf 'add rule inet forkop_native_tailscale reset_exit_probe meta mark set meta mark & %s\n' "$exit_probe_clear"
+            printf 'add chain inet forkop_native_tailscale guard_exit_proxy { type filter hook prerouting priority -152; policy accept; }\n'
+            printf 'add rule inet forkop_native_tailscale guard_exit_proxy iifname != "forkop-tslan" return\n'
+            printf 'add rule inet forkop_native_tailscale guard_exit_proxy ip daddr %s return\n' "$private_lan"
+            printf 'add rule inet forkop_native_tailscale guard_exit_proxy meta mark & %s == 0 drop\n' "$exit_probe_mark"
+            printf 'add rule inet forkop_native_tailscale guard_exit_proxy meta mark set meta mark & %s\n' "$exit_probe_clear"
+        fi
+        if [ "$refresh" = 1 ]; then
+            printf 'flush set inet forkop_native_tailscale egress\n'
+            [ -z "$elements" ] || printf 'add element inet forkop_native_tailscale egress { %s }\n' "$elements"
+            printf 'flush set inet forkop_native_tailscale lan_egress\n'
+            [ "$lan_candidate" != 1 ] ||
+                printf 'add element inet forkop_native_tailscale lan_egress { "%s" }\n' "$lan_device"
+            printf 'flush set inet forkop_native_tailscale exit_ingress\n'
+            [ "$active_exit" != 1 ] ||
+                printf 'add element inet forkop_native_tailscale exit_ingress { "forkop-tslan" }\n'
+        fi
+        if [ "$active_exit" = 1 ]; then
+            probe=$(nft list chain inet "$table" "$exit_probe_chain" 2>/dev/null || true)
+            if ! printf '%s\n' "$probe" | grep -q 'comment "forkop-native-tailscale-exit-probe"'; then
+                # This chain is intentionally absent from a freshly rebuilt proxy table.
+                if [ -n "$probe" ]; then
+                    printf 'flush chain inet %s %s\n' "$table" "$exit_probe_chain"
+                else
+                    printf 'add chain inet %s %s { type filter hook prerouting priority -153; policy accept; }\n' "$table" "$exit_probe_chain"
+                fi
+                printf 'add rule inet %s %s iifname != "forkop-tslan" return\n' "$table" "$exit_probe_chain"
+                printf 'add rule inet %s %s ip daddr %s return\n' "$table" "$exit_probe_chain" "$private_lan"
+                printf 'add rule inet %s %s iifname @%s meta mark set meta mark | %s comment "forkop-native-tailscale-exit-probe"\n' "$table" "$exit_probe_chain" "$interfaces" "$exit_probe_mark"
+                refresh=1
+            fi
+            if [ "$refresh" = 1 ] ||
+                ! nft get element inet "$table" "$interfaces" '{ "forkop-tslan" }' >/dev/null 2>&1; then
+                printf 'add element inet %s %s { "forkop-tslan" }\n' "$table" "$interfaces"
+            fi
+        fi
+        if ! nft list chain inet fw4 forward | grep -q 'comment "forkop-native-tailscale"'; then
+            printf 'insert rule inet fw4 forward iifname "forkop-tslan" accept comment "forkop-native-tailscale"\n'
+        fi
+        if [ "$input_hook" = 0 ] || [ "$refresh" = 1 ]; then
+            nft list chain inet fw4 forkop_native_ts_input >/dev/null 2>&1 ||
+                printf 'add chain inet fw4 forkop_native_ts_input\n'
+            printf 'flush chain inet fw4 forkop_native_ts_input\n'
+            printf 'add rule inet fw4 forkop_native_ts_input meta mark & %s == %s meta l4proto { tcp, udp } accept\n' "$mark" "$mark"
+            [ -z "$local_rules" ] || printf '%s\n' "$local_rules"
+            printf 'add rule inet fw4 forkop_native_ts_input drop\n'
+            [ "$input_hook" = 1 ] ||
+                printf 'insert rule inet fw4 input iifname "forkop-tslan" jump forkop_native_ts_input comment "forkop-native-tailscale"\n'
+        fi
+    } > "$batch" || return 1
+    [ ! -f /var/run/forkop/ui-state/tailscale-stopping ] || return 1
+    [ ! -s "$batch" ] || nft -f "$batch" || return 1
+    printf '%s\n' "$signature" > "$owned.new" && mv "$owned.new" "$owned" || return 1
+    if [ "$active_exit" = 0 ]; then
+        # A concurrent proxy-table rebuild must not invalidate committed LAN rules.
+        remove_exit_probe
+        if nft get element inet "$table" "$interfaces" '{ "forkop-tslan" }' >/dev/null 2>&1; then
+            configured=$(uci -q get forkop.settings.source_network_interfaces || true)
+            case " $configured " in
+                *' forkop-tslan '*) ;;
+                *) nft delete element inet "$table" "$interfaces" '{ "forkop-tslan" }' 2>/dev/null || true;;
+            esac
+        fi
+    fi
+}
+
+if apply_rules "$exit_candidate"; then
+    report "$lan_candidate" "$exit_candidate"
+elif [ "$exit_candidate" = 1 ] && apply_rules 0; then
+    # The proxy set can vanish between the readiness check and the nft transaction.
+    report "$lan_candidate" 0
+else
+    report 0 0
 fi
-if [ "$exit_mode" = 1 ] && ! nft get element inet "$table" "$interfaces" '{ "forkop-tslan" }' >/dev/null 2>&1; then
-    printf 'add element inet %s %s { "forkop-tslan" }\n' "$table" "$interfaces" >> "$batch"
-fi
-if [ "$exit_mode" = 0 ] && nft get element inet "$table" "$interfaces" '{ "forkop-tslan" }' >/dev/null 2>&1; then
-    configured=$(uci -q get forkop.settings.source_network_interfaces || true)
-    case " $configured " in *' forkop-tslan '*) ;; *) printf 'delete element inet %s %s { "forkop-tslan" }\n' "$table" "$interfaces" >> "$batch";; esac
-fi
-if ! nft list chain inet fw4 forward | grep -q 'comment "forkop-native-tailscale"'; then
-    printf 'insert rule inet fw4 forward iifname "forkop-tslan" accept comment "forkop-native-tailscale"\n' >> "$batch"
-fi
-input_hook=0
-nft list chain inet fw4 input | grep -q 'comment "forkop-native-tailscale"' && input_hook=1
-if [ "$input_hook" = 0 ] || [ "$refresh" = 1 ]; then
-    nft list chain inet fw4 forkop_native_ts_input >/dev/null 2>&1 || printf 'add chain inet fw4 forkop_native_ts_input\n' >> "$batch"
-    printf 'flush chain inet fw4 forkop_native_ts_input\n' >> "$batch"
-    printf 'add rule inet fw4 forkop_native_ts_input meta mark & %s == %s meta l4proto { tcp, udp } accept\n' "$mark" "$mark" >> "$batch"
-    printf 'add rule inet fw4 forkop_native_ts_input drop\n' >> "$batch"
-    [ "$input_hook" = 1 ] || printf 'insert rule inet fw4 input iifname "forkop-tslan" jump forkop_native_ts_input comment "forkop-native-tailscale"\n' >> "$batch"
-fi
-[ ! -f /var/run/forkop/ui-state/tailscale-stopping ] || exit 1
-[ ! -s "$batch" ] || nft -f "$batch"
-printf '%s\n' "$signature" > "$owned.new"
-mv "$owned.new" "$owned"

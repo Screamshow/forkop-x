@@ -5,6 +5,6 @@
 715d6f41fd9cc4603f4a676dd3c46166e60b33e87b1514acaccc220df855fcd1  htdocs/luci-static/resources/view/forkop/monitoring.js
 76315e861ee015a6cb014e415565a78731f212d015286f96952086cd51bd2a73  htdocs/luci-static/resources/view/forkop/section.js
 e2fde0f96353f5741cb1ec3e0492287439d2673e07eb7d4f5bef884b053293fd  htdocs/luci-static/resources/view/forkop/settings.js
-499c1f02f2d3f320dd618feea611e4982e499989ab7763561d6fb48a2c47108b  htdocs/luci-static/resources/view/forkop/tailscale.js
+1f1bc4d94c0ad717f5c08e612e6a9cc376b16fb16be7c75c9cd9e470d3ecd1db  htdocs/luci-static/resources/view/forkop/tailscale.js
 8ae43432f6ca9113ae27e456e7e7d54f35fd9f1b823d9e2b39b0e0d809dc9507  htdocs/luci-static/resources/view/forkop/updates.js
 31887c812fa99312d502783496368d39b5fae940bddb17558e26ede1f1401cf3  htdocs/luci-static/resources/view/forkop/whatsapp.js

@@ -222,6 +222,7 @@ function command_spec(command) {
         tailscale_native_ssh: [ "tailscale/action.uc", "ssh", 1 ],
         tailscale_native_lan: [ "tailscale/action.uc", "lan", 2 ],
         tailscale_native_exit: [ "tailscale/action.uc", "exit", 1 ],
+        tailscale_native_ports: [ "tailscale/action.uc", "ports", 1 ],
         package_prerm: [ "service/package.uc", "prerm", 1 ],
         package_postinst: [ "service/package.uc", "postinst", 0 ],
         luci_postinst: [ "service/package.uc", "luci-postinst", 0 ],

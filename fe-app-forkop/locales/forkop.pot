@@ -3216,3 +3216,52 @@ msgstr ""
 
 msgid "Could not refresh the OpenWrt package indexes."
 msgstr ""
+
+#: ../luci-app-forkop/htdocs/luci-static/resources/view/forkop/tailscale.js:43
+msgid "Add port"
+msgstr ""
+
+#: ../luci-app-forkop/htdocs/luci-static/resources/view/forkop/tailscale.js:57
+msgid "Port"
+msgstr ""
+
+#: ../luci-app-forkop/htdocs/luci-static/resources/view/forkop/tailscale.js:102
+#: ../luci-app-forkop/htdocs/luci-static/resources/view/forkop/tailscale.js:334
+msgid "Additional router ports"
+msgstr ""
+
+#: ../luci-app-forkop/htdocs/luci-static/resources/view/forkop/tailscale.js:137
+msgid "Edit ports"
+msgstr ""
+
+#: ../luci-app-forkop/htdocs/luci-static/resources/view/forkop/tailscale.js:215
+msgid "No additional ports configured."
+msgstr ""
+
+#: ../luci-app-forkop/htdocs/luci-static/resources/view/forkop/tailscale.js:335
+msgid "Connect to these ports on the router's LAN address through the approved LAN route."
+msgstr ""
+
+#: ../luci-app-forkop/htdocs/luci-static/resources/view/forkop/tailscale.js:89
+msgid "Each protocol and port combination must be unique."
+msgstr ""
+
+#: ../luci-app-forkop/htdocs/luci-static/resources/view/forkop/tailscale.js:30
+msgid "Invalid Tailscale port list"
+msgstr ""
+
+#: ../luci-app-forkop/htdocs/luci-static/resources/view/forkop/tailscale.js:31
+msgid "Could not change the Tailscale ports"
+msgstr ""
+
+#: ../luci-app-forkop/htdocs/luci-static/resources/view/forkop/tailscale.js:32
+msgid "Could not save the Tailscale ports"
+msgstr ""
+
+#: ../luci-app-forkop/htdocs/luci-static/resources/view/forkop/tailscale.js:33
+msgid "Could not apply the Tailscale ports. The previous setting was restored."
+msgstr ""
+
+#: ../luci-app-forkop/htdocs/luci-static/resources/view/forkop/tailscale.js:34
+msgid "Could not apply the Tailscale ports or restore the previous rules."
+msgstr ""

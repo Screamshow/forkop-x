@@ -652,7 +652,6 @@ function nft_ruleset_other_mark_lines(table_name) {
     let in_forkop_table = false;
     let family = "";
     let current_table = "";
-    let current_chain = "";
 
     for (let line in split(read_stdin(), "\n")) {
         line = as_string(line);
@@ -660,14 +659,10 @@ function nft_ruleset_other_mark_lines(table_name) {
         if (header != null) {
             family = header[1];
             current_table = header[2];
-            current_chain = "";
             in_forkop_table = family == "inet" && current_table == table_name;
             continue;
         }
-        let chain = match(line, /^\s*chain ([^ ]+) \{/);
-        if (chain != null)
-            current_chain = chain[1];
-        if (mark_rules.is_forkop_mark(family, current_table, current_chain, line))
+        if (mark_rules.is_forkop_mark(family, current_table, line))
             continue;
 
         if (!in_forkop_table && (index(line, "mark set") >= 0 || index(line, "meta mark") >= 0))
