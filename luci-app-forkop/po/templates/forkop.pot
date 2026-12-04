@@ -3216,3 +3216,9 @@ msgstr ""
 
 msgid "Could not refresh the OpenWrt package indexes."
 msgstr ""
+
+msgid "Balancer available"
+msgstr ""
+
+msgid "Balancer unavailable"
+msgstr ""

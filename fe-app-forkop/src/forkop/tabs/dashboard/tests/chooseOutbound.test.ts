@@ -204,11 +204,11 @@ it('does not open the URLTest editor for a provider balancer', () => {
     type: 'LoadBalance',
     latency: 0,
     selected: true,
+    providerBalancer: true,
     urlTestInfo: {
       code: 'provider-balance',
       sectionName: 'main',
       displayName: 'Provider group',
-      providerBalancer: true,
       outbounds: [],
     },
   });

@@ -5,6 +5,14 @@ export namespace ClashAPI {
     delay: number;
   }
 
+  export type BalancerStatus =
+    | 'available'
+    | 'unverified'
+    | 'direct'
+    | 'fallback'
+    | 'blocked'
+    | 'unavailable';
+
   export interface ProxyBase {
     type: string;
     name: string;
@@ -12,6 +20,7 @@ export namespace ClashAPI {
     history: ProxyHistoryEntry[];
     now?: string;
     all?: string[];
+    balancerStatus?: BalancerStatus;
   }
 
   export interface Proxies {
@@ -101,6 +110,8 @@ export namespace Forkop {
     selected: boolean;
     country?: string;
     runtimeAvailable?: boolean;
+    providerBalancer?: boolean;
+    balancerStatus?: ClashAPI.BalancerStatus;
     urlTestInfo?: UrlTestInfo;
     priorityInfo?: PriorityInfo;
   }
@@ -118,7 +129,6 @@ export namespace Forkop {
     code: string;
     sectionName?: string;
     displayName: string;
-    providerBalancer?: boolean;
     selectedCode?: string;
     selectedName?: string;
     url?: string;

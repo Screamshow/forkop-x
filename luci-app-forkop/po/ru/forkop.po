@@ -2344,3 +2344,9 @@ msgstr "Не удалось установить модуль ядра для и
 
 msgid "Could not refresh the OpenWrt package indexes."
 msgstr "Не удалось обновить списки пакетов OpenWrt."
+
+msgid "Balancer available"
+msgstr "Доступно"
+
+msgid "Balancer unavailable"
+msgstr "Недоступно"

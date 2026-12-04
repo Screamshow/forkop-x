@@ -1,7 +1,9 @@
 import {
+  renderCheckIcon24,
   renderLoaderCircleIcon24,
   renderInfoIcon24,
   renderRotateCcwIcon24,
+  renderXIcon24,
 } from '../../../../icons';
 import { svgEl } from '../../../../helpers';
 import { prettyBytes } from '../../../../helpers/prettyBytes';
@@ -369,22 +371,42 @@ function renderDefaultState({
       !readonly &&
       section.withTagSelect &&
       outbound.runtimeAvailable !== false &&
+      !outbound.providerBalancer &&
       !outbound.urlTestInfo &&
       !outbound.priorityInfo &&
       latencyTestCodes.has(outbound.code);
-    const latency = E(
-      'span',
-      {
-        class: getDashboardLatencyClass(outbound.latency),
-        'data-latency-section': section.sectionName,
-        'data-latency-outbound': outbound.code,
-      },
-      outbound.latency ? `${outbound.latency}ms` : 'N/A',
-    );
+    const latency = outbound.providerBalancer
+      ? null
+      : E(
+          'span',
+          {
+            class: getDashboardLatencyClass(outbound.latency),
+            'data-latency-section': section.sectionName,
+            'data-latency-outbound': outbound.code,
+          },
+          outbound.latency ? `${outbound.latency}ms` : 'N/A',
+        );
     const footerLabel = getOutboundFooterLabel(outbound);
-    const groupDetailsLabel = outbound.urlTestInfo?.providerBalancer
-      ? _('Nodes')
-      : _('URLTest details');
+    const showStatus =
+      outbound.providerBalancer &&
+      outbound.balancerStatus &&
+      outbound.balancerStatus !== 'unverified';
+    const available = outbound.balancerStatus === 'available';
+    const statusLabel = available
+      ? _('Balancer available')
+      : _('Balancer unavailable');
+    const status = showStatus
+      ? E(
+          'span',
+          {
+            class: `fkp_dashboard-page__balancer-status fkp_dashboard-page__balancer-status--${available ? 'available' : 'unavailable'}`,
+            title: statusLabel,
+            role: 'img',
+            'aria-label': statusLabel,
+          },
+          available ? renderCheckIcon24() : renderXIcon24(),
+        )
+      : null;
     const priorityMembers = renderPriorityMembers(outbound);
     const selectorSwitching = Boolean(selectorSwitchingTag);
     const outboundSwitching = selectorSwitchingTag === outbound.code;
@@ -465,7 +487,7 @@ function renderDefaultState({
                 ),
               ]
             : []),
-          ...(outbound.urlTestInfo
+          ...(outbound.urlTestInfo && !outbound.providerBalancer
             ? [
                 E(
                   'button',
@@ -473,8 +495,8 @@ function renderDefaultState({
                     type: 'button',
                     class:
                       'btn fkp_dashboard-page__outbound-grid__item__copy-button',
-                    title: groupDetailsLabel,
-                    'aria-label': groupDetailsLabel,
+                    title: _('URLTest details'),
+                    'aria-label': _('URLTest details'),
                     click: (event: MouseEvent) => {
                       event.stopPropagation();
                       onShowUrlTestInfo(outbound);
@@ -504,14 +526,25 @@ function renderDefaultState({
               ]
             : []),
         ]),
-        E('div', { class: 'fkp_dashboard-page__outbound-grid__item__footer' }, [
-          E(
-            'div',
-            { class: 'fkp_dashboard-page__outbound-grid__item__type' },
-            renderFlagEmojis(footerLabel),
-          ),
-          latency,
-        ]),
+        ...(footerLabel || latency || status
+          ? [
+              E(
+                'div',
+                { class: 'fkp_dashboard-page__outbound-grid__item__footer' },
+                [
+                  E(
+                    'div',
+                    { class: 'fkp_dashboard-page__outbound-grid__item__type' },
+                    [
+                      ...renderFlagEmojis(footerLabel),
+                      ...(status ? [footerLabel && '\u2060', status] : []),
+                    ],
+                  ),
+                  ...(latency ? [latency] : []),
+                ],
+              ),
+            ]
+          : []),
         ...(priorityMembers ? [priorityMembers] : []),
       ],
     );

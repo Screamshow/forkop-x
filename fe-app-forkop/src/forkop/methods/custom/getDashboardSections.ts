@@ -949,7 +949,6 @@ function buildUrlTestInfo({
   sectionName,
   displayName,
   entry,
-  providerBalancer,
   groupCache,
   proxyByCode,
   manualLinkByCode,
@@ -960,7 +959,6 @@ function buildUrlTestInfo({
   sectionName: string;
   displayName: string;
   entry?: ClashProxyEntry;
-  providerBalancer?: boolean;
   groupCache?: UrlTestCacheGroup;
   proxyByCode: Map<string, ClashProxyEntry>;
   manualLinkByCode: Map<string, string>;
@@ -998,20 +996,12 @@ function buildUrlTestInfo({
   );
   const selectedName =
     outbounds.find((outbound) => outbound.code === selectedCode)?.displayName ||
-    (providerBalancer && selectedCode
-      ? getOutboundDisplayName(
-          selectedCode,
-          proxyByCode.get(selectedCode),
-          manualLinkByCode.get(selectedCode) || '',
-          outboundMetadata,
-        )
-      : selectedCode);
+    selectedCode;
 
   return {
     code,
     sectionName,
     displayName: groupCache?.displayName || displayName,
-    providerBalancer,
     selectedCode: selectedCode || undefined,
     selectedName: selectedName || undefined,
     url: groupCache?.url,
@@ -1254,17 +1244,18 @@ function buildProxyGroupOutbounds(
           ? outboundMetadata?.countries?.[code]
           : undefined,
         runtimeAvailable: item ? undefined : false,
+        providerBalancer: isProviderBalancer || undefined,
+        balancerStatus: isProviderBalancer
+          ? item?.value.balancerStatus
+          : undefined,
         urlTestInfo:
-          urlTestConfig || isRuntimeUrlTest || isProviderBalancer
+          !isProviderBalancer && (urlTestConfig || isRuntimeUrlTest)
             ? buildUrlTestInfo({
                 code,
                 sectionName,
                 displayName,
                 entry: item,
-                providerBalancer: isProviderBalancer || undefined,
-                groupCache: isProviderBalancer
-                  ? undefined
-                  : urltestGroups[code],
+                groupCache: urltestGroups[code],
                 proxyByCode,
                 manualLinkByCode,
                 outboundMetadata,

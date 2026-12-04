@@ -52,6 +52,7 @@ function proxy(
     history: options.history || [],
     now: options.now,
     all: options.all,
+    balancerStatus: options.balancerStatus,
   };
 }
 
@@ -978,10 +979,8 @@ describe('getDashboardSections', () => {
     ]);
   });
 
-  it.each([
-    ['provider-second', 'Second live node'],
-    ['provider-fallback', 'Backup exit'],
-  ])('shows the live provider balancer details for %s', async (now, name) => {
+  const providerSelections = ['provider-second', 'provider-fallback'];
+  it.each(providerSelections)('hides provider members for %s', async (now) => {
     mocks.getConfigSections.mockResolvedValue([
       proxySection({
         subscription_urls: ['https://provider.example/sub'],
@@ -1001,6 +1000,7 @@ describe('getDashboardSections', () => {
             name: 'Provider group',
             now,
             all: ['provider-first', 'provider-second'],
+            balancerStatus: 'available',
           }),
           'provider-first': proxy('VLESS', { name: 'First live node' }),
           'provider-second': proxy('VLESS', { name: 'Second live node' }),
@@ -1010,7 +1010,10 @@ describe('getDashboardSections', () => {
     });
     mocks.fsRead.mockResolvedValue(
       JSON.stringify({
-        outboundMetadata: { names: { 'provider-fallback': 'Backup exit' } },
+        outboundMetadata: {
+          descriptions: { 'provider-balance': 'Provider host description' },
+          names: { 'provider-fallback': 'Backup exit' },
+        },
         urltestGroups: {
           'provider-balance': {
             displayName: 'Old URLTest',
@@ -1030,24 +1033,12 @@ describe('getDashboardSections', () => {
       code: 'provider-balance',
       type: 'LoadBalance',
       selected: true,
-      urlTestInfo: {
-        providerBalancer: true,
-        displayName: 'Provider group',
-        selectedCode: now,
-        selectedName: name,
-        url: undefined,
-        interval: undefined,
-        tolerance: undefined,
-      },
+      providerBalancer: true,
+      displayName: 'Provider group',
+      description: 'Provider host description',
+      balancerStatus: 'available',
     });
-    const members = balancer.urlTestInfo?.outbounds || [];
-    expect(members.map((member) => member.code).sort()).toEqual([
-      'provider-first',
-      'provider-second',
-    ]);
-    expect(members.find((member) => member.selected)?.code).toBe(
-      now === 'provider-fallback' ? undefined : now,
-    );
+    expect(balancer.urlTestInfo).toBeUndefined();
   });
 
   it('sorts outbounds by latency only when enabled and does not prioritize URLTest groups except Fastest', async () => {

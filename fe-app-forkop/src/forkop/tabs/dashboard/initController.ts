@@ -910,19 +910,14 @@ function renderUrlTestInfoModal(outbound: Forkop.Outbound) {
       label: _('Selected'),
       children: [renderUrlTestSelectedValue(info)],
     },
+    { label: _('Testing URL'), children: [renderDetailsUrl(info.url)] },
+    { label: _('Interval'), value: info.interval },
+    { label: _('Tolerance'), value: info.tolerance },
+    {
+      label: _('Interrupt connections'),
+      value: info.interruptExistConnections,
+    },
   ];
-
-  if (!info.providerBalancer) {
-    fields.push(
-      { label: _('Testing URL'), children: [renderDetailsUrl(info.url)] },
-      { label: _('Interval'), value: info.interval },
-      { label: _('Tolerance'), value: info.tolerance },
-      {
-        label: _('Interrupt connections'),
-        value: info.interruptExistConnections,
-      },
-    );
-  }
 
   return E('div', { class: 'fkp_dashboard-page__urltest-details' }, [
     E(
@@ -1010,20 +1005,16 @@ function renderUrlTestInfoModal(outbound: Forkop.Outbound) {
       ),
     ]),
     E('div', { class: 'fkp_dashboard-page__urltest-details__footer' }, [
-      ...(!info.providerBalancer
-        ? [
-            E(
-              'button',
-              {
-                type: 'button',
-                class: 'btn cbi-button cbi-button-action',
-                disabled: isReadOnlyForkopView() || undefined,
-                click: () => renderUrlTestEditorModal(outbound),
-              },
-              _('Edit'),
-            ),
-          ]
-        : []),
+      E(
+        'button',
+        {
+          type: 'button',
+          class: 'btn cbi-button cbi-button-action',
+          disabled: isReadOnlyForkopView() || undefined,
+          click: () => renderUrlTestEditorModal(outbound),
+        },
+        _('Edit'),
+      ),
       E(
         'button',
         {
@@ -1041,7 +1032,7 @@ function renderUrlTestInfoModal(outbound: Forkop.Outbound) {
 
 export function renderUrlTestEditorModal(outbound: Forkop.Outbound) {
   const info = outbound.urlTestInfo;
-  if (!info || info.providerBalancer) return;
+  if (!info || outbound.providerBalancer) return;
 
   const input = (value: unknown, type = 'text') =>
     E('input', { type, value: `${value ?? ''}`, class: 'cbi-input-text' });
@@ -1182,13 +1173,12 @@ export function renderUrlTestEditorModal(outbound: Forkop.Outbound) {
 
 function handleShowUrlTestInfo(outbound: Forkop.Outbound) {
   const info = outbound.urlTestInfo;
-  if (!info) {
+  if (!info || outbound.providerBalancer) {
     return;
   }
 
-  const title = info.providerBalancer ? _('Nodes') : _('URLTest details');
   ui.showModal(
-    `${title}: ${info.displayName || outbound.displayName}`,
+    `${_('URLTest details')}: ${info.displayName || outbound.displayName}`,
     renderUrlTestInfoModal(outbound),
   );
 }
