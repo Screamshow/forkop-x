@@ -6167,6 +6167,13 @@ function loadSectionTableOptions(sectionRef) {
 }
 
 function configureSectionSection(sectionRef) {
+  const handleSort = sectionRef.handleSort;
+  sectionRef.handleSort = function (event) {
+    // LuCI's empty row has no cells for the rule columns.
+    if (!this.cfgsections().length) return;
+    return handleSort.call(this, event);
+  };
+
   const handleRemove = sectionRef.handleRemove;
   sectionRef.handleRemove = function (section_id) {
     whatsapp.assertConfiguration(section_id);
