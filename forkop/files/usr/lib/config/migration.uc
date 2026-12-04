@@ -1297,14 +1297,6 @@ function migrate_secondary_rulesets_to_mirror(ctx) {
     }
 }
 
-// Keep traffic-expensive bypass routes out of every generated subscription
-// group by default. This runs once so an administrator can remove the rule
-// later in the global settings without it being re-added on every reload.
-function migrate_default_subscription_exclude_regex(ctx) {
-    if (length(list_option(ctx.model.settings, "subscription_exclude_regex")) == 0)
-        set_list_option(ctx, ctx.model.settings, "subscription_exclude_regex", [ "🏳️" ]);
-}
-
 function migrate_support_operator_ip(ctx) {
     // Preserve explicit empty values (probes disabled) and custom operators.
     if (ctx.model.settings.support_operator_ip == null)
@@ -1440,7 +1432,6 @@ const MIGRATIONS = [
     { id: "http_connection_urls", run: migrate_http_connection_urls },
     { id: "retired_secondary_rulesets", run: migrate_retired_secondary_rulesets },
     { id: "secondary_rulesets_mirror_v1", run: migrate_secondary_rulesets_to_mirror },
-    { id: "default_subscription_exclude_regex_v1", run: migrate_default_subscription_exclude_regex },
     { id: "support_operator_ip_v1", run: migrate_support_operator_ip },
     { id: "xrust_paths_v1", run: migrate_xrust_paths },
     { id: "bootstrap_dns_protocol_v1", run: migrate_bootstrap_dns_protocol }
