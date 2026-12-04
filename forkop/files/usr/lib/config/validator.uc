@@ -1189,9 +1189,6 @@ function validate_rule(section, sections, context) {
             validate_required_duration_option(connections.urltest_check_interval(section, urltest_id), "rule." + name + ".urltest." + urltest_id + ".urltest_check_interval");
             validate_urltest_tolerance_value(connections.urltest_tolerance(section, urltest_id), name, urltest_id);
             validate_http_url_option(connections.urltest_testing_url(section, urltest_id), "rule." + name + ".urltest." + urltest_id + ".testing_url");
-            let idle_timeout = connections.urltest_idle_timeout(section, urltest_id);
-            if (idle_timeout != "")
-                validate_required_duration_option(idle_timeout, "rule." + name + ".urltest." + urltest_id + ".idle_timeout");
 
             if (contains([ "include", "mixed" ], urltest_filter_mode)) {
                 for (let value in connections.urltest_include_regex(section, urltest_id))

@@ -2008,15 +2008,6 @@
     ]
   },
   {
-    "call": "Idle timeout",
-    "key": "Idle timeout",
-    "places": [
-      "../luci-app-forkop/htdocs/luci-static/resources/view/forkop/section.js:2096",
-      "src/forkop/tabs/dashboard/initController.ts:921",
-      "src/forkop/tabs/dashboard/initController.ts:1162"
-    ]
-  },
-  {
     "call": "Import subscription URLTest groups",
     "key": "Import subscription URLTest groups",
     "places": [
@@ -4878,13 +4869,6 @@
     "key": "Xrust service exists",
     "places": [
       "src/forkop/tabs/diagnostic/checks/runXrustCheck.ts:72"
-    ]
-  },
-  {
-    "call": "Stop checking when URLTest group is not used. Use Xrust duration format like 1d, 12h or 30m.",
-    "key": "Stop checking when URLTest group is not used. Use Xrust duration format like 1d, 12h or 30m.",
-    "places": [
-      "../luci-app-forkop/htdocs/luci-static/resources/view/forkop/section.js:2249"
     ]
   },
   {

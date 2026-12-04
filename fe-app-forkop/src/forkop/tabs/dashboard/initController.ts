@@ -913,7 +913,6 @@ function renderUrlTestInfoModal(outbound: Forkop.Outbound) {
     { label: _('Testing URL'), children: [renderDetailsUrl(info.url)] },
     { label: _('Interval'), value: info.interval },
     { label: _('Tolerance'), value: info.tolerance },
-    { label: _('Idle timeout'), value: info.idleTimeout },
     {
       label: _('Interrupt connections'),
       value: info.interruptExistConnections,
@@ -1040,10 +1039,9 @@ export function renderUrlTestEditorModal(outbound: Forkop.Outbound) {
   const url = input(info.url);
   const interval = input(info.interval);
   const tolerance = input(info.tolerance, 'number');
-  const idleTimeout = input(info.idleTimeout);
   const interrupt = E('input', { type: 'checkbox' });
   interrupt.checked = Boolean(info.interruptExistConnections);
-  const controls = [url, interval, tolerance, idleTimeout, interrupt];
+  const controls = [url, interval, tolerance, interrupt];
   const progress = E('div', {
     class: 'alert-message notice',
     style: 'display:none; margin-top:1em',
@@ -1092,7 +1090,6 @@ export function renderUrlTestEditorModal(outbound: Forkop.Outbound) {
       url.value.trim(),
       interval.value.trim(),
       tolerance.value.trim(),
-      idleTimeout.value.trim(),
       interrupt.checked,
     );
     if ((response.code ?? 0) !== 0)
@@ -1162,7 +1159,6 @@ export function renderUrlTestEditorModal(outbound: Forkop.Outbound) {
         row(_('Testing URL'), url),
         row(_('Interval'), interval),
         row(_('Tolerance'), tolerance),
-        row(_('Idle timeout'), idleTimeout),
         row(_('Interrupt connections'), interrupt),
       ]),
       progress,

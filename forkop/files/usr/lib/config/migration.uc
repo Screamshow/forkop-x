@@ -7,7 +7,6 @@ let fs = require("fs");
 let common = require("core.common");
 let uci_core = require("core.uci");
 let core_url = require("core.url");
-let constants_module = require("core.constants");
 let xrust_constants = require("xrust.constants");
 let cache_identity = require("xrust.cache_identity");
 let domain_config = require("config.domain");
@@ -89,13 +88,6 @@ function command_output(command) {
 
 function run(command) {
     return system(command) == 0;
-}
-
-function constants_context() {
-    let constants = object_or_empty(constants_module);
-    return {
-        urltest_default_idle_timeout: as_string(object_or_empty(xrust_constants).URLTEST_DEFAULT_IDLE_TIMEOUT || "30m")
-    };
 }
 
 function section_name(section) {
@@ -381,46 +373,6 @@ function urltest_filter_mode_filters_enabled(value) {
     return value == "exclude" || value == "include" || value == "mixed";
 }
 
-function duration_to_seconds_value(value) {
-    let rest = as_string(value);
-    if (rest == "")
-        return null;
-
-    let total = 0.0;
-    let multipliers = {
-        ns: 0.000000001,
-        us: 0.000001,
-        ms: 0.001,
-        s: 1,
-        m: 60,
-        h: 3600,
-        d: 86400
-    };
-
-    while (rest != "") {
-        let matched = match(rest, /^([0-9]+(\.[0-9]+)?)(ns|us|ms|s|m|h|d)/);
-        if (!matched)
-            return null;
-
-        let token = as_string(matched[0]);
-        let amount = matched[1] * 1;
-        let unit = matched[3];
-        total += amount * multipliers[unit];
-        rest = substr(rest, length(token));
-    }
-
-    return total <= 0 ? null : int(total + 0.5);
-}
-
-function legacy_urltest_idle_timeout(section, constants) {
-    let interval = option(section, "urltest_check_interval", "3m") || "3m";
-    let interval_seconds = duration_to_seconds_value(interval);
-    let default_idle_seconds = duration_to_seconds_value(object_or_empty(constants).urltest_default_idle_timeout || "30m");
-    return interval_seconds != null && default_idle_seconds != null && interval_seconds > default_idle_seconds
-        ? interval
-        : "";
-}
-
 const LEGACY_URLTEST_OPTIONS = [
     "urltest_enabled",
     "urltest_check_interval",
@@ -688,7 +640,7 @@ function migrate_subscription_url_item_settings(ctx, section) {
     delete_option(ctx, section, "subscription_url_settings");
 }
 
-function migrate_urltest_item_settings(ctx, section, constants) {
+function migrate_urltest_item_settings(ctx, section) {
     let legacy_enabled = bool_option(section, "urltest_enabled", false);
 
     if (legacy_enabled) {
@@ -701,10 +653,6 @@ function migrate_urltest_item_settings(ctx, section, constants) {
         set_option(ctx, child, "detect_server_country", normalize_detect_server_country_method(option(section, "detect_server_country", SERVER_COUNTRY_METHOD_FLAG_EMOJI)));
         set_option(ctx, child, "interrupt_exist_connections", "1");
         set_option(ctx, child, "pin_dashboard", "1");
-
-        let idle_timeout = legacy_urltest_idle_timeout(section, constants);
-        if (idle_timeout != "")
-            set_option(ctx, child, "idle_timeout", idle_timeout);
 
         set_list_option_if_not_empty(ctx, child, "include_countries", option_list_values(section, "urltest_include_countries"));
         set_list_option_if_not_empty(ctx, child, "include_outbounds", option_list_values(section, "urltest_include_outbounds"));
@@ -833,9 +781,9 @@ function migrate_outbound_json_list(ctx, section, legacy_connection_kind) {
     normalize_connections_list(ctx, section, "outbound_json", "outbound_jsons");
 }
 
-function migrate_connection_section(ctx, section, constants, legacy_connection_kind) {
+function migrate_connection_section(ctx, section, legacy_connection_kind) {
     migrate_subscription_url_item_settings(ctx, section);
-    migrate_urltest_item_settings(ctx, section, constants);
+    migrate_urltest_item_settings(ctx, section);
     migrate_interface_item_settings(ctx, section);
     migrate_outbound_json_list(ctx, section, legacy_connection_kind);
 
@@ -996,7 +944,7 @@ function migrate_text_condition(ctx, section, option_name, kind) {
     delete_option(ctx, section, option_name + "_text_mode");
 }
 
-function migrate_rule(ctx, section, converted_from_rule, constants) {
+function migrate_rule(ctx, section, converted_from_rule) {
     let action = migrated_rule_action(section);
     let legacy_connection_kind = legacy_rule_connection_kind(section);
     let proxy_config_type = option(section, "proxy_config_type", "");
@@ -1024,7 +972,7 @@ function migrate_rule(ctx, section, converted_from_rule, constants) {
             delete_option(ctx, section, "urltest_check_interval_disabled");
             delete_option(ctx, section, "subscription_update_interval_disabled");
         }
-        migrate_connection_section(ctx, section, constants, legacy_connection_kind);
+        migrate_connection_section(ctx, section, legacy_connection_kind);
         if (converted_from_rule && subscription_urls != "")
             delete_subscription_cache(ctx, section_name(section));
     }
@@ -1042,9 +990,9 @@ function migrate_rule(ctx, section, converted_from_rule, constants) {
         delete_legacy_urltest_options(ctx, section);
 }
 
-function migrate_rule_section(ctx, section, constants) {
+function migrate_rule_section(ctx, section) {
     set_section_type(ctx, section, "section");
-    migrate_rule(ctx, section, true, constants);
+    migrate_rule(ctx, section, true);
     migrate_combined_domain_conditions(ctx, section);
     migrate_text_condition(ctx, section, "ip_cidr", "subnets");
 }
@@ -1533,9 +1481,8 @@ function apply_migrations(ctx) {
         set_option(ctx, ctx.model.settings, CONFIG_VERSION_OPTION, "1.0.5");
 }
 
-function migrate_podkop_model(model, constants) {
+function migrate_podkop_model(model) {
     let ctx = migration_context(model);
-    constants = object_or_empty(constants);
 
     delete_option(ctx, model.settings, "routing_excluded_ips");
     migrate_dns_server_lists(ctx);
@@ -1543,13 +1490,13 @@ function migrate_podkop_model(model, constants) {
 
     let converted_sections = [];
     for (let section in model.rules) {
-        migrate_rule_section(ctx, section, constants);
+        migrate_rule_section(ctx, section);
         push(converted_sections, section);
     }
     model.rules = [];
 
     for (let section in model.sections) {
-        migrate_rule(ctx, section, false, constants);
+        migrate_rule(ctx, section, false);
         migrate_combined_domain_conditions(ctx, section);
         migrate_text_condition(ctx, section, "ip_cidr", "subnets");
         migrate_rule_set_settings(ctx, section);
@@ -1745,7 +1692,7 @@ function commit_cursor(cursor) {
 
 function migrate_model(model, source) {
     return source == "podkop"
-        ? migrate_podkop_model(model, constants_context())
+        ? migrate_podkop_model(model)
         : migrate_forkop_model(model);
 }
 

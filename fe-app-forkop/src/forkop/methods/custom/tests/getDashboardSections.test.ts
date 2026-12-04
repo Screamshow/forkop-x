@@ -335,7 +335,6 @@ describe('getDashboardSections', () => {
       url: 'https://probe.example/204',
       interval: '3m',
       tolerance: 50,
-      idleTimeout: '30m',
       interruptExistConnections: true,
       selectedCode: 'main-3-out',
       selectedName: 'Third cached',
@@ -421,7 +420,6 @@ describe('getDashboardSections', () => {
               url: 'https://www.gstatic.com/generate_204',
               interval: '70s',
               tolerance: 175,
-              idle_timeout: '30m',
               interrupt_exist_connections: true,
             },
           ],
@@ -450,7 +448,6 @@ describe('getDashboardSections', () => {
       url: 'https://www.gstatic.com/generate_204',
       interval: '70s',
       tolerance: 175,
-      idleTimeout: '30m',
       interruptExistConnections: true,
       selectedName: 'Included 1',
     });

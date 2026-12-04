@@ -2848,7 +2848,6 @@ function xray_config_urltest_options(config) {
     // explicit instead of copying a value with incompatible semantics.
     let result = {
         tolerance: 175,
-        idle_timeout: "30m",
         interrupt_exist_connections: true
     };
 
@@ -2875,7 +2874,7 @@ function xray_config_urltest_options(config) {
 
 function xray_apply_urltest_options(group, options) {
     options = object_or_empty(options);
-    for (let key in [ "url", "interval", "idle_timeout" ]) {
+    for (let key in [ "url", "interval" ]) {
         let value = xray_urltest_option_string(options[key]);
         if (value != "")
             group[key] = value;

@@ -123,7 +123,6 @@ export namespace Forkop {
     url?: string;
     interval?: string;
     tolerance?: string | number;
-    idleTimeout?: string;
     interruptExistConnections?: boolean;
     outbounds: UrlTestMember[];
   }
@@ -277,7 +276,6 @@ export namespace Forkop {
     check_interval?: string;
     tolerance?: string;
     testing_url?: string;
-    idle_timeout?: string;
     interrupt_exist_connections?: '0' | '1';
     pin_dashboard?: '0' | '1';
     filter_mode?: 'disabled' | 'exclude' | 'include' | 'mixed';

@@ -1316,53 +1316,9 @@ function add_subscription_source_with_state(config, section, source_index, sourc
     return added;
 }
 
-function duration_to_seconds(value) {
-    value = as_string(value);
-    if (value == "")
-        return null;
-    if (match(value, /^[0-9]+$/) != null)
-        return int(value, 10);
-
-    let suffix = substr(value, length(value) - 1);
-    let number = substr(value, 0, length(value) - 1);
-    if (match(number, /^[0-9]+$/) == null)
-        return null;
-
-    let multiplier = null;
-    if (suffix == "s")
-        multiplier = 1;
-    else if (suffix == "m")
-        multiplier = 60;
-    else if (suffix == "h")
-        multiplier = 3600;
-    else if (suffix == "d")
-        multiplier = 86400;
-
-    return multiplier == null ? null : int(number, 10) * multiplier;
-}
-
 function urltest_check_interval(section, urltest_id) {
     let interval = connections.urltest_check_interval(section, urltest_id);
     return interval != "" ? interval : "3m";
-}
-
-function legacy_urltest_idle_timeout(section, urltest_id) {
-    if (urltest_id != "urltest")
-        return "";
-
-    let settings = connections.urltest_settings(section, urltest_id);
-    if (type(settings) == "object" && as_string(settings[".type"] || "") == "urltest")
-        return "";
-
-    let interval = urltest_check_interval(section, urltest_id);
-    let interval_seconds = duration_to_seconds(interval);
-    let default_idle_seconds = duration_to_seconds(runtime_constants.URLTEST_DEFAULT_IDLE_TIMEOUT);
-    return interval_seconds != null && interval_seconds > default_idle_seconds ? interval : "";
-}
-
-function urltest_idle_timeout(section, urltest_id) {
-    let configured = connections.urltest_idle_timeout(section, urltest_id);
-    return configured != "" ? configured : legacy_urltest_idle_timeout(section, urltest_id);
 }
 
 function supported_urltest_filter_mode(mode) {
@@ -1788,9 +1744,6 @@ function add_urltest_outbound(config, section, urltest_id, urltest_candidate_tag
         tolerance: int(connections.urltest_tolerance(section, urltest_id), 10),
         interrupt_exist_connections: connections.urltest_interrupt_exist_connections(section, urltest_id)
     };
-    let idle_timeout = urltest_idle_timeout(section, urltest_id);
-    if (idle_timeout != "")
-        urltest_outbound.idle_timeout = idle_timeout;
     urltest_override.apply(urltest_outbound, section_name, urltest_tag);
 
     runtime_subscription.remember_outbound_metadata(state, urltest_tag, display_name, urltest_outbound);
@@ -1800,7 +1753,6 @@ function add_urltest_outbound(config, section, urltest_id, urltest_candidate_tag
         url: urltest_outbound.url,
         interval: urltest_outbound.interval,
         tolerance: urltest_outbound.tolerance,
-        idle_timeout: urltest_outbound.idle_timeout,
         interrupt_exist_connections: urltest_outbound.interrupt_exist_connections
     });
 
@@ -3852,6 +3804,9 @@ function generate_config(output_path, service_address, mwan3_active, supports_xh
     assert_unique_outbound_tags(config);
     outbound_reachability.prune(config, runtime_prunable_outbounds);
     strip_internal_fields(config);
+    for (let outbound in config.outbounds)
+        if (outbound.type == "urltest")
+            outbound.idle_timeout = "10m";
     if (!bootstrap_lists) {
         dns_state.config_path = getenv("FORKOP_APPLIED_XRUST_CONFIG_PATH") || option(settings, "config_path", "");
         dns_state.health = runtime_dns.health_settings(settings);

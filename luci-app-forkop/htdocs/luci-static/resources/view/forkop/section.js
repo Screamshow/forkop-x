@@ -2031,7 +2031,6 @@ function urlTestSettingsKeys() {
     "check_interval",
     "tolerance",
     "testing_url",
-    "idle_timeout",
     "interrupt_exist_connections",
     "pin_dashboard",
     "filter_mode",
@@ -2059,7 +2058,6 @@ function defaultUrlTestSettings(name) {
     check_interval: "3m",
     tolerance: "50",
     testing_url: "https://www.gstatic.com/generate_204",
-    idle_timeout: "30m",
     interrupt_exist_connections: "1",
     pin_dashboard: "1",
     filter_mode: "disabled",
@@ -2072,7 +2070,6 @@ function urlTestChildDefaults() {
     check_interval: "3m",
     tolerance: "50",
     testing_url: "https://www.gstatic.com/generate_204",
-    idle_timeout: "30m",
     interrupt_exist_connections: "1",
     pin_dashboard: "1",
     filter_mode: "disabled",
@@ -2359,20 +2356,6 @@ function addUrlTestItemOptions(itemSection, options = {}) {
   urlTestUrlChoices().forEach((value) => o.value(value));
   o.validate = function (_itemId, value) {
     return validateUrlTestUrl(value);
-  };
-
-  o = itemSection.option(
-    form.Value,
-    "idle_timeout",
-    _("Idle timeout"),
-    _(
-      "Stop checking when URLTest group is not used. Use Xrust duration format like 1d, 12h or 30m.",
-    ),
-  );
-  o.default = "30m";
-  o.rmempty = false;
-  o.validate = function (_itemId, value) {
-    return validateRequiredXrustDuration(value);
   };
 
   o = itemSection.option(

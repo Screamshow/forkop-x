@@ -1206,12 +1206,6 @@ msgstr ""
 msgid "I allow access to local router services for 30 minutes."
 msgstr ""
 
-#: ../luci-app-forkop/htdocs/luci-static/resources/view/forkop/section.js:2096
-#: src/forkop/tabs/dashboard/initController.ts:921
-#: src/forkop/tabs/dashboard/initController.ts:1162
-msgid "Idle timeout"
-msgstr ""
-
 #: ../luci-app-forkop/htdocs/luci-static/resources/view/forkop/section.js:1986
 msgid "Import subscription URLTest groups"
 msgstr ""
@@ -2431,10 +2425,6 @@ msgstr ""
 
 #: src/forkop/services/logErrorMessage.service.ts:28
 msgid "Startup phase %s failed (exit code %s)."
-msgstr ""
-
-#: ../luci-app-forkop/htdocs/luci-static/resources/view/forkop/section.js:2249
-msgid "Stop checking when URLTest group is not used. Use Xrust duration format like 1d, 12h or 30m."
 msgstr ""
 
 #: src/forkop/tabs/diagnostic/partials/renderAvailableActions.ts:100

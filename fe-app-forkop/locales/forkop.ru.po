@@ -845,9 +845,6 @@ msgstr "Ошибка HTTP"
 msgid "I allow access to local router services for 30 minutes."
 msgstr "Разрешаю доступ к локальным сервисам роутера на 30 минут."
 
-msgid "Idle timeout"
-msgstr "Таймаут простоя"
-
 msgid "Import subscription URLTest groups"
 msgstr "Добавлять URLTest группы из подписки"
 
@@ -1699,9 +1696,6 @@ msgstr "Запустить Forkop X"
 
 msgid "Startup phase %s failed (exit code %s)."
 msgstr "Ошибка на этапе запуска %s (код завершения %s)."
-
-msgid "Stop checking when URLTest group is not used. Use Xrust duration format like 1d, 12h or 30m."
-msgstr "Останавливать проверку если URLTest группа не используется. Используйте формат длительности Xrust, например 1d, 12h или 30m."
 
 msgid "Stop Forkop X"
 msgstr "Остановить Forkop X"
