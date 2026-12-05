@@ -164,10 +164,6 @@ export interface StoreType {
       // Undefined until the runtime reports the service; null state means
       // procd does not know it, so the dashboard leaves its row out.
       tailscale?: { running: number; memoryBytes?: number | null } | null;
-      torrserverDirect?: {
-        running: number;
-        memoryBytes?: number | null;
-      } | null;
       stopAvailable: number;
       restartBlocked: number;
       restartConflictConfirmed?: boolean;
@@ -213,10 +209,6 @@ export interface StoreType {
     direct_proxy_enabled: number;
     direct_proxy_address: string;
     direct_proxy_port: string;
-    torrserver_running: number;
-    torrserver_direct_available: number;
-    torrserver_direct_enabled: number;
-    torrserver_direct_active: number;
     openwrt_version: string;
     device_model: string;
   };
@@ -229,8 +221,6 @@ export interface StoreType {
     packetSteeringRestore: { loading: boolean };
     directProxyEnable: { loading: boolean };
     directProxyDisable: { loading: boolean };
-    torrserverDirectEnable: { loading: boolean };
-    torrserverDirectDisable: { loading: boolean };
   };
   updatesChecks: Record<
     Forkop.ComponentName,

@@ -193,6 +193,29 @@ it.each(['Save', 'Use source values'])(
   },
 );
 
+it('does not open the URLTest editor for a provider balancer', () => {
+  const render = vi.fn();
+  const showModal = vi.fn();
+  vi.stubGlobal('E', render);
+  vi.stubGlobal('ui', { showModal });
+  renderUrlTestEditorModal({
+    code: 'provider-balance',
+    displayName: 'Provider group',
+    type: 'LoadBalance',
+    latency: 0,
+    selected: true,
+    providerBalancer: true,
+    urlTestInfo: {
+      code: 'provider-balance',
+      sectionName: 'main',
+      displayName: 'Provider group',
+      outbounds: [],
+    },
+  });
+  expect(render).not.toHaveBeenCalled();
+  expect(showModal).not.toHaveBeenCalled();
+});
+
 it.each([
   { success: false, error: 'router offline' },
   {

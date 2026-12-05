@@ -7,6 +7,7 @@ let fs = require("fs");
 let uci = require("core.uci");
 let locks = require("core.locks");
 let constants = require("core.constants");
+let service_bypass = require("service.bypass");
 
 const LIB_DIR = getenv("FORKOP_LIB") || "/usr/lib/forkop";
 const BIN_PATH = getenv("FORKOP_BIN") || "/usr/bin/forkop";
@@ -100,13 +101,21 @@ function main() {
     let guard_retry_at = 0;
     let ambiguity_reported = false;
     let replacement_attempted = false;
+    let bypass_sync_needed = true;
 
     while (true) {
         let now = int(clock(true)[0]);
 
         // Forkop is intentionally stopped, or its own lifecycle currently
         // owns a transition.  Neither case is an outage for this watchdog.
-        let observing = active() && !transitioning() && now - started >= GRACE_SECONDS;
+        let uci_loaded = uci.reload(CONFIG_NAME);
+        let stable = active() && !transitioning();
+        if (stable && uci_loaded) {
+            let selected = service_bypass.selected();
+            if (bypass_sync_needed || length(selected))
+                bypass_sync_needed = !service_bypass.reconcile(selected) || length(selected) > 0;
+        }
+        let observing = stable && now - started >= GRACE_SECONDS;
         let kind = observing ? xrust_runtime_kind() : "ambiguous";
         if (!observing) {
             failed_since = null;

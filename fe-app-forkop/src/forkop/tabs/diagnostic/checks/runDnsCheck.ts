@@ -56,24 +56,21 @@ export async function runDnsCheck() {
         [
           {
             state: data.bootstrap_dns_status ? 'success' : 'error',
-            key:
-              bootstrapPriority
-                ? _('Active Bootstrap DNS')
-                : _('Bootstrap DNS'),
-            value:
-              bootstrapPriority
-                ? `${bootstrapAddress} (${data.bootstrap_dns_server_index + 1}/${data.bootstrap_dns_server_count})`
-                : bootstrapAddress,
+            key: bootstrapPriority
+              ? _('Active Bootstrap DNS')
+              : _('Bootstrap DNS'),
+            value: bootstrapPriority
+              ? `${bootstrapAddress} (${data.bootstrap_dns_server_index + 1}/${data.bootstrap_dns_server_count})`
+              : bootstrapAddress,
           },
         ],
       ),
       {
         state: data.dns_status ? 'success' : 'error',
         key: mainPriority ? _('Active Main DNS') : _('Main DNS'),
-        value:
-          mainPriority
-            ? `${data.dns_server} [${data.dns_type}] (${data.dns_server_index + 1}/${data.dns_server_count})`
-            : `${data.dns_server} [${data.dns_type}]`,
+        value: mainPriority
+          ? `${data.dns_server} [${data.dns_type}] (${data.dns_server_index + 1}/${data.dns_server_count})`
+          : `${data.dns_server} [${data.dns_type}]`,
       },
       {
         state: data.dns_on_router ? 'success' : 'error',

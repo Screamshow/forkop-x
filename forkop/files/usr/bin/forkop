@@ -163,6 +163,7 @@ function command_spec(command) {
         reload: [ "service/initd.uc", "reload-service", 1 ],
         dns_failover_apply: [ "service/lifecycle.uc", "dns-failover-apply", 1 ],
         provider_dns: [ "xrust/provider_dns.uc", "show", 0 ],
+        service_bypass_status: [ "service/ui.uc", "service-bypass-status", 0 ],
         restart: [ "service/initd.uc", "restart-service", 0 ],
         manual_restart: [ "service/lifecycle.uc", "manual-restart", 0 ],
         enable: [ "service/lifecycle.uc", "enable", 0 ],
@@ -221,10 +222,11 @@ function command_spec(command) {
         tailscale_native_ssh: [ "tailscale/action.uc", "ssh", 1 ],
         tailscale_native_lan: [ "tailscale/action.uc", "lan", 2 ],
         tailscale_native_exit: [ "tailscale/action.uc", "exit", 1 ],
+        tailscale_native_ports: [ "tailscale/action.uc", "ports", 1 ],
         package_prerm: [ "service/package.uc", "prerm", 1 ],
         package_postinst: [ "service/package.uc", "postinst", 0 ],
         luci_postinst: [ "service/package.uc", "luci-postinst", 0 ],
-        urltest_override_save: [ "config/urltest_override.uc", "save", 7 ],
+        urltest_override_save: [ "config/urltest_override.uc", "save", 6 ],
         urltest_override_reset: [ "config/urltest_override.uc", "reset", 2 ]
     };
 

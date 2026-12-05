@@ -11,6 +11,8 @@ const CONTROL_LOCK = '/tmp/forkop-tailscale-native-action.lock';
 const INIT = '/etc/init.d/forkop-tailscale';
 const STATE = '/etc/forkop-tailscale';
 const CONTROL_SERVER = STATE + '/control-server';
+const LOCAL_PORTS = STATE + '/local-ports';
+const LAN_CONFIG = STATE + '/lan.json';
 // LuCI polls this every few seconds. The answers depend only on these files,
 // so the five processes behind them run again only when one changes.
 const CAPABILITIES = DIR + '/tailscale-capabilities.json';
@@ -52,7 +54,13 @@ function connection_events(data) {
     let message = labels[data.state] || 'Состояние неизвестно';
     if (data.ip && data.state == 'connected') message += ': ' + data.ip;
     if (data.message) message += '. ' + data.message;
-    if (data.lan_enabled && data.state != 'disconnected' && data.routes_approved) message += '. Доступ к LAN разрешён';
+    let routes = data.lan_routes || [];
+    let approved = data.lan_approved_routes;
+    if (data.lan_enabled && data.state == 'connected' && data.lan_ready && length(routes) &&
+        (type(approved) == 'array'
+            ? length(filter(routes, route => index(approved, route) >= 0)) == length(routes)
+            : data.routes_approved))
+        message += '. Доступ к LAN разрешён';
     if (data.exit_enabled && data.state == 'connected') message += data.exit_approved ? '. Exit Node одобрен' : '. Exit Node ожидает одобрения';
     let signature = message;
     if (history.signature != signature) {
@@ -67,6 +75,19 @@ function connection_events(data) {
     }
     return history.entries;
 }
+function parse_local_ports(contents) {
+    contents = trim(contents || '');
+    if (!contents) return [];
+    if (length(contents) > 128 * 10) return null;
+    let ports = [];
+    for (let entry in split(contents, ',')) {
+        let fields = match(entry, /^(tcp|udp):([1-9][0-9]{0,4})$/);
+        if (!fields || int(fields[2], 10) > 65535) return null;
+        if (index(ports, entry) < 0) push(ports, entry);
+    }
+    return length(ports) <= 128 ? ports : null;
+}
+
 function result(data) {
     data.available = available;
     data.rust_selected = rust_selected;
@@ -79,10 +100,11 @@ function result(data) {
     data.exit_available = exit_available;
     data.exit_enabled = fs.stat(STATE + '/exit-enabled') != null;
     data.ssh_enabled = fs.stat(STATE + '/ssh-enabled') != null;
-    data.lan_enabled = fs.stat(STATE + '/lan.json') != null;
+    data.lan_enabled = fs.stat(LAN_CONFIG) != null;
     if (data.lan_enabled) {
-        try { data.lan_routes = json(fs.readfile(STATE + '/lan.json')).routes; } catch (e) {}
+        try { data.lan_routes = json(fs.readfile(LAN_CONFIG)).routes; } catch (e) {}
     }
+    data.local_ports = parse_local_ports(fs.readfile(LOCAL_PORTS)) || [];
     data.events = connection_events(data);
     print(sprintf('%J\n', data));
 }
@@ -129,9 +151,10 @@ function change_native_setting(path, contents) {
     return 'Tailscale did not start and could not recover the previous connection.';
 }
 
-function run_native_action(operation, failure_message) {
+function run_native_action(operation, failure_message, quiet) {
     let pid = match(fs.readfile('/proc/self/stat') || '', /^[1-9][0-9]*/)?.[0];
     if (!locks.acquire(CONTROL_LOCK, pid)) {
+        if (quiet) return false;
         result({state:'error', message:'Another Tailscale operation is running'});
         exit(0);
     }
@@ -139,6 +162,7 @@ function run_native_action(operation, failure_message) {
     try { outcome = operation(); }
     catch (e) { outcome = {state:'error', message:failure_message}; }
     locks.release(CONTROL_LOCK);
+    if (quiet) return !outcome;
     if (outcome) { result(outcome); exit(0); }
 }
 
@@ -147,6 +171,35 @@ function apply_native_setting(path, contents) {
         let message = change_native_setting(path, contents);
         return message ? {state:'error', message} : null;
     }, 'Could not change the Tailscale settings');
+}
+
+function change_local_ports(ports) {
+    let previous = fs.readfile(LOCAL_PORTS);
+    let contents = length(ports) ? join(',', ports) + '\n' : null;
+    let changed = previous != contents;
+    if (previous == null && fs.stat(LOCAL_PORTS) != null)
+        return {state:'error', message:'Could not save the Tailscale ports'};
+    if (changed) {
+        fs.mkdir(STATE, 0700);
+        if (!fs.chmod(STATE, 0700) || !native_flag_write(LOCAL_PORTS, contents))
+            return {state:'error', message:'Could not save the Tailscale ports'};
+    }
+    let lan;
+    try { lan = json(fs.readfile(LAN_CONFIG) || 'null'); } catch (e) {}
+    if (!lan?.device || fs.stat(DIR + '/tailscale-lan-owned') == null ||
+        fs.stat('/sys/class/net/forkop-tslan') == null)
+        return null;
+    const setup = '/usr/lib/forkop/tailscale/lan.sh setup-lan >/dev/null 2>&1';
+    let status = system(setup);
+    if (status == 0) return null;
+    if (changed && !native_flag_write(LOCAL_PORTS, previous))
+        return {state:'error', message:'Could not apply the Tailscale ports or restore the previous rules.'};
+    // The transaction applied an empty port ACL because there is no private IPv4 address.
+    if (status == 2) return {state:'error', message:'Не удалось определить локальную IPv4-сеть'};
+    if (!changed) return {state:'error', message:'Could not change the Tailscale ports'};
+    if (system(setup) in [0, 2])
+        return {state:'error', message:'Could not apply the Tailscale ports. The previous setting was restored.'};
+    return {state:'error', message:'Could not apply the Tailscale ports or restore the previous rules.'};
 }
 
 function private_lan_routes(lan) {
@@ -171,14 +224,38 @@ function private_lan_routes(lan) {
     return length(routes) ? {device:lan.l3_device, routes:sort(routes)} : null;
 }
 
-function configured_lan_routes() {
-    let pipe = fs.popen('ubus -t 2 call network.interface.lan status 2>/dev/null', 'r');
+function query_network(command) {
+    let pipe = fs.popen(command, 'r');
     if (!pipe) return null;
     let output = pipe.read('all');
     if (pipe.close() != 0) return null;
-    try { return private_lan_routes(json(output)); }
+    try { return json(output); }
     catch (e) { return null; }
 }
+
+function query_lan_status() {
+    let status = query_network('ubus -t 2 call network.interface.lan status 2>/dev/null');
+    if (status?.up === true || status?.up === false) return status;
+    // Distinguish an interface removed from netifd from a failed ubus query.
+    let dump = query_network('ubus -t 2 call network.interface dump 2>/dev/null');
+    if (type(dump?.interface) != 'array') return null;
+    for (let entry in dump.interface)
+        if (entry?.interface == 'lan')
+            return entry.up === true || entry.up === false ? entry : null;
+    return {up:false};
+}
+
+function sync_lan_snapshot() {
+    if (fs.stat(STATE + '/enabled') == null || fs.stat(LAN_CONFIG) == null) return null;
+    let status = query_lan_status();
+    if (status == null) return {state:'error'};
+    // Keep the user's LAN preference when the interface has no eligible subnet.
+    let contents = sprintf('%J', private_lan_routes(status) || {device:'', routes:[]});
+    if (fs.readfile(LAN_CONFIG) == contents || native_flag_write(LAN_CONFIG, contents))
+        return null;
+    return {state:'error'};
+}
+
 function connect_native(staged) {
     if (!available) return { state:'unavailable' };
     if (start_pending())
@@ -247,10 +324,15 @@ if (action == 'connect') {
     if (!(action == 'ssh' ? ssh_available : exit_available) || (ARGV[1] != '0' && ARGV[1] != '1')) exit(1);
     let flag = action == 'ssh' ? '/ssh-enabled' : '/exit-enabled';
     apply_native_setting(STATE + flag, ARGV[1] == '1' ? '1' : null);
+} else if (action == 'ports') {
+    let ports = parse_local_ports(ARGV[1]);
+    if (!ports) { result({state:'error', message:'Invalid Tailscale port list'}); exit(0); }
+    run_native_action(() => change_local_ports(ports), 'Could not change the Tailscale ports');
 } else if (action == 'lan') {
-    if (ARGV[1] == '0') apply_native_setting(STATE + '/lan.json', null);
+    if (ARGV[1] == 'sync') exit(run_native_action(sync_lan_snapshot, '', true) ? 0 : 1);
+    if (ARGV[1] == '0') apply_native_setting(LAN_CONFIG, null);
     else if (ARGV[1] == '1' || ARGV[1] == 'preview') {
-        let lan = configured_lan_routes();
+        let lan = private_lan_routes(query_lan_status());
         if (lan == null) {
             result({state:'error', message:'Не удалось определить локальную IPv4-сеть'}); exit(0);
         }
@@ -261,7 +343,7 @@ if (action == 'connect') {
         if (ARGV[2] && ARGV[2] != preview_id) {
             result({state:'error', message:'The LAN routes changed. Review them again before enabling access.'}); exit(0);
         }
-        apply_native_setting(STATE + '/lan.json', sprintf('%J', lan));
+        apply_native_setting(LAN_CONFIG, sprintf('%J', lan));
     } else exit(1);
 } else if (action != 'status') { exit(1); }
 let data = {state:'disconnected'};

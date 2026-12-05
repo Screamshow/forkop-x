@@ -684,13 +684,6 @@ function urltest_display_name(section, value) {
     return item_option(section, "urltest_settings", value, "display_name", fallback);
 }
 
-function urltest_idle_timeout(section, value) {
-    let child = urltest_child(section, value);
-    if (child != null)
-        return child_option(child, "idle_timeout", "");
-    return item_option(section, "urltest_settings", value, "idle_timeout", "");
-}
-
 function urltest_interrupt_exist_connections(section, value) {
     let child = urltest_child(section, value);
     if (child != null)
@@ -1061,7 +1054,6 @@ return {
     urltest_tolerance,
     urltest_testing_url,
     urltest_display_name,
-    urltest_idle_timeout,
     urltest_interrupt_exist_connections,
     urltest_filter_mode,
     urltest_detect_server_country,

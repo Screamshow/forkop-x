@@ -11,6 +11,7 @@ let domain_config = require("config.domain");
 let connections = require("config.connections");
 let routing_rulesets = require("routing.rulesets");
 let runtime_constants = require("xrust.constants");
+let service_bypass = require("service.bypass");
 const CONFIG_NAME = getenv("FORKOP_CONFIG_NAME") || "forkop";
 const DNS_SOURCE_SET = "forkop_dns_sources";
 const DNS_SOURCE6_SET = "forkop_dns_sources6";
@@ -189,6 +190,10 @@ function log_debug(message) {
 
 function log_info(message) {
     run_args([ "logger", "-t", "forkop", "[info] " + as_string(message) ]);
+}
+
+function log_warn(message) {
+    run_args([ "logger", "-t", "forkop", "[warn] " + as_string(message) ]);
 }
 
 function log_fatal(message) {
@@ -789,6 +794,7 @@ function nft_create_runtime_base(table, localv4_set, common_set, port_set, ip_po
     if (!nft_create_chain(table, "dns_redirect", "{ type nat hook prerouting priority -101; policy accept; }") ||
         !nft_create_chain(table, "mangle", "{ type filter hook prerouting priority -149; policy accept; }") ||
         !nft_create_chain(table, "mangle_output", "{ type route hook output priority -150; policy accept; }") ||
+        !nft_create_chain(table, service_bypass.CHAIN, "") ||
         !nft_create_priority_chains(table) ||
         !nft_create_chain(table, "proxy", "{ type filter hook prerouting priority -100; policy accept; }"))
         return false;
@@ -829,6 +835,9 @@ function nft_create_runtime_base(table, localv4_set, common_set, port_set, ip_po
         !nft_add_rule(table, "mangle_output", [ "ip", "daddr", "@" + as_string(localv4_set), "return" ]) ||
         !nft_add_rule(table, "mangle_output", [ "ip6", "daddr", "@" + as_string(localv6_set), "ip6", "daddr", "!=", fakeip6_range, "return" ]) ||
         !nft_add_rule(table, "mangle_output", [ "meta", "mark", "&", outbound_mark, "==", outbound_mark, "counter", "return" ]) ||
+        // FakeIP answers still need the core to resolve their real destinations.
+        !nft_add_rule(table, "mangle_output", [ "ip", "daddr", "!=", fakeip_range, "jump", service_bypass.CHAIN ]) ||
+        !nft_add_rule(table, "mangle_output", [ "ip6", "daddr", "!=", fakeip6_range, "jump", service_bypass.CHAIN ]) ||
         !nft_add_rule(table, "mangle_output", [ "jump", "priority_output_rules" ]))
         return false;
 
@@ -1676,22 +1685,61 @@ function nft_validate_candidate_batch(path) {
     return run_args([ "nft", "-c", "-f", path ]);
 }
 
-function nft_commit_candidate_batch(path) {
+function nft_commit_candidate_with_service_rules(path, rules) {
+    // Include the complete original candidate in the same nft transaction
+    // without modifying or duplicating a potentially large list generation.
+    // The fd keeps the filename out of nft's include/glob syntax.
+    let wrapper = trim(command_output_from_args([ "mktemp" ]));
+    if (wrapper == "")
+        return false;
+    let augmented = append_nft_batch(wrapper, 'include "/proc/self/fd/3"' + "\n" + rules) &&
+        system(command_from_args([ "nft", "-f", wrapper ]) +
+            " 3<" + shell_quote(path) + " >/dev/null 2>&1") == 0;
+    unlink_file(wrapper);
+    return augmented;
+}
+
+function nft_commit_candidate_batch(path, table) {
     path = as_string(path);
     let stat = fs.stat(path);
     if (path == "" || stat == null || int(stat.size || 0) <= 0)
         return false;
     if (NFT_CANDIDATE_FAIL_PHASE == "apply")
         return false;
-    return run_args([ "nft", "-f", path ]);
+    let bypass_failure = "";
+    if (table) {
+        // A selected service can disappear before nft looks up its cgroup.
+        // Rediscover the groups once after a rejected transaction to preserve
+        // the exclusions for the other services during the same commit.
+        for (let attempt = 0; attempt < 2; attempt++) {
+            let rules = service_bypass.candidate_rules(table);
+            if (rules == null) {
+                bypass_failure = "the OpenWrt service list is unavailable";
+                break;
+            }
+            if (rules == "") {
+                bypass_failure = "";
+                break;
+            }
+            if (nft_commit_candidate_with_service_rules(path, rules))
+                return true;
+            bypass_failure = "the nftables transaction with service exclusions failed";
+        }
+    }
+    if (!run_args([ "nft", "-f", path ]))
+        return false;
+    if (bypass_failure != "")
+        log_warn("Applied nftables without service exclusions because " + bypass_failure +
+            ". Traffic from selected services may be intercepted while the watchdog retries.");
+    return true;
 }
 
-function nft_apply_candidate_batch(path) {
+function nft_apply_candidate_batch(path, table) {
     // Backward-compatible one-shot candidate application for paths which do
     // not also transition sing-box. Cross-component transitions validate via
     // nft_validate_candidate_batch() before any live state changes, then call
     // nft_commit_candidate_batch() only after sing-box is ready.
-    return nft_validate_candidate_batch(path) && nft_commit_candidate_batch(path);
+    return nft_validate_candidate_batch(path) && nft_commit_candidate_batch(path, table);
 }
 
 function guard_drop_rule(table, mark) {
@@ -2037,7 +2085,7 @@ else if (mode == "nft-add-section-priority-rules-fixture")
 else if (mode == "nft-rebuild-runtime-from-uci")
     exit(nft_rebuild_runtime_from_uci(ARGV[1], ARGV[2], ARGV[3], ARGV[4], ARGV[5], ARGV[6], ARGV[7], ARGV[8], ARGV[9], ARGV[10], ARGV[11], ARGV[12], ARGV[13], ARGV[14], ARGV[15], ARGV[16]) ? 0 : 1);
 else if (mode == "nft-apply-candidate-batch")
-    exit(nft_apply_candidate_batch(ARGV[1]) ? 0 : 1);
+    exit(nft_apply_candidate_batch(ARGV[1], ARGV[2]) ? 0 : 1);
 else if (mode == "nft-add-file-chunks-to-set")
     exit(nft_add_file_chunks_to_set(ARGV[1], ARGV[2], ARGV[3], ARGV[4], ARGV[5] || "", ARGV[6]) ? 0 : 1);
 else if (mode == "nft-add-subnet-file-for-uci-section")
@@ -2075,7 +2123,7 @@ else if (mode == "remove-tproxy-routing")
 else if (mode == "nft-validate-candidate-batch")
     exit(nft_validate_candidate_batch(ARGV[1]) ? 0 : 1);
 else if (mode == "nft-commit-candidate-batch")
-    exit(nft_commit_candidate_batch(ARGV[1]) ? 0 : 1);
+    exit(nft_commit_candidate_batch(ARGV[1], ARGV[2]) ? 0 : 1);
 else if (mode == "transition-guard-present")
     exit(nft_transition_guard_present(ARGV[1]) ? 0 : 1);
 else if (mode == "install-transition-guard")

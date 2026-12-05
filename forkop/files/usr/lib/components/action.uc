@@ -29,8 +29,6 @@ const SYSTEM_INFO_CACHE_FILE = constants.SYSTEM_INFO_CACHE_FILE;
 const COMPONENT_LOCK_DIR = getenv("UPDATES_LOCK_DIR") || RUNTIME_STATE_DIR + "/component-action.lock";
 const TMP_STALE_TTL_MINUTES = getenv("UPDATES_TMP_STALE_TTL_MINUTES") || "30";
 const TMP_FILE_STALE_TTL_MINUTES = getenv("UPDATES_TMP_FILE_STALE_TTL_MINUTES") || "10";
-const TORRSERVER_DIRECT_INIT = getenv("FORKOP_TORRSERVER_DIRECT_INIT") || "/etc/init.d/forkop-torrserver-direct";
-const TORRSERVER_DIRECT_UC = LIB_DIR + "/torrserver/direct.uc";
 
 let tmp_dir = "";
 let repository_indexes_ready = false;
@@ -1386,8 +1384,11 @@ function forkop_package_preflight_space(plan, rollback_packages) {
     return error;
 }
 
-function pkg_restore_file_command(path) {
-    return (forkop_package_init != "" ? command_env({ FORKOP_INIT: forkop_package_init }) + " " : "") + (is_apk() ?
+function pkg_restore_file_command(path, opkg_rollback) {
+    let env = forkop_package_init != "" ? { FORKOP_INIT: forkop_package_init } : {};
+    if (opkg_rollback)
+        env.FORKOP_OPKG_ROLLBACK = "1";
+    return command_env(env) + " " + (is_apk() ?
         command_from_args([ "apk", "--preserve-env", "add", "--no-network", "--allow-untrusted", "--force-reinstall", path ]) + " </dev/null" :
         command_from_args([ "opkg", "install", "--force-overwrite", "--force-reinstall", "--force-downgrade", path ]) + " </dev/null");
 }
@@ -1444,7 +1445,8 @@ function remove_new_forkop_ui_package(staged, name) {
         return true;
     if (installed.state == "found" &&
         run_logged("Removing " + name + " added by the failed upgrade",
-            command_from_args(is_apk() ? [ "apk", "del", "--no-network", name ] : [ "opkg", "remove", name ]) + " </dev/null") &&
+            (is_apk() ? command_from_args([ "apk", "del", "--no-network", name ]) :
+                "FORKOP_OPKG_ROLLBACK=1 " + command_from_args([ "opkg", "remove", name ])) + " </dev/null") &&
         read_installed_package_version(name, forkop_package_version_reader).state == "missing")
         return true;
 
@@ -1471,7 +1473,7 @@ function restore_forkop_packages(staged) {
     else {
         for (let archive in staged) {
             if (!run_logged("Restoring previous " + archive.name + " package",
-                pkg_restore_file_command(archive.path)))
+                pkg_restore_file_command(archive.path, true)))
                 restored = false;
         }
     }
@@ -1879,78 +1881,32 @@ function set_direct_proxy(action) {
         target_enabled, target_enabled, current_enabled == target_enabled ? 0 : 1, "", "");
 }
 
-function restore_torrserver_table(table, previous) {
-    let active = command_success_from_args([ "nft", "list", "table", "inet", table ]);
-    if (!active && previous == "")
-        return true;
-    let batch = make_tmp_file("torrserver-firewall");
-    if (batch == "")
-        return false;
-    let rules = (active ? "delete table inet " + table + "\n" : "") + previous + "\n";
-    let restored = write_file(batch, rules) && command_success_from_args([ "nft", "-f", batch ]);
-    remove_file(batch);
-    return restored;
-}
+function install_service_bypass_support(action) {
+    let bypass = require("service.bypass");
+    let support = bypass.socket_support();
+    if (support == "unavailable")
+        action_fail("service_bypass", action, "This firmware does not expose dedicated service cgroups");
+    if (support == "ready")
+        action_success("service_bypass", action, "Kernel support for service exclusions is ready");
 
-function set_torrserver_direct(action) {
-    let enabled_path = CONFIG_NAME + ".settings.torrserver_direct_enabled";
-    let previous_option = trim(uci_core.get(enabled_path));
-    let current_enabled = previous_option == "1" ? "1" : "0";
-    let target_enabled = action == "enable" ? "1" : "0";
-
-    if (!file_exists(TORRSERVER_DIRECT_INIT) || !file_exists(TORRSERVER_DIRECT_UC))
-        action_fail("torrserver_direct", action, "TorrServer Direct service is not available", current_enabled, target_enabled);
-    if (target_enabled == "1") {
-        let status = parse_json_object(module_output([ TORRSERVER_DIRECT_UC, "status" ]));
-        if (type(status) != "object" || int(status.running || 0) != 1)
-            action_fail("torrserver_direct", action, "TorrServer is not running", current_enabled, target_enabled);
-        if (int(status.available || 0) != 1)
-            action_fail("torrserver_direct", action, "TorrServer does not have a dedicated cgroup", current_enabled, target_enabled);
-        if (!command_success_from_args([ "modprobe", "nft_socket" ]) &&
-            (!run_logged("Installing TorrServer Direct kernel support", pkg_install_name_command("kmod-nft-socket")) ||
-             !command_success_from_args([ "modprobe", "nft_socket" ])))
-            action_fail("torrserver_direct", action, "This firmware does not provide kmod-nft-socket required for TorrServer Direct", current_enabled, target_enabled);
+    // Refresh the kernel's package feed for opkg and after boot when APK's
+    // index cache is empty. The installer can still use an existing index.
+    let indexes_ready = ensure_repository_indexes();
+    let installed = run_logged("Installing kernel support for service exclusions", pkg_install_name_command("kmod-nft-socket"));
+    if (installed) {
+        command_success_from_args([ "modprobe", "nft_socket" ]);
+        if (bypass.socket_support() == "ready")
+            action_success("service_bypass", action, "Kernel support for service exclusions is ready", "", "", 1);
     }
-    let was_enabled = command_success_from_args([ TORRSERVER_DIRECT_INIT, "enabled" ]);
-    let was_running = command_success_from_args([ TORRSERVER_DIRECT_INIT, "running" ]);
-    let table = "ForkopTorrServerDirect";
-    if (!command_success_from_args([ "nft", "list", "tables" ]))
-        action_fail("torrserver_direct", action, "Could not verify the previous firewall state", current_enabled, target_enabled);
-    let tables = command_output_from_args([ "nft", "list", "tables" ]);
-    let had_table = match(tables, /(^|\n)table inet ForkopTorrServerDirect(\n|$)/) != null;
-    let previous_table = command_output_from_args([ "nft", "list", "table", "inet", table ]);
-    if (had_table && previous_table == "")
-        action_fail("torrserver_direct", action, "Could not save the previous firewall state", current_enabled, target_enabled);
-    if (!uci_core.available())
-        action_fail("torrserver_direct", action, "UCI is unavailable", current_enabled, target_enabled);
-
-    let saved = uci_core.set(enabled_path, target_enabled) && uci_core.commit(CONFIG_NAME);
-    let applied = saved && (target_enabled == "1"
-        ? command_success_from_args([ TORRSERVER_DIRECT_INIT, "enable" ]) &&
-            command_success_from_args([ TORRSERVER_DIRECT_INIT, "restart" ]) &&
-            module_success([ TORRSERVER_DIRECT_UC, "reconcile" ])
-        : command_success_from_args([ TORRSERVER_DIRECT_INIT, "stop" ]) &&
-            command_success_from_args([ TORRSERVER_DIRECT_INIT, "disable" ]) &&
-            !command_success_from_args([ "nft", "list", "table", "inet", table ]));
-    if (!applied) {
-        let config_restored = restore_component_option(CONFIG_NAME, enabled_path, previous_option);
-        let enabled_restored = command_success_from_args([ TORRSERVER_DIRECT_INIT, was_enabled ? "enable" : "disable" ]);
-        let runtime_restored = command_success_from_args([ TORRSERVER_DIRECT_INIT, was_running ? "start" : "stop" ]);
-        let firewall_restored = restore_torrserver_table(table, previous_table);
-        action_fail("torrserver_direct", action, "Failed to apply TorrServer Direct settings" +
-            (config_restored && enabled_restored && runtime_restored && firewall_restored ?
-                "" : "; restoring the previous service or firewall state failed"), current_enabled, target_enabled);
-    }
-    remove_file(SYSTEM_INFO_CACHE_FILE);
-    action_success("torrserver_direct", action,
-        target_enabled == "1" ? "TorrServer Direct has been enabled" : "TorrServer Direct has been disabled",
-        target_enabled, target_enabled, current_enabled == target_enabled ? 0 : 1, "", "");
+    if (!indexes_ready && !installed)
+        action_fail("service_bypass", action, "Could not refresh the OpenWrt package indexes");
+    action_fail("service_bypass", action, "This firmware does not provide usable kmod-nft-socket support");
 }
 
 function component_action(component, action, version) {
     component = as_string(component);
     action = as_string(action);
-    if (constants.FORKOP_LITE && index([ "zapret_manager", "direct_proxy", "torrserver_direct" ], component) >= 0) {
+    if (constants.FORKOP_LITE && index([ "zapret_manager", "direct_proxy" ], component) >= 0) {
         updates_response(false, component, action, "Component is unavailable in Forkop X Lite", "", "", 0, "", "");
         exit(1);
     }
@@ -1977,8 +1933,8 @@ function component_action(component, action, version) {
         set_packet_steering(action);
     else if (component == "direct_proxy" && (action == "enable" || action == "disable"))
         set_direct_proxy(action);
-    else if (component == "torrserver_direct" && (action == "enable" || action == "disable"))
-        set_torrserver_direct(action);
+    else if (component == "service_bypass" && action == "install")
+        install_service_bypass_support(action);
     else
         action_fail(component != "" ? component : "unknown", action != "" ? action : "unknown", "Unknown component action");
 }

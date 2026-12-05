@@ -2083,7 +2083,7 @@ function component_running_job_state_value(component, action, started_at) {
 
 function valid_component_name(component) {
     return component == "forkop" || component == "packet_steering" ||
-        (!constants.FORKOP_LITE && index([ "zapret_manager", "direct_proxy", "torrserver_direct" ], component) >= 0);
+        (!constants.FORKOP_LITE && index([ "zapret_manager", "direct_proxy" ], component) >= 0);
 }
 
 function component_update_check_cache_path(component) {
@@ -2485,7 +2485,7 @@ function component_action_async(component, action, version) {
         exit(1);
     }
     component = as_string(component);
-    if (!valid_component_name(component)) {
+    if (!valid_component_name(component) && !(component == "service_bypass" && action == "install")) {
         component_job_json_response(false, "", "Unknown component");
         exit(1);
     }

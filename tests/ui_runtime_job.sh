@@ -87,24 +87,17 @@ ui_state_output="$(ui_ucode get-ui-state)" ||
   fail "get-ui-state must answer instead of failing at runtime"
 UI_STATE="$ui_state_output" node - <<'NODE' || fail "get-ui-state does not describe every service"
 const value = JSON.parse(process.env.UI_STATE);
-for (const name of ['forkop', 'sing_box']) {
+for (const name of ['forkop', 'xrust']) {
   if (!value.service?.[name] || typeof value.service[name].running !== 'number') {
     console.error(`missing service ${name}`);
     process.exit(1);
   }
 }
-// Named on their own so the dashboard can show what each occupies. Null is a
-// service procd does not know, which is a component that is not installed.
-for (const name of ['tailscale', 'torrserver_direct']) {
-  if (!(name in value.service)) {
-    console.error(`missing per-service entry ${name}`);
-    process.exit(1);
-  }
-  const state = value.service[name];
-  if (state !== null && typeof state.running !== 'number') {
-    console.error(`per-service entry ${name} has no running flag`);
-    process.exit(1);
-  }
+// Null represents an optional service that is absent or disabled.
+const tailscale = value.service.tailscale;
+if (tailscale !== null && typeof tailscale?.running !== 'number') {
+  console.error('invalid Tailscale service state');
+  process.exit(1);
 }
 NODE
 

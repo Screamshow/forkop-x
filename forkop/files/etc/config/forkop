@@ -40,14 +40,9 @@ config settings 'settings'
         option support_operator_ip '100.114.74.44'
         option direct_proxy_enabled '0'
         option direct_proxy_port '2080'
-        option torrserver_direct_enabled '0'
         # Forkop releases and maintained lists are downloaded from this mirror.
         option mirror_base_url 'https://mirror.51343.ru'
         option latency_test_url 'https://www.gstatic.com/generate_204'
-        # Nodes marked with a white flag are traffic-expensive bypass routes.
-        # Exclude them globally unless the administrator explicitly removes
-        # this default in Forkop X settings.
-        list subscription_exclude_regex '🏳️'
         option download_lists_via_proxy '0'
         option download_components_via_proxy '0'
         #option download_lists_via_proxy_section 'main'
@@ -102,7 +97,6 @@ config settings 'settings'
 #        option check_interval '3m'
 #        option tolerance '50'
 #        option testing_url 'https://www.gstatic.com/generate_204'
-#        option idle_timeout '30m'
 #        option interrupt_exist_connections '1'
 #        option pin_dashboard '1'
 #        option filter_mode 'disabled'

@@ -17,6 +17,7 @@ const UI_READ_COMMANDS = {
 	get_ui_state: 'get_ui_state',
 	get_xrust_status: 'get_xrust_status',
 	provider_dns: 'provider_dns',
+	service_bypass_status: 'service_bypass_status',
 	tailscale_native_status: 'tailscale_native_status'
 };
 const UI_READ_MAX_BYTES = 2097152;
@@ -121,7 +122,7 @@ function ui_read_runtime_config(revision) {
 	let outbounds = [], rules = [];
 	let outbound_fields = [
 		'type', 'tag', 'outbounds', 'interval', 'tolerance',
-		'idle_timeout', 'interrupt_exist_connections'
+		'interrupt_exist_connections'
 	];
 	if (dispatched?.readonly === false)
 		push(outbound_fields, 'url');
@@ -147,7 +148,7 @@ function ui_read_section_cache(section) {
 	let urltestGroups = {}, priorityGroups = {};
 	for (let tag, group in cache.urltestGroups || {})
 		urltestGroups[tag] = ui_read_match_fields(group, [
-			'displayName', 'outbounds', 'interval', 'tolerance', 'idle_timeout',
+			'displayName', 'outbounds', 'interval', 'tolerance',
 			'interrupt_exist_connections'
 		]);
 	for (let tag, group in cache.priorityGroups || {}) {

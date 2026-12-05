@@ -32,8 +32,6 @@ function getEmptyUpdatesActions(): StoreType['updatesActions'] {
     packetSteeringRestore: { loading: false },
     directProxyEnable: { loading: false },
     directProxyDisable: { loading: false },
-    torrserverDirectEnable: { loading: false },
-    torrserverDirectDisable: { loading: false },
   };
 }
 
@@ -102,9 +100,6 @@ function applyServiceState(uiState: Forkop.UiState) {
         xrust: uiState.service.xrust.running,
         xrustMemoryBytes: uiState.service.xrust.memory_rss_bytes,
         tailscale: serviceProcessState(uiState.service.tailscale),
-        torrserverDirect: serviceProcessState(
-          uiState.service.torrserver_direct,
-        ),
         forkopMemoryBytes: uiState.service.forkop.memory_rss_bytes,
         forkopRunning: uiState.service.forkop.running,
         stopAvailable:

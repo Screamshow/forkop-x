@@ -26,12 +26,13 @@ try {
     let result = ui_read_runtime_config("test");
     assert(result.route.rules[0].domain[0] == "fixture.test" && !length(result.outbounds));
     assert(result.route.rules[0].extra == null);
-    push(config.outbounds, { type: "urltest", tag: "group", url: "private", outbounds: ["proxy"] });
+    push(config.outbounds, { type: "urltest", tag: "group", url: "private", outbounds: ["proxy"], idle_timeout: "10m" });
     fs.writefile(path, sprintf("%J", config));
     result = ui_read_runtime_config("test");
     assert(length(result.outbounds) == 1 && result.outbounds[0].tag == "group" && result.outbounds[0].url == null);
     dispatched.readonly = false;
-    assert(ui_read_runtime_config("test").outbounds[0].url == "private");
+    let group = ui_read_runtime_config("test").outbounds[0];
+    assert(group.url == "private" && group.idle_timeout == null);
     config.route.rules[0].domain = [filler];
     fs.writefile(path, sprintf("%J", config));
     result = ui_read_runtime_config("test");

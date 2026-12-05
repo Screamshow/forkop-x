@@ -58,10 +58,9 @@ export async function fetchServicesInfo() {
         forkopMemoryBytes: forkop.success
           ? forkop.data.memory_rss_bytes
           : undefined,
-        // This fallback cannot see the per-service figures, so keep whatever
-        // the last runtime state reported instead of dropping their rows.
+        // This fallback cannot see Tailscale memory, so keep the last state
+        // reported by the runtime.
         tailscale: previousData.tailscale,
-        torrserverDirect: previousData.torrserverDirect,
         xrust: xrust.success ? xrust.data.running : previousData.xrust,
         forkopRunning: forkop.success
           ? forkop.data.running

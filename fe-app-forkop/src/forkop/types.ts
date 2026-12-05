@@ -5,6 +5,14 @@ export namespace ClashAPI {
     delay: number;
   }
 
+  export type BalancerStatus =
+    | 'available'
+    | 'unverified'
+    | 'direct'
+    | 'fallback'
+    | 'blocked'
+    | 'unavailable';
+
   export interface ProxyBase {
     type: string;
     name: string;
@@ -12,6 +20,7 @@ export namespace ClashAPI {
     history: ProxyHistoryEntry[];
     now?: string;
     all?: string[];
+    balancerStatus?: BalancerStatus;
   }
 
   export interface Proxies {
@@ -101,6 +110,8 @@ export namespace Forkop {
     selected: boolean;
     country?: string;
     runtimeAvailable?: boolean;
+    providerBalancer?: boolean;
+    balancerStatus?: ClashAPI.BalancerStatus;
     urlTestInfo?: UrlTestInfo;
     priorityInfo?: PriorityInfo;
   }
@@ -123,7 +134,6 @@ export namespace Forkop {
     url?: string;
     interval?: string;
     tolerance?: string | number;
-    idleTimeout?: string;
     interruptExistConnections?: boolean;
     outbounds: UrlTestMember[];
   }
@@ -277,7 +287,6 @@ export namespace Forkop {
     check_interval?: string;
     tolerance?: string;
     testing_url?: string;
-    idle_timeout?: string;
     interrupt_exist_connections?: '0' | '1';
     pin_dashboard?: '0' | '1';
     filter_mode?: 'disabled' | 'exclude' | 'include' | 'mixed';
@@ -417,10 +426,6 @@ export namespace Forkop {
     direct_proxy_enabled: 0 | 1;
     direct_proxy_address: string;
     direct_proxy_port: string;
-    torrserver_running: 0 | 1;
-    torrserver_direct_available: 0 | 1;
-    torrserver_direct_enabled: 0 | 1;
-    torrserver_direct_active: 0 | 1;
     openwrt_version: string;
     device_model: string;
     generated_at?: number;
@@ -482,7 +487,6 @@ export namespace Forkop {
       forkop: GetStatus;
       xrust: GetXrustStatus;
       tailscale?: ServiceProcessState | null;
-      torrserver_direct?: ServiceProcessState | null;
     };
     capabilities: GetUiCapabilities;
     actions: {
@@ -497,8 +501,7 @@ export namespace Forkop {
     | 'forkop'
     | 'zapret_manager'
     | 'packet_steering'
-    | 'direct_proxy'
-    | 'torrserver_direct';
+    | 'direct_proxy';
 
   export type ComponentAction =
     | 'check_update'

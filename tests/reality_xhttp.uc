@@ -144,6 +144,22 @@ expect(aliased.transport.type == "xhttp" && aliased.transport.host == "outer.exa
     aliased.transport.headers["X-Inner"] == "retained" && !exists(aliased.transport.headers, "X-Outer") &&
     aliased.transport.xmux.max_concurrency == 2 && !exists(aliased.transport.xmux, "max_connections") &&
     aliased.transport.xmux.h_keep_alive_period == -1, "Xray splithttp uses its extra and the outer host, path and mode");
+let mixed_xray = normalize({Outbounds:[{Protocol:"vless",Tag:"Case-XHTTP",Settings:{VNext:[{
+    Address:"127.0.0.1",Port:19443,Users:[{ID:"00000000-0000-4000-8000-000000000001",Encryption:"none"}]}]},
+    StreamSettings:{Network:"XHTTP",Security:"TLS",TLSSettings:{ServerName:"Example.test",ALPN:["h3"]},
+        FinalMask:{QuicParams:{KEEPALIVEPERIOD:"10s"}},
+        XHTTPSettings:{Path:"/Case",Extra:{Headers:{"X-Fixture-Token":"CaseValue"},
+            XMUX:{MaxConnections:{From:2,To:3}},
+            DownloadSettings:{Address:"Download.test",Port:443,Security:"TLS",
+                TLSSettings:{ServerName:"Download-SNI.test"},XHTTPSettings:{Path:"/Download"}}}}}}]});
+expect(mixed_xray.tls.server_name == "Example.test" && mixed_xray.transport.path == "/Case" &&
+    mixed_xray.transport.headers["X-Fixture-Token"] == "CaseValue" &&
+    mixed_xray.transport.xmux.max_connections == "2-3" && mixed_xray.transport.quic_params.keep_alive_period == "10s",
+    "mixed-case Xray XHTTP preserves structured options and case-sensitive header values");
+expect(mixed_xray.transport.download_settings?.server == "Download.test" &&
+    mixed_xray.transport.download_settings?.transport?.path == "/Download" &&
+    mixed_xray.transport.download_settings?.tls?.server_name == "Download-SNI.test",
+    "mixed-case Xray XHTTP normalizes its download endpoint independently");
 let invalid = normalize(base + "&uplinkHTTPMethod=INVALID&SessionIDPlacement=invalid&scMaxBufferedPosts=-1");
 expect(!exists(invalid.transport,"uplink_http_method") && !exists(invalid.transport,"session_placement") &&
     !exists(invalid.transport,"sc_max_buffered_posts"), "invalid values excluded");

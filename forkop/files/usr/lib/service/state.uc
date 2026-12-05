@@ -1305,7 +1305,6 @@ function urltests_signature(section) {
             check_interval: connections.urltest_check_interval(section, entry),
             tolerance: connections.urltest_tolerance(section, entry),
             testing_url: connections.urltest_testing_url(section, entry),
-            idle_timeout: connections.urltest_idle_timeout(section, entry),
             interrupt_exist_connections: connections.urltest_interrupt_exist_connections(section, entry) ? "1" : "0",
             pin_dashboard: connections.urltest_pin_dashboard(section, entry) ? "1" : "0",
             filter_mode: connections.urltest_filter_mode(section, entry),

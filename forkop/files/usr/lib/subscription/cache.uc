@@ -1085,6 +1085,7 @@ function get_outbound_metadata(cache_dir, section, legacy_path) {
     metadata = object_or_empty(metadata);
     let names = object_or_empty(metadata.names);
     let countries = object_or_empty(metadata.countries);
+    let protocols = object_or_empty(metadata.protocols);
     let candidate_tags = array_or_empty(cache.urltestCandidateTags);
     let groups = object_or_empty(cache.urltestGroups);
     let priority_groups = object_or_empty(cache.priorityGroups);
@@ -1106,11 +1107,11 @@ function get_outbound_metadata(cache_dir, section, legacy_path) {
     }
     else {
         for (let tag, name in names) {
-            if (!groups[tag] && !priority_groups[tag])
+            if (!groups[tag] && !priority_groups[tag] && protocols[tag] != "xray_balancer")
                 result.names[tag] = name;
         }
         for (let tag, country in countries) {
-            if (!groups[tag] && !priority_groups[tag])
+            if (!groups[tag] && !priority_groups[tag] && protocols[tag] != "xray_balancer")
                 result.countries[tag] = country;
         }
     }

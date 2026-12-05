@@ -338,7 +338,6 @@ export const ForkopShellMethods = {
     url: string,
     interval: string,
     tolerance: string,
-    idleTimeout: string,
     interrupt: boolean,
   ) =>
     executeShellCommand({
@@ -350,7 +349,6 @@ export const ForkopShellMethods = {
         url,
         interval,
         tolerance,
-        idleTimeout,
         interrupt ? '1' : '0',
       ],
       timeout: UI_ACTION_RPC_TIMEOUT_MS,

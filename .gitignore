@@ -47,6 +47,7 @@ ops/deployed-nginx/
 !/tests/list_cache_space.sh
 !/tests/list_download_space.sh
 !/tests/nft_atomic_apply.sh
+!/tests/tailscale_local_ports.sh
 !/tests/community_subnet_routes.sh
 !/tests/ipv6_tproxy.sh
 !/tests/remote_lists_routing.sh
@@ -77,7 +78,6 @@ ops/deployed-nginx/
 !/tests/rust_x_vless_encryption.sh
 !/tests/rust_x_reality_pqv.sh
 !/tests/byedpi_removed.sh
-!/tests/torrserver_direct_fakeip.sh
 !/tests/installer_release_dependencies.sh
 !/tests/sing_box_extended_manual_only.sh
 !/tests/rust_x_release_selection.sh
@@ -86,6 +86,7 @@ ops/deployed-nginx/
 !/tests/whatsapp_real_dns_vm.sh
 !/tests/log_hygiene.sh
 !/tests/urltest_groups.sh
+!/tests/xray_balancer_import.sh
 !/tests/urltest_empty_groups.sh
 !/tests/filtered_outbound_runtime.sh
 !/tests/shell_inventory.sh

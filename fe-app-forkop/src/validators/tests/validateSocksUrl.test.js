@@ -11,9 +11,18 @@ const validUrls = [
   ['socks5 with dash in domain', 'socks5://user:pass@fast-proxy.net:8080'],
   ['socks5 with uppercase domain', 'socks5://USER:PASSWORD@Example.COM:1080'],
   ['socks5 with ipv6', 'socks5://user:pass@[2001:db8::1]:1080'],
-  ['socks5 with escaped credentials', 'socks5://u+%3A:p%2F%40%23@[::1]:1080#Label'],
-  ['socks5 with plaintext options', 'SOCKS5://127.0.0.1:1080/?tls=FALSE&Security=none&type=tcp'],
-  ['socks5 credential boundary', `socks5://${'a'.repeat(255)}:p@127.0.0.1:1080`],
+  [
+    'socks5 with escaped credentials',
+    'socks5://u+%3A:p%2F%40%23@[::1]:1080#Label',
+  ],
+  [
+    'socks5 with plaintext options',
+    'SOCKS5://127.0.0.1:1080/?tls=FALSE&Security=none&type=tcp',
+  ],
+  [
+    'socks5 credential boundary',
+    `socks5://${'a'.repeat(255)}:p@127.0.0.1:1080`,
+  ],
 ];
 
 const invalidUrls = [
@@ -28,7 +37,10 @@ const invalidUrls = [
   ['missing password when auth provided', 'socks5://user@127.0.0.1:1080'],
   ['empty password', 'socks5://user:@127.0.0.1:1080'],
   ['empty credentials', 'socks5://@127.0.0.1:1080'],
-  ['too many UTF-8 bytes', `socks5://user:${'%C3%A9'.repeat(128)}@127.0.0.1:1080`],
+  [
+    'too many UTF-8 bytes',
+    `socks5://user:${'%C3%A9'.repeat(128)}@127.0.0.1:1080`,
+  ],
   ['invalid UTF-8 credentials', 'socks5://user:%FF@127.0.0.1:1080'],
   ['TLS', 'socks5://127.0.0.1:1080?tls=1&tls=false'],
   ['detour', 'socks5://127.0.0.1:1080?Dialer-Proxy=relay'],

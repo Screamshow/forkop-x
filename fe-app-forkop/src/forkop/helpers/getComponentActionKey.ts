@@ -12,8 +12,6 @@ const componentActionKeyMap: Record<string, UpdatesActionKey> = {
   'packet_steering:restore': 'packetSteeringRestore',
   'direct_proxy:enable': 'directProxyEnable',
   'direct_proxy:disable': 'directProxyDisable',
-  'torrserver_direct:enable': 'torrserverDirectEnable',
-  'torrserver_direct:disable': 'torrserverDirectDisable',
 };
 
 export function getComponentActionKey(

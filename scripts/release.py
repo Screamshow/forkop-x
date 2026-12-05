@@ -236,7 +236,18 @@ class Release:
         if self.existing:
             # A draft created by workflow_dispatch may not create its tag until
             # publication. Resume from its pinned build commit in that case.
-            ref = release_source_ref(self.existing)
+            draft_target = self.existing.get('target_commitish') or ''
+            if (self.project == 'rust-x' and self.existing['draft'] and
+                    not re.fullmatch(r'[0-9a-f]{40}', draft_target)):
+                # Xrust's tag-triggered workflow can leave target_commitish as
+                # "main" in the draft, even though the tag already exists.
+                refs = gh('api', f'repos/{self.repo}/git/matching-refs/tags/{self.tag}')
+                tag_ref = 'refs/tags/' + self.tag
+                if not any(item['ref'] == tag_ref for item in refs):
+                    raise ValueError('Draft release must pin its exact source commit')
+                ref = tag_ref
+            else:
+                ref = release_source_ref(self.existing)
             self.source = gh('api', f'repos/{self.repo}/commits/{ref}')['sha']
             if saved and saved['source'] != self.source:
                 raise ValueError('Draft source differs from the local workflow run record')

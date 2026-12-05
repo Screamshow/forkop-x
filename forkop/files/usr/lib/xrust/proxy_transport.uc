@@ -4,7 +4,7 @@ const PROXY_TRANSPORT_MARK = 0x02000000;
 const CORE_BYPASS_MARK = 0x08000000;
 
 function protect(outbound, guard_mark) {
-    if (index([ "selector", "urltest", "chain", "block", "dns", "tailscale" ], outbound.type) >= 0)
+    if (index([ "selector", "urltest", "xray_balancer", "chain", "block", "dns", "tailscale" ], outbound.type) >= 0)
         return;
     // Old Xrust already accepts routing_mark on these objects. It may ignore
     // it until the core is updated; do not break a Forkop-first upgrade.

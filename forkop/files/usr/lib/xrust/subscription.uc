@@ -209,7 +209,7 @@ function remember_source_outbound(state, tag_name, display_name, outbound, sourc
     if (server_description != "")
         state.outboundMetadata.descriptions[tag_name] = server_description;
     let outbound_type = as_string(outbound.type || "");
-    if (outbound_type != "selector" && outbound_type != "urltest") {
+    if (outbound_type != "selector" && outbound_type != "urltest" && outbound_type != "xray_balancer") {
         if (subscription_share_link.is_copyable_link(source_link))
             state.links[tag_name] = source_link;
     }
@@ -224,7 +224,7 @@ function remember_urltest_group(state, tag_name, display_name, outbound) {
         outbounds: array_or_empty(outbound.outbounds)
     };
 
-    for (let key in [ "url", "interval", "tolerance", "idle_timeout", "interrupt_exist_connections" ]) {
+    for (let key in [ "url", "interval", "tolerance", "interrupt_exist_connections" ]) {
         if (outbound[key] != null)
             group[key] = outbound[key];
     }
@@ -242,7 +242,7 @@ function remember_urltest_group_config(state, tag_name, input_group) {
         outbounds: array_or_empty(input_group.outbounds)
     };
 
-    for (let key in [ "url", "interval", "tolerance", "idle_timeout", "interrupt_exist_connections" ]) {
+    for (let key in [ "url", "interval", "tolerance", "interrupt_exist_connections" ]) {
         if (input_group[key] != null)
             output_group[key] = input_group[key];
     }

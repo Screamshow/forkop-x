@@ -56,3 +56,25 @@ verify_forkop_pin() {
     return 1
 }
 verify_forkop_pin "$@" || exit $?
+
+# opkg can drop an old init script's boot links while replacing the package.
+# Capture the exact owned links so a failed postinst can leave them for rollback.
+if [ -z "${IPKG_INSTROOT:-}" ]; then
+    root="${FORKOP_PREINST_ROOT:-}"
+    snapshot="$root/tmp/forkop-legacy-torrserver-links"
+    service=forkop-torrserver-direct
+    if [ -f "$root/etc/init.d/$service" ]; then
+        temporary="$(mktemp "$snapshot.XXXXXX")" || exit 1
+        for prefix in S100 K9; do
+            target="$(readlink "$root/etc/rc.d/$prefix$service" 2>/dev/null)" || continue
+            case "$target" in
+                "../init.d/$service"|"/etc/init.d/$service")
+                    printf '%s %s\n' "$prefix" "$target" >> "$temporary" || { rm -f "$temporary"; exit 1; }
+                    ;;
+            esac
+        done
+        mv -f "$temporary" "$snapshot" || { rm -f "$temporary"; exit 1; }
+    else
+        rm -f "$snapshot" || exit 1
+    fi
+fi

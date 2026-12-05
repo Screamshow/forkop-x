@@ -20,10 +20,9 @@ const FORKOP_VERSION = getenv("FORKOP_VERSION") || constants.FORKOP_VERSION || "
 const FORKOP_CONFIG = getenv("FORKOP_CONFIG") || constants.FORKOP_CONFIG || "/etc/config/" + CONFIG_NAME;
 const FORKOP_SERVICE_NAME = getenv("FORKOP_SERVICE_NAME") || constants.FORKOP_SERVICE_NAME || "forkop";
 // The core's resident memory is spread over two procd services: forkop-tailscale
-// runs the very same core binary. Forkop's own workers likewise sit in more than
-// one service. A name procd does not know is a component that is not installed.
+// runs the very same core binary. A name procd does not know is a component
+// that is not installed.
 const CORE_SERVICE_NAMES = constants.FORKOP_LITE ? [ xrust.SERVICE_NAME ] : [ xrust.SERVICE_NAME, "forkop-tailscale" ];
-const FORKOP_SERVICE_NAMES = constants.FORKOP_LITE ? [ FORKOP_SERVICE_NAME ] : [ FORKOP_SERVICE_NAME, "forkop-torrserver-direct" ];
 const FORKOP_LUCI_VIEW_DIR = getenv("FORKOP_LUCI_VIEW_DIR") || constants.FORKOP_LUCI_VIEW_DIR || "/www/luci-static/resources/view/forkop";
 const RUNTIME_STATE_DIR = getenv("FORKOP_RUNTIME_STATE_DIR") || "/var/run/forkop";
 const SYSTEM_INFO_CACHE_FILE = constants.SYSTEM_INFO_CACHE_FILE;
@@ -701,10 +700,6 @@ function build_system_info() {
     let direct_proxy_address = direct_proxy_enabled
         ? trim(module_output(XRUST_RUNTIME_UC, [ "service-listen-address" ]))
         : "";
-    let torrserver_direct_status = constants.FORKOP_LITE ? null :
-        parse_json_or_null(module_output(LIB_DIR + "/torrserver/direct.uc", [ "status" ]));
-    if (type(torrserver_direct_status) != "object")
-        torrserver_direct_status = {};
 
     return {
         forkop_version: FORKOP_VERSION,
@@ -719,10 +714,6 @@ function build_system_info() {
         direct_proxy_enabled,
         direct_proxy_address,
         direct_proxy_port,
-        torrserver_running: int(torrserver_direct_status.running || 0),
-        torrserver_direct_available: int(torrserver_direct_status.available || 0),
-        torrserver_direct_enabled: int(torrserver_direct_status.enabled || 0),
-        torrserver_direct_active: int(torrserver_direct_status.active || 0),
         openwrt_version: openwrt_release(),
         device_model,
         generated_at: int(clock()[0])
@@ -784,7 +775,7 @@ function get_status() {
     ]) ? 1 : 0;
     let enabled = file_executable("/etc/rc.d/S99" + FORKOP_SERVICE_NAME) ? 1 : 0;
     let dns_configured = dnsmasq_has_forkop_dns() ? 1 : 0;
-    write_service_status(running, enabled, dns_configured, FORKOP_SERVICE_NAMES);
+    write_service_status(running, enabled, dns_configured, [ FORKOP_SERVICE_NAME ]);
     return 0;
 }
 
@@ -994,13 +985,9 @@ function nft_chain_counter_status(chain, mark_only) {
 
 function nft_table_has_other_mark_rules(family, table_name) {
     let output = command_output_from_args([ "nft", "list", "table", family, table_name ]);
-    let chain_name = "";
     for (let line in split(output, "\n")) {
-        let chain = match(line, /^\s*chain ([^ ]+) \{/);
-        if (chain != null)
-            chain_name = chain[1];
         if (index(line, "meta mark set") >= 0 &&
-            !mark_rules.is_forkop_mark(family, table_name, chain_name, line))
+            !mark_rules.is_forkop_mark(family, table_name, line))
             return true;
     }
     return false;

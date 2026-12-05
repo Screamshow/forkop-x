@@ -465,6 +465,28 @@ export const styles = `
     overflow-wrap: anywhere;
 }
 
+.fkp_dashboard-page__balancer-status {
+    display: inline-block;
+    width: 14px;
+    height: 14px;
+    margin-inline-start: 7px;
+    vertical-align: middle;
+}
+
+.fkp_dashboard-page__balancer-status svg {
+    display: block;
+    width: 100%;
+    height: 100%;
+}
+
+.fkp_dashboard-page__balancer-status--available {
+    color: var(--success-color-medium, green);
+}
+
+.fkp_dashboard-page__balancer-status--unavailable {
+    color: var(--error-color-medium, red);
+}
+
 .fkp_dashboard-page__outbound-grid__item__latency--empty {
     color: var(--primary-color-low, lightgray);
 }

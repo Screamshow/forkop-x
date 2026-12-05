@@ -20,6 +20,11 @@ async function checkInitialRender(assetDir, { saved, supported, readonly = false
   const pending = new Promise(resolve => { resolveCapabilities = resolve; });
   const probe = () => { calls++; return pending; };
   const tab = new Proxy({}, { get: () => () => {} });
+  const nativeScrollParent = { getBoundingClientRect: () => ({ top: -300, bottom: 1600 }) };
+  class Dropdown {
+    getScrollParent() { return nativeScrollParent; }
+    setFocus() { return 'native focus'; }
+  }
   const map = {
     readonly,
     section: () => ({
@@ -53,10 +58,10 @@ async function checkInitialRender(assetDir, { saved, supported, readonly = false
     L: { require: async name => { modules.push(name); return { createTailscaleContent() {} }; } },
     fs: { exec: probe },
     form: { Map: function () { return map; } },
-    ui: { changes: { forkopHoldoffConfigured: true } },
+    ui: { changes: { forkopHoldoffConfigured: true }, Dropdown },
     uci: {}, view: { extend: value => value }, baseclass: { extend: value => value },
     widgets: {}, E: (_tag, _attrs, text) => ({ text, replaceChildren(...children) { this.children = children; } }),
-    window: { setTimeout: fn => scheduled.push(fn) },
+    window: { setTimeout: fn => scheduled.push(fn), innerHeight: 700 },
     section: {
       configureSectionSection() {},
       createSectionContent(_section, load) { loadSectionCapabilities = load; },
@@ -75,6 +80,9 @@ async function checkInitialRender(assetDir, { saved, supported, readonly = false
   assert.equal(calls, 0, 'no capability probe before rendering');
   assert.deepEqual(modules, lite ? [] : ['view.forkop.tailscale']);
   assert.deepEqual(widget.children[0], { value: saved ?? '0', readonly: true });
+  if (saved === undefined && !lite && !readonly) {
+    checkMultiSelectScrolling(Dropdown, nativeScrollParent);
+  }
   scheduled[0]();
   const capabilities = coreOptions.waitForLogWatcherStart();
   assert.equal(loadSectionCapabilities(), capabilities, 'the section modal reuses the pending capability request');
@@ -91,6 +99,43 @@ async function checkInitialRender(assetDir, { saved, supported, readonly = false
   assert.deepEqual(widget.children[0], { value: saved ?? (supported ? '1' : '0'), readonly: !supported || readonly });
   bitTorrent.write('settings', '0');
   assert.deepEqual(writes, supported && !readonly ? ['0'] : []);
+}
+
+function checkMultiSelectScrolling(Dropdown, nativeScrollParent) {
+  const dropdown = new Dropdown();
+  dropdown.options = { multiple: true };
+  const widget = {
+    id: 'cbid.forkop.settings.bypass_services',
+    hasAttribute: () => false,
+    querySelectorAll: () => [],
+  };
+  const unrelated = { id: 'cbid.network.lan.device' };
+  assert.equal(dropdown.getScrollParent(widget).getBoundingClientRect().top, 0);
+  assert.equal(dropdown.getScrollParent(widget).getBoundingClientRect().bottom, 700);
+  assert.equal(dropdown.getScrollParent(unrelated), nativeScrollParent);
+  assert.equal(dropdown.setFocus(unrelated), 'native focus');
+
+  const list = {
+    classList: { contains: name => name === 'dropdown' },
+    getBoundingClientRect: () => ({ top: 100 }),
+    clientTop: 1,
+    clientHeight: 80,
+    scrollTop: 0,
+  };
+  let preventScroll;
+  const item = {
+    parentElement: list,
+    classList: { add: name => assert.equal(name, 'focus') },
+    getBoundingClientRect: () => ({ top: 170, bottom: 200 }),
+    focus: options => { preventScroll = options.preventScroll; },
+  };
+  dropdown.setFocus(widget, item);
+  assert.equal(preventScroll, true, 'focusing a choice must not scroll the page');
+  assert.equal(list.scrollTop, 19, 'keyboard navigation scrolls the dropdown only');
+  dropdown.setFocus(widget, item, true);
+  assert.equal(list.scrollTop, 88, 'opening focuses the first or selected row');
+  dropdown.options.multiple = false;
+  assert.equal(dropdown.setFocus(widget), 'native focus');
 }
 
 async function checkManualSocks5Connection(assetDir) {
@@ -256,10 +301,98 @@ function checkRussianCatalog() {
     'Required connection is unavailable',
     'Rejected by the selected core',
     'Settings saved. Refreshing the page…',
+    'Kernel module required',
+    'Install kernel module',
+    'Waiting for the rule to apply',
     'The generated Xrust configuration is invalid. Previous configuration recovery was requested. Correct the settings and apply them again; see the system log for details.',
   ]) {
     assert.ok(entries.get(key), 'Missing Russian translation: ' + key);
   }
+}
+
+async function checkBypassLabels(assetDir) {
+  let support = 'missing';
+  let readOnly = false;
+  let option;
+  const saved = ['telemt'];
+  const services = [
+    { name: 'telemt', state: 'pending' },
+    { name: 'torrserver', state: 'ready' },
+    { name: 'rpcd', state: 'shared' },
+  ];
+  let rpcCode = 0;
+  const status = async () => ({ code: rpcCode, stdout: JSON.stringify({ support, services }) });
+  const node = (tag, attrs, content) => ({
+    tag, attrs, children: Array.isArray(content) ? content : [],
+    textContent: typeof content === 'string' ? content : '',
+    addEventListener(_event, listener) { this.click = listener; },
+    remove() { this.removed = true; },
+    getAttribute(key) { return this.attrs[key]; },
+    removeAttribute(key) { delete this.attrs[key]; },
+    querySelectorAll(selector) {
+      const key = selector.slice(1, -1);
+      return this.children.flatMap(child => typeof child === 'string' ? [] :
+        [...(key in child.attrs ? [child] : []), ...child.querySelectorAll(selector)]);
+    },
+  });
+  const context = vm.createContext({
+    main: { FORKOP_UCI_PACKAGE: 'forkop', translateForkop: text => text,
+      DNS_SERVER_OPTIONS: {}, BOOTSTRAP_DNS_SERVER_OPTIONS: {}, getClashUIUrl: () => '',
+      isReadOnlyForkopView: () => readOnly, readForkopStatus: status,
+      ForkopShellMethods: {
+        componentActionStart: async () => ({ success: true, data: { job_id: 'test' } }),
+        waitComponentActionJob: async () => ({ success: true, data: { success: true } }),
+      },
+    },
+    form: {}, widgets: {}, fs: { exec: status }, uci: {}, E: node,
+    L: { toArray: value => value }, baseclass: { extend: value => value },
+  });
+  vm.runInContext("String.prototype.format = function (...args) { return this.replace(/%s/g, () => args.shift()); };", context);
+  const entry = loadLuciEntry(assetDir, 'settings', context);
+  entry.createSettingsContent({
+    option(_type, key) {
+      const field = {
+        map: {}, depends() {}, load: () => saved,
+        value(id, label) { this.keylist?.push(id); this.vallist?.push(label); },
+        renderWidget() { return node('dropdown', {}, [...this.vallist]); },
+      };
+      if (key === 'bypass_services') option = field;
+      return field;
+    },
+  });
+  assert.equal(await option.load('settings'), saved);
+  assert.equal(option.vallist[0].children[1].textContent, ' (Kernel module required)');
+  assert.equal(option.vallist[1].children[1].textContent, ' (Kernel module required)');
+  assert.equal(option.vallist[2], 'rpcd (No dedicated cgroup)');
+  readOnly = true;
+  assert.equal(option.renderWidget('settings').tag, 'dropdown');
+  readOnly = false;
+  const [, notice, install] = option.renderWidget('settings').children;
+  assert.equal(notice.attrs.hidden, true);
+  assert.equal(install.textContent, 'Install kernel module');
+  await install.click();
+  assert.equal(install.removed, true);
+  assert.equal(option.vallist[0].children[1].textContent, ' (Waiting for the rule to apply)');
+  assert.equal(option.vallist[1].children[1].textContent, '');
+  support = 'ready';
+  assert.equal(await option.load('settings'), saved);
+  assert.equal(option.vallist[0], 'telemt (Waiting for the rule to apply)');
+  rpcCode = 1;
+  await option.load('settings');
+  assert.deepEqual([...option.keylist], saved);
+  assert.equal(option.renderWidget('settings').children[0].tag, 'dropdown');
+  saved.length = 0;
+  await option.load('settings');
+  assert.equal(option.renderWidget('settings').textContent, 'Unable to read the OpenWrt service list.');
+  rpcCode = 0;
+  services.length = 0;
+  await option.load('settings');
+  assert.equal(option.renderWidget('settings').textContent, 'No OpenWrt services available.');
+  support = 'missing';
+  await option.load('settings');
+  const empty = option.renderWidget('settings').children;
+  assert.equal(empty[0].textContent, 'No OpenWrt services available.');
+  assert.equal(empty[2].textContent, 'Install kernel module');
 }
 
 function checkEditorScroll() {
@@ -316,6 +449,7 @@ function checkEditorScroll() {
     await checkInitialRender(assetDir, { supported: true, lite: true });
     await checkManualSocks5Connection(assetDir);
     await checkTailscaleStatusOrder(assetDir);
+    await checkBypassLabels(assetDir);
   }
   checkDownloadChoices();
   checkEditorScroll();

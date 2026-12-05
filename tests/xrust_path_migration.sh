@@ -54,6 +54,67 @@ ucode -e '
     assert(outbound.tag == "proxy-json-1-out", "assign a stable outbound tag");
 ' "$WORK/legacy-json-result.json"
 
+# A legacy section flag becomes a JSON dialer detour. The Xrust generator
+# translates plain Direct and rejects proxy types whose dialer would ignore it.
+generate_legacy_config() {
+    ucode -L "$LIB" "$LIB/xrust/generator.uc" generate-config-fixture \
+        "$WORK/legacy-proxy-config.json" "$WORK/runtime.json" 127.0.0.1 0 1 '' 0.0.61 1 0 0 '' 1 > "$WORK/generate.log" 2>&1
+}
+for proto in direct bound-direct vless hysteria2 socks; do
+    ucode -e '
+        let fs = require("fs"), fixture = json(fs.readfile(ARGV[0]));
+        fixture.settings[".name"] = "settings";
+        fixture.settings[".type"] = "settings";
+        fixture.section[0][".type"] = "section";
+        fixture.section[0].enabled = "1";
+        let outbound = ARGV[1] == "bound-direct" ? { type: "direct", bind_interface: "lo" } : { type: ARGV[1] };
+        if (outbound.type != "direct") {
+            outbound.server = "127.0.0.1";
+            outbound.server_port = 443;
+        }
+        if (outbound.type == "vless")
+            outbound.uuid = "00000000-0000-4000-8000-000000000001";
+        if (outbound.type == "hysteria2") {
+            outbound.password = "fixture";
+            outbound.tls = { enabled: true };
+        }
+        fixture.section[0].outbound_json = sprintf("%J", outbound);
+        push(fixture.section, { ".name": "uplink", ".type": "section", enabled: "1",
+            action: "outbound", outbound_json: "{\"type\":\"direct\"}" });
+        printf("%J\n", fixture);
+    ' "$WORK/legacy-json.json" "$proto" > "$WORK/legacy-proxy.json"
+    ucode -L "$LIB" "$LIB/config/migration.uc" migrate-fixture "$WORK/legacy-proxy.json" podkop > "$WORK/legacy-proxy-result.json"
+    ucode -e '
+        let fixture = json(require("fs").readfile(ARGV[0])).config;
+        assert(json(fixture.section[0].outbound_jsons[0]).detour == "uplink-out", "legacy proxy cascades through JSON");
+        printf("%J\n", fixture);
+    ' "$WORK/legacy-proxy-result.json" > "$WORK/legacy-proxy-config.json"
+    if [ "$proto" = direct ]; then
+        generate_legacy_config || { cat "$WORK/generate.log" >&2; exit 1; }
+        ucode -e '
+            let config = json(require("fs").readfile(ARGV[0]));
+            let outbound = filter(config.outbounds, node => node.tag == "proxy-json-1-out")[0];
+            assert(outbound?.type == "selector" && outbound.default == "uplink-out" &&
+                length(outbound.outbounds) == 1 && outbound.outbounds[0] == "uplink-out" && outbound.detour == null,
+                "plain legacy Direct dispatches through the transit selector");
+        ' "$WORK/runtime.json"
+        if [ -n "${RUST_X_BINARY:-}" ]; then
+            "$RUST_X_BINARY" check -c "$WORK/runtime.json"
+        fi
+        continue
+    fi
+    if generate_legacy_config; then
+        exit 1
+    fi
+    if [ "$proto" = socks ]; then
+        grep -Fq 'requires a SOCKS5 detour' "$WORK/generate.log"
+    elif [ "$proto" = bound-direct ]; then
+        grep -Fq 'cannot combine a direct detour with bind_interface' "$WORK/generate.log"
+    else
+        grep -Fq "requires a $proto dialer detour" "$WORK/generate.log"
+    fi
+done
+
 # Exercise the package-hook migration with an isolated UCI fixture.
 cat > "$WORK/uci-state" <<'UCI'
 forkop.settings=settings

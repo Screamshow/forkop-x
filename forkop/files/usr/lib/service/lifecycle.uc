@@ -711,7 +711,8 @@ function nft_candidate_finish(commit, validated) {
         return !commit;
     let status = !commit || module_success(NFT_UC, [
         validated ? "nft-commit-candidate-batch" : "nft-apply-candidate-batch",
-        path
+        path,
+        NFT_TABLE_NAME
     ]);
     remove_file(path);
     return status;

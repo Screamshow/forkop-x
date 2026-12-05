@@ -110,6 +110,8 @@ function popen(command, mode) {
     };
   if (command == '/usr/bin/forkop clash_api_address 2>/dev/null')
     return { read: () => '127.0.0.1\n', close: () => 0 };
+  if (command == '/usr/bin/forkop service_bypass_status 2>/dev/null' && mode == 'r')
+    return { read: () => '{"services":[{"name":"fixture","state":"ready"}],"support":"missing"}', close: () => 0 };
   if (command == "curl --noproxy '*' --max-time 20 -fs http://127.0.0.1:9090/connections 2>/dev/null") {
     let count = 0, chunk = 'x';
     while (length(chunk) < 16384) chunk += chunk;
@@ -174,6 +176,15 @@ request = { operation: 'get_ui_state', subject: 'unexpected' };
 action_ui_read();
 if (status != 400 || opened != 1 || accessed)
   die('A fixed operation accepted input');
+request = { operation: 'service_bypass_status' };
+action_ui_read();
+let bypass_status = json(response.stdout);
+if (response.code || opened != 2 || bypass_status.support != 'missing' || bypass_status.services[0].name != 'fixture')
+  die('Delegated reader did not get service bypass status');
+request = { operation: 'service_bypass_status', subject: 'unexpected' };
+action_ui_read();
+if (status != 400 || opened != 2 || accessed)
+  die('Service bypass status accepted input');
 request = { operation: 'runtime_config', subject: '/etc/config/network' };
 action_ui_read();
 if (response.code != 1 || accessed)

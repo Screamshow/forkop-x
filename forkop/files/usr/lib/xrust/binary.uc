@@ -39,7 +39,8 @@ function has_feature(output, feature) {
 function xray_client_features(output) {
     let declared = feature_list(output, "Features:");
     return filter([ "transport.xhttp.split", "transport.xhttp.http3", "transport.grpc.multi",
-        "transport.finalmask.tlshello", "transport.finalmask.tlshello-chain", "tls.xray-pins", "tls.verify-name" ],
+        "transport.finalmask.tlshello", "transport.finalmask.tlshello-chain", "tls.xray-pins", "tls.verify-name",
+        "routing.xray-balancer" ],
         feature => index(declared, feature) >= 0);
 }
 

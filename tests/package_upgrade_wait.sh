@@ -58,6 +58,7 @@ EOF_INIT
 chmod 0755 "$WORK_DIR/init"
 
 run_postinst() {
+    FORKOP_PACKAGE_TEST_MODE=1 \
     FORKOP_INIT="$WORK_DIR/init" \
     FORKOP_CONFIG_PATH="$WORK_DIR/forkop.conf" \
     FORKOP_PACKAGE_UPGRADE_STATE="$WORK_DIR/was-running" \
@@ -149,6 +150,7 @@ chmod 0755 "$WORK_DIR/detached-worker" "$WORK_DIR/detached-init"
 : >"$WORK_DIR/init.log"
 touch "$WORK_DIR/was-running" "$WORK_DIR/quiesce"
 started="$(date +%s)"
+FORKOP_PACKAGE_TEST_MODE=1 \
 FORKOP_INIT="$WORK_DIR/detached-init" \
 FORKOP_CONFIG_PATH="$WORK_DIR/forkop.conf" \
 FORKOP_PACKAGE_UPGRADE_STATE="$WORK_DIR/was-running" \

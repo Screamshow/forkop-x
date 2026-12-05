@@ -42,7 +42,6 @@ type UrlTestCacheGroup = {
   url?: string;
   interval?: string;
   tolerance?: string | number;
-  idle_timeout?: string;
   interrupt_exist_connections?: boolean;
 };
 
@@ -306,7 +305,6 @@ export function hydrateConfigSections(
             urltest_check_interval: item.check_interval,
             urltest_tolerance: item.tolerance,
             urltest_testing_url: item.testing_url,
-            idle_timeout: item.idle_timeout,
             interrupt_exist_connections: item.interrupt_exist_connections,
             pin_dashboard: item.pin_dashboard,
             urltest_filter_mode: item.filter_mode,
@@ -860,7 +858,6 @@ async function loadRuntimeMetadata(
       url: outbound.url,
       interval: outbound.interval,
       tolerance: outbound.tolerance,
-      idle_timeout: outbound.idle_timeout,
       interrupt_exist_connections: outbound.interrupt_exist_connections,
     };
   }
@@ -1010,7 +1007,6 @@ function buildUrlTestInfo({
     url: groupCache?.url,
     interval: groupCache?.interval,
     tolerance: groupCache?.tolerance,
-    idleTimeout: groupCache?.idle_timeout || '30m',
     interruptExistConnections: groupCache?.interrupt_exist_connections,
     outbounds,
   };
@@ -1233,6 +1229,8 @@ function buildProxyGroupOutbounds(
       urlTestConfig?.displayName ||
       getOutboundDisplayName(code, item, link, outboundMetadata);
     const isRuntimeUrlTest = isUrlTestProxyEntry(item);
+    const isProviderBalancer =
+      item?.value.type?.toLowerCase() === 'loadbalance';
 
     return [
       {
@@ -1246,8 +1244,12 @@ function buildProxyGroupOutbounds(
           ? outboundMetadata?.countries?.[code]
           : undefined,
         runtimeAvailable: item ? undefined : false,
+        providerBalancer: isProviderBalancer || undefined,
+        balancerStatus: isProviderBalancer
+          ? item?.value.balancerStatus
+          : undefined,
         urlTestInfo:
-          urlTestConfig || isRuntimeUrlTest
+          !isProviderBalancer && (urlTestConfig || isRuntimeUrlTest)
             ? buildUrlTestInfo({
                 code,
                 sectionName,

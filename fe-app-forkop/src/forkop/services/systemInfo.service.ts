@@ -16,10 +16,6 @@ const UNKNOWN_SYSTEM_INFO: StoreType['diagnosticsSystemInfo'] = {
   direct_proxy_enabled: 0,
   direct_proxy_address: '',
   direct_proxy_port: '2080',
-  torrserver_running: 0,
-  torrserver_direct_available: 0,
-  torrserver_direct_enabled: 0,
-  torrserver_direct_active: 0,
   openwrt_version: _('unknown'),
   device_model: _('unknown'),
 };

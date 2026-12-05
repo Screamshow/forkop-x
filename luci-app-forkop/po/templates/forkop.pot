@@ -557,10 +557,6 @@ msgstr ""
 msgid "Dashboard currently unavailable"
 msgstr ""
 
-#: src/forkop/tabs/updates/initController.ts:900
-msgid "Dedicated cgroup unavailable"
-msgstr ""
-
 #: ../luci-app-forkop/htdocs/luci-static/resources/view/forkop/settings.js:643
 msgid "Default address for checking server availability and latency. URLTest uses its own address."
 msgstr ""
@@ -1120,7 +1116,7 @@ msgid "Forkop service is stopped. Start the service to display the dashboard."
 msgstr ""
 
 #: ../luci-app-forkop/htdocs/luci-static/resources/view/forkop/settings.js:702
-msgid "Forkop will not modify your DHCP configuration"
+msgid "Forkop X will not modify your DHCP configuration"
 msgstr ""
 
 #: src/forkop/tabs/updates/fullUninstall.ts:91
@@ -1204,12 +1200,6 @@ msgstr ""
 
 #: src/forkop/tabs/updates/remoteSupport.ts:52
 msgid "I allow access to local router services for 30 minutes."
-msgstr ""
-
-#: ../luci-app-forkop/htdocs/luci-static/resources/view/forkop/section.js:2096
-#: src/forkop/tabs/dashboard/initController.ts:921
-#: src/forkop/tabs/dashboard/initController.ts:1162
-msgid "Idle timeout"
 msgstr ""
 
 #: ../luci-app-forkop/htdocs/luci-static/resources/view/forkop/section.js:1986
@@ -1536,10 +1526,6 @@ msgstr ""
 #: src/forkop/tabs/diagnostic/checks/getCheckItemsMeta.ts:17
 #: src/forkop/tabs/diagnostic/helpers/getMeta.ts:20
 msgid "Issues detected"
-msgstr ""
-
-#: src/forkop/tabs/dashboard/initController.ts:1881
-msgid "Its own worker; part of the Forkop X total above."
 msgstr ""
 
 #: ../luci-app-forkop/htdocs/luci-static/resources/view/forkop/section.js:726
@@ -2433,10 +2419,6 @@ msgstr ""
 msgid "Startup phase %s failed (exit code %s)."
 msgstr ""
 
-#: ../luci-app-forkop/htdocs/luci-static/resources/view/forkop/section.js:2249
-msgid "Stop checking when URLTest group is not used. Use Xrust duration format like 1d, 12h or 30m."
-msgstr ""
-
 #: src/forkop/tabs/diagnostic/partials/renderAvailableActions.ts:100
 msgid "Stop Forkop X"
 msgstr ""
@@ -2613,15 +2595,6 @@ msgstr ""
 
 #: ../luci-app-forkop/htdocs/luci-static/resources/view/forkop/section.js:2615
 msgid "Top level has the highest priority; lower levels are used as fallback"
-msgstr ""
-
-#: src/forkop/tabs/dashboard/initController.ts:1879
-#: src/forkop/tabs/updates/initController.ts:894
-msgid "TorrServer Direct"
-msgstr ""
-
-#: src/forkop/tabs/updates/initController.ts:898
-msgid "TorrServer not found"
 msgstr ""
 
 #: src/forkop/tabs/dashboard/initController.ts:1689
@@ -2874,10 +2847,6 @@ msgstr ""
 
 #: src/validators/validateSocksUrl.ts:67 src/validators/validateSocksUrl.ts:77
 msgid "Invalid SOCKS5 URL: unsupported transport options"
-msgstr ""
-
-#: src/forkop/tabs/updates/initController.ts:904
-msgid "Waiting for TorrServer"
 msgstr ""
 
 #: ../luci-app-forkop/htdocs/luci-static/resources/view/forkop/section.js:4809
@@ -3201,4 +3170,107 @@ msgid "Servers used for main DNS queries."
 msgstr ""
 
 msgid "DNS server used to resolve upstream DNS and proxy hostnames directly through WAN. Enter an IPv4 or IPv6 address of a server that supports the selected protocol."
+msgstr ""
+
+
+msgid "Services outside interception"
+msgstr ""
+
+msgid "The exclusion applies only to IP addresses. Connections by domain name follow the general routing rules."
+msgstr ""
+
+msgid "No OpenWrt services available."
+msgstr ""
+
+msgid "Unable to read the OpenWrt service list."
+msgstr ""
+
+msgid "Service unavailable"
+msgstr ""
+
+msgid "Waiting for the rule to apply"
+msgstr ""
+
+msgid "No dedicated cgroup"
+msgstr ""
+
+msgid "Stopped"
+msgstr ""
+
+
+msgid "Kernel module required"
+msgstr ""
+
+msgid "This firmware does not expose dedicated service cgroups."
+msgstr ""
+
+msgid "Install kernel module"
+msgstr ""
+
+msgid "Installing kernel support for service exclusions…"
+msgstr ""
+
+msgid "Kernel support for service exclusions is ready."
+msgstr ""
+
+msgid "Failed to install kernel support for service exclusions."
+msgstr ""
+
+
+msgid "Could not refresh the OpenWrt package indexes."
+msgstr ""
+
+msgid "Balancer available"
+msgstr ""
+
+msgid "Balancer unavailable"
+msgstr ""
+
+#: ../luci-app-forkop/htdocs/luci-static/resources/view/forkop/tailscale.js:43
+msgid "Add port"
+msgstr ""
+
+#: ../luci-app-forkop/htdocs/luci-static/resources/view/forkop/tailscale.js:57
+msgid "Port"
+msgstr ""
+
+#: ../luci-app-forkop/htdocs/luci-static/resources/view/forkop/tailscale.js:102
+#: ../luci-app-forkop/htdocs/luci-static/resources/view/forkop/tailscale.js:334
+msgid "Additional router ports"
+msgstr ""
+
+#: ../luci-app-forkop/htdocs/luci-static/resources/view/forkop/tailscale.js:137
+msgid "Edit ports"
+msgstr ""
+
+#: ../luci-app-forkop/htdocs/luci-static/resources/view/forkop/tailscale.js:215
+msgid "No additional ports configured."
+msgstr ""
+
+#: ../luci-app-forkop/htdocs/luci-static/resources/view/forkop/tailscale.js:335
+msgid "Connect to these ports on the router's LAN address through the approved LAN route."
+msgstr ""
+
+#: ../luci-app-forkop/htdocs/luci-static/resources/view/forkop/tailscale.js:89
+msgid "Each protocol and port combination must be unique."
+msgstr ""
+
+#: ../luci-app-forkop/htdocs/luci-static/resources/view/forkop/tailscale.js:30
+msgid "Invalid Tailscale port list"
+msgstr ""
+
+#: ../luci-app-forkop/htdocs/luci-static/resources/view/forkop/tailscale.js:31
+msgid "Could not change the Tailscale ports"
+msgstr ""
+
+#: ../luci-app-forkop/htdocs/luci-static/resources/view/forkop/tailscale.js:32
+msgid "Could not save the Tailscale ports"
+msgstr ""
+
+#: ../luci-app-forkop/htdocs/luci-static/resources/view/forkop/tailscale.js:33
+msgid "Could not apply the Tailscale ports. The previous setting was restored."
+msgstr ""
+
+#: ../luci-app-forkop/htdocs/luci-static/resources/view/forkop/tailscale.js:34
+msgid "Could not apply the Tailscale ports or restore the previous rules."
 msgstr ""

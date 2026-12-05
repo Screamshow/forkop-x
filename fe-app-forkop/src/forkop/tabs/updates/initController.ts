@@ -376,12 +376,6 @@ function patchSystemInfoAfterMutation(result: Forkop.ComponentActionResult) {
   if (result.component === 'direct_proxy') {
     nextSystemInfo.direct_proxy_enabled = result.action === 'enable' ? 1 : 0;
   }
-  if (result.component === 'torrserver_direct') {
-    nextSystemInfo.torrserver_direct_enabled =
-      result.action === 'enable' ? 1 : 0;
-    nextSystemInfo.torrserver_direct_active =
-      result.action === 'enable' ? 1 : 0;
-  }
 
   store.set({
     diagnosticsSystemInfo: nextSystemInfo,
@@ -768,12 +762,6 @@ function getComponentCards(): ComponentCard[] {
   const directProxyEndpoint = systemInfo.direct_proxy_address
     ? `${systemInfo.direct_proxy_address}:${systemInfo.direct_proxy_port || '2080'}`
     : '';
-  const torrserverRunning = Boolean(systemInfo.torrserver_running);
-  const torrserverDirectAvailable = Boolean(
-    systemInfo.torrserver_direct_available,
-  );
-  const torrserverDirectEnabled = Boolean(systemInfo.torrserver_direct_enabled);
-  const torrserverDirectActive = Boolean(systemInfo.torrserver_direct_active);
 
   const forkopActions = getInstalledUpdateActions(
     'forkop',
@@ -882,47 +870,12 @@ function getComponentCards(): ComponentCard[] {
             },
       ],
     },
-    {
-      component: 'torrserver_direct',
-      column: 1,
-      title: _('TorrServer Direct'),
-      description:
-        'Позволяет TorrServer обходить правила маршрутизации Forkop X.',
-      version: !torrserverRunning
-        ? _('TorrServer not found')
-        : !torrserverDirectAvailable
-          ? _('Dedicated cgroup unavailable')
-          : torrserverDirectEnabled && torrserverDirectActive
-            ? _('Enabled')
-            : torrserverDirectEnabled
-              ? _('Waiting for TorrServer')
-              : _('Disabled'),
-      actions: [
-        torrserverDirectEnabled
-          ? {
-              key: 'torrserverDirectDisable',
-              text: _('Disable'),
-              icon: renderXIcon24,
-              component: 'torrserver_direct',
-              action: 'disable',
-            }
-          : {
-              key: 'torrserverDirectEnable',
-              text: _('Enable'),
-              icon: renderRotateCcwIcon24,
-              component: 'torrserver_direct',
-              action: 'enable',
-              disabled: !torrserverDirectAvailable,
-            },
-      ],
-    },
   ];
   return IS_FORKOP_LITE
     ? cards.filter(
         (card) =>
           card.component !== 'zapret_manager' &&
-          card.component !== 'direct_proxy' &&
-          card.component !== 'torrserver_direct',
+          card.component !== 'direct_proxy',
       )
     : cards;
 }

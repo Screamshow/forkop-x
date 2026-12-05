@@ -19,6 +19,22 @@ fail() {
   exit 1
 }
 
+FORKOP_UCI_STATE_FILE="$WORK_DIR/urltest-uci"
+export FORKOP_UCI_STATE_FILE
+: >"$FORKOP_UCI_STATE_FILE"
+FORKOP_LIB="$FORKOP_LIB" ucode "$ROOT_DIR/forkop/files/usr/bin/forkop" \
+  urltest_override_save proxy automatic https://probe.example/check 3m 50 0 ||
+  fail "save URLTest settings without an idle timeout"
+ucode -L "$FORKOP_LIB" -e '
+let override = require("config.urltest_override");
+let outbound = override.apply({}, "proxy", "automatic");
+if (outbound.url != "https://probe.example/check" || outbound.interval != "3m" ||
+    outbound.tolerance != 50 || outbound.interrupt_exist_connections !== false ||
+    outbound.idle_timeout != null)
+    die("URLTest override did not round-trip the editable settings\n");
+' || fail "apply URLTest override"
+unset FORKOP_UCI_STATE_FILE
+
 ucode -L "$FORKOP_LIB" -e '
 let urltest = require("xrust.urltest");
 let members = [ "Amsterdam #1", "Amsterdam #2", "Helsinki #1", "Stockholm #1" ];
@@ -219,8 +235,6 @@ if (group.interval != "120s")
     die("xray urltest interval was not preserved\n");
 if (group.tolerance != 175)
     die("xray urltest should use sing-box latency tolerance instead of Xray failure ratio\n");
-if (group.idle_timeout != "30m")
-    die("xray urltest idle timeout default was not applied\n");
 if (group.interrupt_exist_connections !== true)
     die("xray urltest should interrupt existing connections when selection changes\n");
 for (let child in group.outbounds || [])
@@ -434,8 +448,10 @@ for (let outbound in reveal_config.outbounds || [])
 imported = object_or_empty(cache.urltestGroups)["Latvia group"];
 if (!imported || imported.url != "https://www.gstatic.com/generate_204" || imported.interval != "120s")
     die("generated xray imported URLTest did not preserve subscription params\n");
-if (imported.tolerance != 175 || imported.idle_timeout != "30m" || imported.interrupt_exist_connections !== true)
+if (imported.tolerance != 175 || imported.idle_timeout != null || imported.interrupt_exist_connections !== true)
     die("generated xray imported URLTest is missing sing-box runtime defaults\n");
+if (builtin?.idle_timeout != "10m")
+    die("built-in URLTest must use the fixed idle timeout\n");
 if (!builtin || length(builtin.outbounds || []) != 2)
     die("built-in URLTest should include two matched xray leaf outbounds\n");
 for (let child in builtin.outbounds || [])
@@ -449,7 +465,7 @@ if (object_or_empty(cache.outboundMetadata).descriptions["lv-🇱🇻 Riga A"] !
     die("virtual Xray host description must not be assigned to injected leaf outbounds\n");
 if (imported_cache.url != "https://www.gstatic.com/generate_204" || imported_cache.interval != "120s")
     die("section cache is missing imported xray URLTest params\n");
-if (imported_cache.tolerance != 175 || imported_cache.idle_timeout != "30m" || imported_cache.interrupt_exist_connections !== true)
+if (imported_cache.tolerance != 175 || imported_cache.interrupt_exist_connections !== true)
     die("section cache is missing imported xray URLTest runtime defaults\n");
 if (length(object_or_empty(cache.urltestGroups)["proxy-urltest-out"].outbounds || []) != 2)
     die("section cache is missing built-in URLTest membership\n");
@@ -845,6 +861,7 @@ cat >"$WORK_DIR/aliased-urltest-fixture.json" <<'JSON'
       ".type": "urltest",
       "section": "proxy",
       "name": "Fastest",
+      "idle_timeout": "45m",
       "filter_mode": "exclude",
       "exclude_outbounds": [ "Tallinn" ]
     }
@@ -863,6 +880,8 @@ for (let outbound in config.outbounds || [])
         group = outbound;
 if (!group)
     die("manual URLTest group is missing\n");
+if (group.idle_timeout != "10m")
+    die("a saved URLTest idle timeout must be replaced with 10m\n");
 for (let tag in group.outbounds || [])
     if (tag == "proxy-2" || tag == "Tallinn")
         die("subscription URLTest alias bypassed the explicit Tallinn exclusion\n");
@@ -932,7 +951,7 @@ function node(tag, uuid, extra) {
 }
 let uuid = "00000000-0000-4000-8000-000000000001";
 printf("%J\n", { version: 1, format: "sing-box-json", outbounds: [
-    { type: "urltest", tag: "Automatic", outbounds: ["proxy-14", "proxy-15"], __forkop_allow_group: true },
+    { type: "urltest", tag: "Automatic", outbounds: ["proxy-14", "proxy-15"], idle_timeout: "1h", __forkop_allow_group: true },
     node("proxy-14", uuid, { __forkop_hidden: true }),
     node("proxy-15", "00000000-0000-4000-8000-000000000002", { __forkop_hidden: true }),
     node("Helsinki", uuid, {}),
@@ -972,6 +991,8 @@ if (scenario == "on") {
     if (!("Automatic" in selector) || "proxy-14" in selector ||
         !("proxy-14" in by_tag.Automatic.outbounds) || by_tag["Uses detour"].detour != "proxy-14")
         die("enabled provider URLTest changed\n");
+    if (by_tag.Automatic.idle_timeout != "10m")
+        die("a subscription URLTest idle timeout must be replaced with 10m\n");
 } else {
     if (by_tag.Automatic || by_tag["proxy-14"] || !("Helsinki" in selector))
         die("duplicate provider member remained after disabling import\n");

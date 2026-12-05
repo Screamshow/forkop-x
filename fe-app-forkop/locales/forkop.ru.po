@@ -389,9 +389,6 @@ msgstr "Дашборд"
 msgid "Dashboard currently unavailable"
 msgstr "Дашборд сейчас недоступен"
 
-msgid "Dedicated cgroup unavailable"
-msgstr "Отдельная cgroup недоступна"
-
 msgid "Default address for checking server availability and latency. URLTest uses its own address."
 msgstr "Адрес по умолчанию для проверки доступности и задержки серверов. Для URLTest используется собственный адрес."
 
@@ -779,8 +776,8 @@ msgstr "Служба Forkop остановлена. Запустите серв�
 msgid "Forkop service is stopped. Start the service to display the dashboard."
 msgstr "Служба Forkop остановлена. Запустите сервис для отображения дашборда."
 
-msgid "Forkop will not modify your DHCP configuration"
-msgstr "Forkop не будет изменять вашу конфигурацию DHCP"
+msgid "Forkop X will not modify your DHCP configuration"
+msgstr "Forkop X не будет изменять вашу конфигурацию DHCP"
 
 msgid "Forkop X has been removed."
 msgstr "Forkop X удалён."
@@ -844,9 +841,6 @@ msgstr "Ошибка HTTP"
 
 msgid "I allow access to local router services for 30 minutes."
 msgstr "Разрешаю доступ к локальным сервисам роутера на 30 минут."
-
-msgid "Idle timeout"
-msgstr "Таймаут простоя"
 
 msgid "Import subscription URLTest groups"
 msgstr "Добавлять URLTest группы из подписки"
@@ -1075,9 +1069,6 @@ msgstr "Только IPv6"
 
 msgid "Issues detected"
 msgstr "Обнаружены проблемы"
-
-msgid "Its own worker; part of the Forkop X total above."
-msgstr "Отдельный воркер; входит в итог Forkop X выше."
 
 msgid "JSON outbound"
 msgstr "JSON outbound"
@@ -1700,9 +1691,6 @@ msgstr "Запустить Forkop X"
 msgid "Startup phase %s failed (exit code %s)."
 msgstr "Ошибка на этапе запуска %s (код завершения %s)."
 
-msgid "Stop checking when URLTest group is not used. Use Xrust duration format like 1d, 12h or 30m."
-msgstr "Останавливать проверку если URLTest группа не используется. Используйте формат длительности Xrust, например 1d, 12h или 30m."
-
 msgid "Stop Forkop X"
 msgstr "Остановить Forkop X"
 
@@ -1828,12 +1816,6 @@ msgstr "Допуск"
 
 msgid "Top level has the highest priority; lower levels are used as fallback"
 msgstr "Верхний уровень имеет самый высокий приоритет; нижние уровни используются как резерв"
-
-msgid "TorrServer Direct"
-msgstr "Прямой TorrServer"
-
-msgid "TorrServer not found"
-msgstr "TorrServer не найден"
 
 msgid "Traffic"
 msgstr "Трафик"
@@ -1993,9 +1975,6 @@ msgstr "Укажите имя пользователя и пароль длин�
 
 msgid "Invalid SOCKS5 URL: unsupported transport options"
 msgstr "Неверная ссылка SOCKS5: неподдерживаемые параметры транспорта"
-
-msgid "Waiting for TorrServer"
-msgstr "Ожидание TorrServer"
 
 msgid "Action when this section matches"
 msgstr "Действие при совпадении условий секции"
@@ -2320,3 +2299,93 @@ msgstr "). В панели Routerich откройте «Маршруты» у э
 
 msgid "Exit Node: awaiting approval. Enable Exit Node for this router in the Routerich panel."
 msgstr "Exit Node ожидает одобрения. Включите Exit Node у этого роутера в панели Routerich."
+
+
+msgid "Services outside interception"
+msgstr "Службы вне перехвата"
+
+msgid "The exclusion applies only to IP addresses. Connections by domain name follow the general routing rules."
+msgstr "Исключение действует только для IP. Соединения по доменам обрабатываются общими правилами."
+
+msgid "No OpenWrt services available."
+msgstr "Нет доступных служб OpenWrt."
+
+msgid "Unable to read the OpenWrt service list."
+msgstr "Не удалось получить список служб OpenWrt."
+
+msgid "Service unavailable"
+msgstr "Служба недоступна"
+
+msgid "Waiting for the rule to apply"
+msgstr "Ожидает применения правила"
+
+msgid "No dedicated cgroup"
+msgstr "Нет отдельной cgroup"
+
+msgid "Stopped"
+msgstr "Остановлена"
+
+
+msgid "Kernel module required"
+msgstr "Требуется модуль ядра"
+
+msgid "This firmware does not expose dedicated service cgroups."
+msgstr "Эта прошивка не предоставляет отдельные cgroup для служб."
+
+msgid "Install kernel module"
+msgstr "Установить модуль ядра"
+
+msgid "Installing kernel support for service exclusions…"
+msgstr "Установка модуля ядра для исключений служб…"
+
+msgid "Kernel support for service exclusions is ready."
+msgstr "Модуль ядра для исключений служб готов к работе."
+
+msgid "Failed to install kernel support for service exclusions."
+msgstr "Не удалось установить модуль ядра для исключений служб."
+
+
+msgid "Could not refresh the OpenWrt package indexes."
+msgstr "Не удалось обновить списки пакетов OpenWrt."
+
+msgid "Balancer available"
+msgstr "Доступно"
+
+msgid "Balancer unavailable"
+msgstr "Недоступно"
+
+msgid "Add port"
+msgstr "Добавить порт"
+
+msgid "Port"
+msgstr "Порт"
+
+msgid "Additional router ports"
+msgstr "Дополнительные порты роутера"
+
+msgid "Edit ports"
+msgstr "Изменить порты"
+
+msgid "No additional ports configured."
+msgstr "Дополнительные порты не настроены."
+
+msgid "Connect to these ports on the router's LAN address through the approved LAN route."
+msgstr "Эти порты доступны по LAN-адресу роутера через одобренный маршрут к локальной сети."
+
+msgid "Each protocol and port combination must be unique."
+msgstr "Эта пара протокола и порта уже есть в списке."
+
+msgid "Invalid Tailscale port list"
+msgstr "Некорректный список портов Tailscale"
+
+msgid "Could not change the Tailscale ports"
+msgstr "Не удалось изменить порты Tailscale"
+
+msgid "Could not save the Tailscale ports"
+msgstr "Не удалось сохранить порты Tailscale"
+
+msgid "Could not apply the Tailscale ports. The previous setting was restored."
+msgstr "Не удалось применить порты Tailscale. Предыдущая настройка восстановлена."
+
+msgid "Could not apply the Tailscale ports or restore the previous rules."
+msgstr "Не удалось применить порты Tailscale и восстановить предыдущие правила."
