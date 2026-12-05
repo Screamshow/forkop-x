@@ -71,6 +71,10 @@ cat <<'UCODE'
 const SERVICE_INIT = "/fixture/forkop";
 const FORKOP_MIRROR_BASE_URL = "https://mirror.example.test";
 const translation = "luci-i18n-forkop-ru", previous = "2.7.4", target = "2.7.5";
+const constants = {
+    FORKOP_LITE: false, FORKOP_PACKAGE: "forkop", FORKOP_LUCI_PACKAGE: "luci-app-forkop",
+    FORKOP_I18N_PACKAGE: translation, XRUST_PACKAGE: "rust-x"
+};
 let forkop_package_init = "/fixture/init", forkop_configuration_backup = "/fixture/backup";
 let forkop_package_version_reader = "/fixture/packages.uc";
 let forkop_was_enabled = true, forkop_was_running = true;
@@ -88,12 +92,12 @@ function stage_forkop_release_archive(release, name, version) {
 }
 function stage_repository_package() { die("unexpected repository fallback"); }
 function is_apk() { return apk; }
-function command_env() { return ""; }
+function command_env(assignments) { return join(" ", map(keys(assignments), key => key + "=" + assignments[key])); }
 function command_from_args(args) { return join(" ", args); }
-function pkg_restore_file_command(path) { return path; }
 function run_logged(description, command) {
     if (index(description, "Removing " + translation) == 0) {
-        assert(index(command, (apk ? "apk del --no-network " : "opkg remove ") + translation) == 0, "wrong removal command");
+        let removal = apk ? "apk del --no-network " : "FORKOP_OPKG_ROLLBACK=1 opkg remove ";
+        assert(command == removal + translation + " </dev/null", "wrong removal command");
         push(events, "remove translation");
         if (fault == "remove")
             return false;
@@ -103,6 +107,10 @@ function run_logged(description, command) {
     for (let name in [ "forkop", "luci-app-forkop", translation ]) {
         if (index(command, "/rollback/" + name) < 0)
             continue;
+        if (!apk)
+            assert(command == "FORKOP_INIT=" + forkop_package_init +
+                " FORKOP_OPKG_ROLLBACK=1 opkg install --force-overwrite --force-reinstall --force-downgrade /rollback/" +
+                name + " </dev/null", "wrong IPK restore command");
         if (fault == "backend" && name == "forkop")
             return false;
         packages[name] = previous;
@@ -117,6 +125,7 @@ function file_exists() { return true; }
 function wait_for_forkop_restore() { return index(events, "start") >= 0; }
 UCODE
 sed -n '/^function stage_forkop_rollback_packages(/,/^}/p;
+        /^function pkg_restore_file_command(/,/^}/p;
         /^function remove_new_forkop_ui_package(/,/^}/p;
         /^function restore_forkop_packages(/,/^}/p' "$ROOT/forkop/files/usr/lib/components/action.uc"
 cat <<'UCODE'

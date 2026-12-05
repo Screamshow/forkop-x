@@ -206,6 +206,28 @@ if [ ! -e /lib/apk/db/installed ]; then
     mkdir -p "$(dirname "$legacy_init")"
     cp "$FORKOP_INIT" "$legacy_init"
     FORKOP_INIT="$legacy_init" pkg postinst || fail 'older recovery journal could not finish pending opkg configuration'
+    legacy_dir="$FORKOP_PACKAGE_TEST_ROOT/tmp/forkop-updates.fixture"
+    mkdir "$legacy_dir"
+    cp "$FORKOP_INIT" "$legacy_dir/package-init"
+    old_app="$legacy_dir/rollback-luci-app-forkop_3.1.7.ipk"
+    printf 'luci-app-forkop\t3.1.7\t%s\n' "$old_app" > "$legacy_dir/recovery-packages.tsv"
+    cat > "$legacy_dir/mock-opkg" <<'SH'
+#!/bin/sh
+set -e
+printf opkg > /proc/self/comm
+ucode -L "$FORKOP_LIB" "$FORKOP_TEST_PACKAGE_UC" postinst
+:
+SH
+    legacy_opkg() { FORKOP_INIT="$legacy_dir/package-init" sh "$legacy_dir/mock-opkg" "$@"; }
+    legacy_opkg install --force-overwrite --force-reinstall --force-downgrade "$old_app" ||
+        fail 'older LuCI could not restore its previous package'
+    if legacy_opkg install --force-overwrite --force-reinstall --force-downgrade "$legacy_dir/rust-x-target.ipk" > "$work/forward.log" 2>&1 ||
+        legacy_opkg configure forkop > "$work/configure.log" 2>&1; then
+        fail 'older LuCI adapter deferred retirement outside rollback'
+    fi
+    grep -q 'Could not completely remove the legacy TorrServer Direct helper state' "$work/forward.log" &&
+        grep -q 'Could not completely remove the legacy TorrServer Direct helper state' "$work/configure.log" ||
+        fail 'ordinary legacy opkg calls did not report retirement failure'
     [ -e "$FORKOP_RETIRED_FIXTURE/legacy-table" ] && [ -L "$rc_dir/S100forkop-torrserver-direct" ] &&
         [ -L "$rc_dir/K9forkop-torrserver-direct" ] && [ -f "$rollback_links" ] ||
         fail 'opkg reconfigured the legacy helper or discarded its snapshot during rollback'

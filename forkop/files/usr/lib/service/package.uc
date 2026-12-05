@@ -448,6 +448,33 @@ function retire_torrserver_direct(rc_dir) {
     return links_removed;
 }
 
+function legacy_luci_opkg_rollback() {
+    let prefix = PACKAGE_TEST_ROOT + "/tmp/";
+    if (index(INIT_PATH, prefix) != 0)
+        return false;
+    let adapter = match(substr(INIT_PATH, length(prefix)), /^(forkop-updates\.[a-zA-Z0-9]+)\/package-init$/);
+    if (adapter == null)
+        return false;
+
+    let proc = "/proc/" + package_transaction_pid();
+    let manager = trim(as_string(fs.readfile(proc + "/comm")));
+    if (manager != "opkg" && manager != "opkg-cl")
+        return false;
+    let args = split(as_string(fs.readfile(proc + "/cmdline")), "\x00");
+    if (index(args, "install") < 0 || index(args, "--force-reinstall") < 0)
+        return false;
+
+    // The old updater also uses this adapter for forward installs, including
+    // a forced Xrust install. Only its saved rollback archives identify undo.
+    let plan = fs.readfile(prefix + adapter[1] + "/recovery-packages.tsv");
+    for (let line in split(as_string(plan), "\n")) {
+        let row = split(line, "\t");
+        if (length(row) == 3 && row[2] != "" && index(args, row[2]) >= 0)
+            return true;
+    }
+    return false;
+}
+
 function postinst_restore(defer_retirement) {
     if (env("IPKG_INSTROOT", "") != "")
         return true;
@@ -545,9 +572,10 @@ else if (mode == "postinst") {
     // opkg configures pending packages while restoring their LuCI companions.
     // Only that rollback may defer retirement until the backend is replaced.
     // Older saved recovery scripts identify themselves by their init adapter.
-    let defer_retirement = (env("FORKOP_OPKG_ROLLBACK", "") == "1" ||
-        INIT_PATH == PACKAGE_TEST_ROOT + "/etc/forkop/upgrade-recovery/package-init") &&
-        fs.lstat(LEGACY_TORRSERVER_ROLLBACK_LINKS) != null;
+    let defer_retirement = fs.lstat(LEGACY_TORRSERVER_ROLLBACK_LINKS) != null &&
+        (env("FORKOP_OPKG_ROLLBACK", "") == "1" ||
+            INIT_PATH == PACKAGE_TEST_ROOT + "/etc/forkop/upgrade-recovery/package-init" ||
+            legacy_luci_opkg_rollback());
     let restored = postinst_restore(defer_retirement);
     if (!defer_retirement && env("IPKG_INSTROOT", "") == "" && (!PACKAGE_TEST_MODE || PACKAGE_TEST_ROOT != ""))
         finish_legacy_torrserver_links(!restored);
