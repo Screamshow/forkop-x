@@ -449,6 +449,28 @@ class SignatureGateTests(unittest.TestCase):
             uploaded[-1]['digest'] = 'sha256:' + 'c' * 64
             self.assertFalse(operation.draft_has_build_assets(draft))
 
+    def test_xrust_draft_with_branch_target_resumes_only_from_exact_tag(self):
+        operation = release.Release(self.operation().args, 'rust-x', '0.0.63')
+        operation.source = source = 'a' * 40
+        operation.save_build(323)
+        base = f'repos/{operation.repo}'
+        tag_ref = f'refs/tags/{operation.tag}'
+        refs_path = f'{base}/git/matching-refs/tags/{operation.tag}'
+        responses = {
+            '--paginate': [[{'draft': True, 'tag_name': operation.tag, 'target_commitish': 'main'}]],
+            refs_path: [{'ref': tag_ref}],
+            f'{base}/commits/{tag_ref}': {'sha': source},
+            f'{base}/commits/{operation.tag}': {'sha': source},
+        }
+        with patch.object(operation, 'remote'), \
+                patch.object(release, 'public_json', return_value={'version': '0.0.44'}), \
+                patch.object(release, 'gh', side_effect=lambda action, path, *_: responses[path]):
+            operation.preflight()
+            self.assertEqual(operation.source, source)
+            responses[refs_path] = [{'ref': tag_ref + '-other'}]
+            with self.assertRaisesRegex(ValueError, 'exact source commit'):
+                operation.preflight()
+
     def test_paired_xrust_release_updates_github_latest_and_preserves_mirror_latest(self):
         operation = release.Release(SimpleNamespace(
             forkop='3.0.0-canary.1', xrust_version='0.0.45', output=self.directory,
