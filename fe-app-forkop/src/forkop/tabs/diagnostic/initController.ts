@@ -952,11 +952,7 @@ async function runChecks({ resume }: { resume?: PersistedDiagnosticRun } = {}) {
             description: _('Cannot receive checks result'),
           });
         }
-        logger.error(
-          '[DIAGNOSTIC]',
-          `runChecks - ${runner.code} failed`,
-          e,
-        );
+        logger.error('[DIAGNOSTIC]', `runChecks - ${runner.code} failed`, e);
       }
 
       persistDiagnosticRunProgress(index + 1);

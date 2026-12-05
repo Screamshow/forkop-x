@@ -779,6 +779,9 @@ main() (
   output_dir="$(mktemp -d "$OUTPUT_DIR/.forkop-build.XXXXXX")"
   trap 'rm -rf -- "$output_dir"' EXIT
 
+  # Reject stale generated LuCI assets before downloading the OpenWrt SDKs.
+  build_app_root "$app_root"
+
   ipk_archive="$(download_sdk_archive "$IPK_SDK_URL")"
   apk_archive="$(download_sdk_archive "$APK_SDK_URL")"
   ipk_sdk_dir="$(extract_sdk ipk "$ipk_archive" "$IPK_SDK_URL")"
@@ -791,7 +794,6 @@ main() (
   [[ -x "$apk_bin" ]] || { echo "apk host tool not found at $apk_bin" >&2; exit 1; }
 
   build_backend_root "$backend_root"
-  build_app_root "$app_root"
   build_i18n_root "$i18n_root" "$po2lmo_bin"
 
   backend_size="$(installed_size_bytes "$backend_root")"

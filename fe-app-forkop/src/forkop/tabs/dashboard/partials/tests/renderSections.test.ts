@@ -149,7 +149,9 @@ it.each([
       const lineContent = JSON.stringify(descriptionLine);
       expect(lineContent).toContain(description);
       expect(lineContent).toContain(`"aria-label":"${label}"`);
-      expect(lineContent).toContain(`fkp_dashboard-page__balancer-status--${tone}`);
+      expect(lineContent).toContain(
+        `fkp_dashboard-page__balancer-status--${tone}`,
+      );
       expect(lineContent).toContain(icon);
     } else {
       expect(content).not.toContain('fkp_dashboard-page__balancer-status');

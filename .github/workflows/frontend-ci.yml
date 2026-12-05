@@ -1,6 +1,15 @@
 name: Frontend CI
 
 on:
+  push:
+    branches: [dev, main]
+    paths:
+      - 'fe-app-forkop/**'
+      - 'luci-app-forkop/**'
+      - 'tests/luci_initial_render.cjs'
+      - 'tests/luci_local_devices.cjs'
+      - 'tests/luci_save_apply.cjs'
+      - '.github/workflows/frontend-ci.yml'
   pull_request:
     paths:
       - 'fe-app-forkop/**'
@@ -21,6 +30,10 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v5.0.0
+
+      - name: Check packaged LuCI source checksums
+        working-directory: luci-app-forkop
+        run: sha256sum -c generated/source.sha256
 
       - name: Setup Node.js
         uses: actions/setup-node@v5.0.0
