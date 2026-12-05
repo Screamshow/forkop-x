@@ -986,13 +986,14 @@ function createSettingsContent(section) {
     return saved;
   };
   o.renderWidget = function (...args) {
-    const field = renderBypassServices.apply(this, args);
-    if (bypassSupport === "ready") return field;
-
     const messages = {
       unavailable: _("This firmware does not expose dedicated service cgroups."),
       unknown: _("Unable to read the OpenWrt service list."),
     };
+    const hasChoices = this.keylist.length > 0;
+    const field = hasChoices ? renderBypassServices.apply(this, args)
+      : E("div", { class: "cbi-value-description" }, messages[bypassSupport] || _("No OpenWrt services available."));
+    if (bypassSupport === "ready" || (!hasChoices && bypassSupport !== "missing")) return field;
     if (bypassSupport !== "missing") {
       return E("div", {}, [field, E("div", { class: "cbi-value-description" }, messages[bypassSupport])]);
     }

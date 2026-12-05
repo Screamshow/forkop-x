@@ -295,7 +295,8 @@ write_exit_icmp_guard() {
     # Guard negotiation is limited to the owned IPv4 route through this TUN.
     # Losing the owned table then also removes its reply mark and the TUN path.
     negotiate=0
-    if [ "$exit_icmp_request" = exit-icmp ] && [ "$active_exit" = 1 ] &&
+    if { [ "$exit_icmp_request" = exit-icmp ] || [ "$exit_icmp_request" = exit-icmp-v2 ]; } &&
+        [ "$active_exit" = 1 ] &&
         tun_routes=$(ip -4 route show table all dev forkop-tslan) &&
         [ "$(printf '%s\n' "$tun_routes" | wc -l)" = 1 ]; then
         case "$tun_routes" in
@@ -311,6 +312,12 @@ write_exit_icmp_guard() {
         return
     fi
 
+    # Older cores classify replies from advertised LAN addresses separately.
+    # V2 permits verified exit errors from an overlapping upstream address,
+    # so it must run the conntrack guard for every private source.
+    if [ "$exit_icmp_request" = exit-icmp-v2 ]; then
+        exit_icmp_lan_routes=''
+    fi
     if [ -n "$exit_icmp_lan_routes" ]; then
         # Match the running core's advertisements, even during a LAN config change.
         printf '%s\n' "$exit_icmp_lan_routes" | awk -F ', ' '
@@ -428,14 +435,17 @@ apply_rules() {
         if ! nft list chain inet fw4 forward | grep -q 'comment "forkop-native-tailscale"'; then
             printf 'insert rule inet fw4 forward iifname "forkop-tslan" accept comment "forkop-native-tailscale"\n'
         fi
-        if [ "$input_hook" = 0 ] || [ "$refresh" = 1 ] || [ "$mode" = setup-lan ]; then
-            if ! nft list chain inet fw4 forkop_native_ts_input >/dev/null 2>&1; then
+        # fw4 can retain the jump while losing individual ACL rules. Reinstall
+        # the small owned chain atomically at each periodic reconciliation.
+        if [ "$input_hook" = 0 ] || [ "$refresh" = 1 ] || [ "$mode" = setup-lan ] || [ "$mode" = setup-status ]; then
+            if ! input_chain=$(nft list chain inet fw4 forkop_native_ts_input 2>/dev/null); then
                 input_chain_missing=1
                 printf 'add chain inet fw4 forkop_native_ts_input\n'
             fi
             # Periodic reconciliation can repair forwarding while retaining the
             # previous local-port ACL if its addresses are temporarily unreadable.
-            if [ "$local_ports_read" = 1 ] || [ "$input_chain_missing" = 1 ]; then
+            if [ "$local_ports_read" = 1 ] || [ "$input_chain_missing" = 1 ] ||
+                ! printf '%s\n' "$input_chain" | grep -Eq '^[[:space:]]*drop[[:space:]]*$'; then
                 printf 'flush chain inet fw4 forkop_native_ts_input\n'
                 printf 'add rule inet fw4 forkop_native_ts_input meta mark & %s == %s meta l4proto { tcp, udp } accept\n' "$mark" "$mark"
                 [ -z "$local_rules" ] || printf '%s\n' "$local_rules"

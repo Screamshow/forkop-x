@@ -2307,6 +2307,9 @@ msgstr "Службы вне перехвата"
 msgid "The exclusion applies only to IP addresses. Connections by domain name follow the general routing rules."
 msgstr "Исключение действует только для IP. Соединения по доменам обрабатываются общими правилами."
 
+msgid "No OpenWrt services available."
+msgstr "Нет доступных служб OpenWrt."
+
 msgid "Unable to read the OpenWrt service list."
 msgstr "Не удалось получить список служб OpenWrt."
 

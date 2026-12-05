@@ -48,6 +48,7 @@ case "$*" in
         echo '{"nftables":[{"set":{"name":"egress","elem":["br-lan"]}},{"set":{"name":"lan_egress","elem":["br-lan"]}},{"set":{"name":"exit_ingress"}}]}'
         ;;
     'list chain inet forkop_native_tailscale guard_exit_icmp') exit 1;;
+    'list chain inet fw4 forkop_native_ts_input') cat "$TEST_ROOT/input-chain";;
     'list table inet forkop_native_tailscale'|'list chain inet '*)
         echo 'comment "forkop-native-tailscale"' ;;
     '-f '*) cp "$2" "$TEST_ROOT/last.nft"; cat "$2" >> "$TEST_ROOT/batches.nft";;
@@ -85,8 +86,21 @@ helper() { "$TEST_ROOT/lan.sh" "$1"; }
 save() { ucode "$TEST_ROOT/ports.uc" "$@"; }
 address() { printf '2: br-lan    inet %s/24 scope global br-lan\n' "$1" > "$TEST_ROOT/address"; }
 address 192.168.1.1
+printf 'drop\n' > "$TEST_ROOT/input-chain"
 [[ $(helper setup-status) == 'lan=1 exit=0' ]]
 grep -q 'ip daddr { 192.168.1.1 } tcp dport { 22 } accept' "$batch"
+
+# The jump and saved signature survive a partial reset of the input chain.
+rm "$batch"
+[[ $(helper setup-status) == 'lan=1 exit=0' ]]
+grep -q 'ip daddr { 192.168.1.1 } tcp dport { 22 } accept' "$batch"
+grep -Fxq 'add rule inet fw4 forkop_native_ts_input drop' "$batch"
+: > "$TEST_ROOT/input-chain"
+touch "$TEST_ROOT/address-error"
+[[ $(helper setup-status) == 'lan=1 exit=0' ]]
+grep -Fxq 'add rule inet fw4 forkop_native_ts_input drop' "$batch"
+[[ $(cat "$batch") != *'dport'* ]]
+printf 'drop\n' > "$TEST_ROOT/input-chain"
 
 # A failed lookup exits before replacing the rules or their saved signature.
 cp "$runtime/tailscale-lan-owned" "$TEST_ROOT/signature"
@@ -134,4 +148,25 @@ grep -q 'ip daddr { 192.168.1.2 } tcp dport { 22 } accept' "$batch"
 [[ $(save) == null ]]
 [[ ! -e "$ports" ]]
 [[ $(cat "$batch") != *'dport'* ]]
+
+# Negotiate against the same route with both generations of the core.
+sed -n '/^write_exit_icmp_guard() {/,/^}/p' "$LIB/lan.sh" > "$TEST_ROOT/icmp-guard.sh"
+guard_plan() (
+    . "$TEST_ROOT/icmp-guard.sh"
+    active_exit=1
+    exit_icmp_guard_ready=0
+    exit_icmp_request=$1
+    exit_icmp_lan_routes=192.168.1.0/24
+    ip() { echo '100.64.0.0/10 dev forkop-tslan table 52743'; }
+    nft() { return 1; }
+    write_exit_icmp_guard
+    [[ $exit_icmp_guard_ready == 1 ]]
+)
+guard_plan exit-icmp > "$TEST_ROOT/v1.nft"
+guard_plan exit-icmp-v2 > "$TEST_ROOT/v2.nft"
+grep -Fq 'ip saddr { 192.168.1.0/24 } return' "$TEST_ROOT/v1.nft"
+if grep -Fq 'ip saddr { 192.168.1.0/24 } return' "$TEST_ROOT/v2.nft"; then exit 1; fi
+grep -Fq 'ct state related ct direction reply ct mark' "$TEST_ROOT/v2.nft"
+grep -Fq 'icmp type destination-unreachable icmp code 4 drop' "$TEST_ROOT/v2.nft"
+grep -Fq 'icmp type time-exceeded icmp code 0 drop' "$TEST_ROOT/v2.nft"
 printf 'Tailscale port apply, rollback and recovery passed\n'

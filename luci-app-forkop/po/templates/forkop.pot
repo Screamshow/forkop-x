@@ -3179,6 +3179,9 @@ msgstr ""
 msgid "The exclusion applies only to IP addresses. Connections by domain name follow the general routing rules."
 msgstr ""
 
+msgid "No OpenWrt services available."
+msgstr ""
+
 msgid "Unable to read the OpenWrt service list."
 msgstr ""
 

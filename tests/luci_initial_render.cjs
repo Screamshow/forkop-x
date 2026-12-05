@@ -320,7 +320,8 @@ async function checkBypassLabels(assetDir) {
     { name: 'torrserver', state: 'ready' },
     { name: 'rpcd', state: 'shared' },
   ];
-  const status = async () => ({ code: 0, stdout: JSON.stringify({ support, services }) });
+  let rpcCode = 0;
+  const status = async () => ({ code: rpcCode, stdout: JSON.stringify({ support, services }) });
   const node = (tag, attrs, content) => ({
     tag, attrs, children: Array.isArray(content) ? content : [],
     textContent: typeof content === 'string' ? content : '',
@@ -376,6 +377,22 @@ async function checkBypassLabels(assetDir) {
   support = 'ready';
   assert.equal(await option.load('settings'), saved);
   assert.equal(option.vallist[0], 'telemt (Waiting for the rule to apply)');
+  rpcCode = 1;
+  await option.load('settings');
+  assert.deepEqual([...option.keylist], saved);
+  assert.equal(option.renderWidget('settings').children[0].tag, 'dropdown');
+  saved.length = 0;
+  await option.load('settings');
+  assert.equal(option.renderWidget('settings').textContent, 'Unable to read the OpenWrt service list.');
+  rpcCode = 0;
+  services.length = 0;
+  await option.load('settings');
+  assert.equal(option.renderWidget('settings').textContent, 'No OpenWrt services available.');
+  support = 'missing';
+  await option.load('settings');
+  const empty = option.renderWidget('settings').children;
+  assert.equal(empty[0].textContent, 'No OpenWrt services available.');
+  assert.equal(empty[2].textContent, 'Install kernel module');
 }
 
 function checkEditorScroll() {

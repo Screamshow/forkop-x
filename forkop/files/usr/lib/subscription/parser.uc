@@ -2796,7 +2796,7 @@ function xray_outbound_detour(outbound) {
         return detour;
 
     detour = as_string(xray_config_fields(outbound.sockopt, ["dialerProxy"]).dialerProxy);
-    if (detour == "" && lc(as_string(outbound.protocol)) == "socks")
+    if (detour == "")
         return trim(xray_config_fields(outbound.proxySettings, ["tag"]).tag);
     return detour;
 }

@@ -24,6 +24,8 @@ function http_block(tag) {
 printf("%J\n", [ {
     Outbounds: [node("edge-2"), node("edge-10"), node("watch-only"), node("unreferenced"),
         detoured("through-reject", "reject"),
+        { ...node("through-reject-legacy"), ProxySettings: { Tag: "reject" } },
+        { ...node("through-reject-missing"), ProxySettings: { Tag: "absent" } },
         {Protocol: "freedom", Tag: "direct"}, {Protocol: "freedom", Tag: "direct-1"},
         {Protocol: "freedom", Tag: "exit", Settings: {TargetStrategy: "AsIs", DomainStrategy: "UseIPv4"}},
         {Protocol: "freedom", Tag: "exit-legacy", Settings: {DomainStrategy: "AsIs"}},
@@ -151,9 +153,12 @@ assert(missing_fallback?.type == "xray_balancer" && length(missing_fallback.outb
 assert(missing_default?.type == "xray_balancer" && length(missing_default.outbounds) == 0 &&
     nodes[missing_default.default]?.type == "block" && !nodes["Feed legacy-default"],
     "an empty group with an unavailable first outbound must close");
-let through_reject = nodes[nodes["Feed with-detour"]?.outbounds[0]];
-assert(through_reject?.type == "block" && through_reject.server == null,
-    "a VLESS dial through a plain blackhole rejects without dialing its server");
+let denied_group = nodes["Feed with-detour"];
+assert(join(",", denied_group.outbound_names) == "through-reject,through-reject-legacy",
+    "skip the VLESS member whose mandatory legacy detour cannot be resolved");
+for (let tag in denied_group.outbounds)
+    assert(nodes[tag]?.type == "block" && nodes[tag].server == null,
+        "both dialerProxy and proxySettings VLESS chains through blackhole must block");
 assert(nodes["Feed Paris"]?.type == "vless" && !nodes["Feed Paris-1"],
     "an unused builtin must not reserve a profile name outside balancer configurations");
 let available_fallback = nodes["Feed Fallback no members"];
