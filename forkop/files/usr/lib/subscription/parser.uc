@@ -3172,8 +3172,7 @@ function xray_config_outbounds(config, config_index, config_count, taken) {
         }
         if (balancer.fallback != "") {
             native.explicit_fallback = true;
-            if (balancer.fallback == "direct")
-                native.block_direct_fallback = true;
+            native.block_direct_fallback = balancer.fallback == "direct";
         }
         if (default_tag) {
             native.default = default_tag;

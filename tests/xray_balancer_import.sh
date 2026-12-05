@@ -84,15 +84,6 @@ printf("%J\n", [ {
 source_cache="$TMP_SUBSCRIPTION_FOLDER/proxy-subscription-1"
 url="https://provider.example/sub"
 ucode -L "$lib" "$lib/subscription/parser.uc" normalize-content-validated "$work/xray.json" "$source_cache.json"
-# Exercise a previously normalized cache alongside the new marker used for renamed tags.
-ucode -e '
-let fs = require("fs");
-let payload = json(fs.readfile(ARGV[0]));
-for (let o in payload.outbounds)
-    if (o.tag == "forced-direct")
-        delete o.__forkop_xray_balancer.block_direct_fallback;
-fs.writefile(ARGV[0], sprintf("%J\n", payload));
-' "$source_cache.json"
 printf '%s\n' "$url" > "$source_cache.url"
 printf 'INCY/%s' "${FORKOP_VERSION%%-canary.*}" > "$source_cache.user_agent"
 cat > "$work/settings.json" <<'JSON'
@@ -138,7 +129,7 @@ assert(cyclic.default == cyclic.outbounds[1] && !cyclic.observatory, "separate i
 assert(nodes[random.fallback]?.type == "direct" && nodes[stable.fallback]?.type == "block", "explicit built-in fallbacks");
 assert(nodes[nodes["Feed forced-direct"].fallback]?.type == "block" &&
     nodes[nodes["Feed Renamed Direct"].fallback]?.type == "block",
-    "literal direct fallback fails closed in old caches and after a parser tag collision");
+    "fresh imports block literal direct fallbacks even after a parser tag collision");
 assert(nodes[nodes["Feed named-direct"].fallback]?.type == "direct",
     "a provider tag resembling a renamed direct tag keeps its original fallback");
 assert(nodes[nodes["Feed old-freedom"].fallback]?.type == "direct" &&
@@ -261,8 +252,7 @@ section.subscription_url_settings = sprintf("%J", {
 });
 printf("%J\n", fixture);
 ' "$work/settings.json" > "$work/no-groups-settings.json"
-mv "$work/no-groups-settings.json" "$work/settings.json"
-generate "$work/no-groups.json" routing.xray-balancer
+generate "$work/no-groups.json" routing.xray-balancer "$work/no-groups-settings.json"
 ucode -e '
 let config = json(require("fs").readfile(ARGV[0]));
 assert(config.xray_observatories == null, "disabled provider groups must not leave an observer running");
@@ -280,5 +270,24 @@ if [ -n "${FORKOP_XRUST_BIN:-}" ]; then
     "$FORKOP_XRUST_BIN" check -c "$work/cascade.json"
     "$FORKOP_XRUST_BIN" check -c "$work/filtered.json"
 fi
+
+# Exercise a canary.1 cache through the same generator, before the next refresh.
+ucode -e '
+let fs = require("fs");
+let payload = json(fs.readfile(ARGV[0]));
+for (let o in payload.outbounds)
+    if (o.__forkop_xray_balancer)
+        delete o.__forkop_xray_balancer.block_direct_fallback;
+fs.writefile(ARGV[0], sprintf("%J\n", payload));
+' "$source_cache.json"
+generate "$work/cached.json" routing.xray-balancer
+ucode -e '
+let config = json(require("fs").readfile(ARGV[0]));
+let nodes = {};
+for (let node in config.outbounds) nodes[node.tag] = node;
+for (let group in ["forced-direct", "Renamed Direct", "named-direct"])
+    assert(nodes[nodes["Feed " + group]?.fallback]?.type == "block", "old cache closes literal or ambiguous direct: " + group);
+assert(nodes[nodes["Feed random"]?.fallback]?.type == "direct", "old cache keeps an unambiguous named fallback");
+' "$work/cached.json"
 
 printf 'Xray balancer import checks passed\n'

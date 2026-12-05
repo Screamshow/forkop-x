@@ -211,7 +211,7 @@ if [ -f "$ipv6_disabled" ] && [ "$(cat "$ipv6_disabled")" != 0 ]; then
     printf '0\n' > "$ipv6_disabled"
 fi
 created=0
-if ! nft list table inet forkop_native_tailscale >/dev/null 2>&1; then
+if ! owned_ruleset=$(nft -j list table inet forkop_native_tailscale 2>/dev/null); then
     ip link set forkop-tslan mtu 1280 up
     if [ ! -f "$owned" ]; then
         : > "$owned"
@@ -252,6 +252,23 @@ for family in -4 -6; do
 done
 batch=/tmp/forkop-ts-lan.$$.nft
 trap 'rm -f "$batch"' EXIT
+forwarding_sets_match() {
+    printf '%s\n' "$owned_ruleset" | ucode -e '
+        let expected = {
+            egress: json("[" + ARGV[0] + "]"),
+            lan_egress: ARGV[1] == "1" ? [ARGV[2]] : [],
+            exit_ingress: ARGV[3] == "1" ? ["forkop-tslan"] : []
+        };
+        let actual = {};
+        for (let entry in json(require("fs").stdin.read("all"))?.nftables || [])
+            if (entry.set != null)
+                actual[entry.set.name] = entry.set.elem || [];
+        for (let name in keys(expected))
+            if (actual[name] == null || sprintf("%J", sort(actual[name])) != sprintf("%J", sort(expected[name])))
+                exit(1);
+    ' "$elements" "$lan_candidate" "$lan_device" "$active_exit"
+}
+
 apply_rules() {
     active_exit=$1
     elements=''
@@ -267,6 +284,10 @@ apply_rules() {
     signature="$lan_candidate $active_exit $lan_device $elements $mark $tproxy $local_rules"
     refresh=$created
     [ "$(cat "$owned")" = "$signature" ] || refresh=1
+    # The saved signature can survive a partial nftables reset.
+    if [ "$refresh" = 0 ] && ! forwarding_sets_match; then
+        refresh=1
+    fi
     input_hook=0
     nft list chain inet fw4 input | grep -q 'comment "forkop-native-tailscale"' && input_hook=1
     {

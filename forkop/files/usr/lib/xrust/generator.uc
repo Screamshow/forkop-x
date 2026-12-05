@@ -1179,8 +1179,14 @@ function generate_subscription_xray_balancer(config, group, native, context) {
             push(result.outbound_names, native.source_names[source]);
     let target_key = native.explicit_fallback ? "fallback" : "default";
     let target = native[target_key];
-    // Older normalized caches retain the literal tag only if it was not renamed.
-    let block_direct = native.explicit_fallback && (native.block_direct_fallback === true || target == "direct");
+    let block_direct = native.explicit_fallback && native.block_direct_fallback === true;
+    if (native.explicit_fallback && native.block_direct_fallback == null) {
+        // Old caches keep original tags for members only. Until the source is
+        // refreshed, a bare collision suffix may also refer to literal direct.
+        let source = native.source_names?.[target];
+        block_direct = source != null ? source == "direct" :
+            match(as_string(target), /^direct(-([1-9][0-9]*|overflow))?$/) != null;
+    }
     if (!block_direct && source_refs[target] > 1)
         runtime_generate_unsupported("Xray balancer reference '" + target + "' matches duplicate provider tags");
     if (!block_direct && tag_map[target])

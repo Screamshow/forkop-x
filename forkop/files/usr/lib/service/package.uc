@@ -406,19 +406,22 @@ function legacy_torrserver_table_present() {
 }
 
 function finish_legacy_torrserver_links(restore) {
-    let has_snapshot = fs.lstat(LEGACY_TORRSERVER_LINKS) != null;
-    if (restore && fs.lstat(LEGACY_TORRSERVER_ROLLBACK_LINKS) == null) {
-        if (has_snapshot && !restore_legacy_torrserver_links(LEGACY_TORRSERVER_LINKS))
+    if (restore) {
+        let has_rollback = fs.lstat(LEGACY_TORRSERVER_ROLLBACK_LINKS) != null;
+        let snapshot = has_rollback ? LEGACY_TORRSERVER_ROLLBACK_LINKS : LEGACY_TORRSERVER_LINKS;
+        let has_snapshot = fs.lstat(snapshot) != null;
+        if (has_snapshot && !restore_legacy_torrserver_links(snapshot))
             return;
-        // opkg configures pending packages even while restoring their LuCI
-        // companions. Do not retry retirement until the backend is replaced.
-        if (!path_exists("/lib/apk/db/installed")) {
-            let retained = has_snapshot ? fs.rename(LEGACY_TORRSERVER_LINKS, LEGACY_TORRSERVER_ROLLBACK_LINKS) :
+        if (!has_rollback && !path_exists("/lib/apk/db/installed")) {
+            let retained = has_snapshot ? fs.rename(snapshot, LEGACY_TORRSERVER_ROLLBACK_LINKS) :
                 fs.writefile(LEGACY_TORRSERVER_ROLLBACK_LINKS, "") != null;
             if (!retained)
                 warn("Could not retain the legacy TorrServer Direct boot links for opkg rollback.\n");
             return;
         }
+    }
+    else {
+        unlink_if_exists(LEGACY_TORRSERVER_ROLLBACK_LINKS);
     }
     unlink_if_exists(LEGACY_TORRSERVER_LINKS);
 }
@@ -445,7 +448,7 @@ function retire_torrserver_direct(rc_dir) {
     return links_removed;
 }
 
-function postinst_restore() {
+function postinst_restore(defer_retirement) {
     if (env("IPKG_INSTROOT", "") != "")
         return true;
 
@@ -473,7 +476,7 @@ function postinst_restore() {
     }
 
     let retirement_ok = (PACKAGE_TEST_MODE && PACKAGE_TEST_ROOT == "") ||
-        fs.lstat(LEGACY_TORRSERVER_ROLLBACK_LINKS) != null ||
+        defer_retirement ||
         retire_torrserver_direct(PACKAGE_TEST_ROOT + "/etc/rc.d");
     if (!retirement_ok)
         warn("Could not completely remove the legacy TorrServer Direct helper state.\n");
@@ -498,8 +501,10 @@ function postinst_restore() {
 
     if (!retirement_ok)
         return false;
-    clean_lite_yacd();
-    queue_zapret_manager_migration();
+    if (!defer_retirement) {
+        clean_lite_yacd();
+        queue_zapret_manager_migration();
+    }
     return true;
 }
 
@@ -537,8 +542,14 @@ let mode = ARGV[0] || "";
 if (mode == "prerm")
     exit(prerm_cleanup(ARGV[1]) ? 0 : 1);
 else if (mode == "postinst") {
-    let restored = postinst_restore();
-    if (env("IPKG_INSTROOT", "") == "" && (!PACKAGE_TEST_MODE || PACKAGE_TEST_ROOT != ""))
+    // opkg configures pending packages while restoring their LuCI companions.
+    // Only that rollback may defer retirement until the backend is replaced.
+    // Older saved recovery scripts identify themselves by their init adapter.
+    let defer_retirement = (env("FORKOP_OPKG_ROLLBACK", "") == "1" ||
+        INIT_PATH == PACKAGE_TEST_ROOT + "/etc/forkop/upgrade-recovery/package-init") &&
+        fs.lstat(LEGACY_TORRSERVER_ROLLBACK_LINKS) != null;
+    let restored = postinst_restore(defer_retirement);
+    if (!defer_retirement && env("IPKG_INSTROOT", "") == "" && (!PACKAGE_TEST_MODE || PACKAGE_TEST_ROOT != ""))
         finish_legacy_torrserver_links(!restored);
     exit(restored ? 0 : 1);
 }

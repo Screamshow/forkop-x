@@ -2596,13 +2596,13 @@ rollback_current_update() {
         if [ "$PKG_IS_APK" -eq 1 ]; then
             apk --preserve-env add --no-network --allow-untrusted --force-reinstall "$@" </dev/null || rollback_ok=0
         else
-            opkg_with_lock_retry install --force-overwrite --force-reinstall --force-downgrade "$@" || rollback_ok=0
+            FORKOP_OPKG_ROLLBACK=1 opkg_with_lock_retry install --force-overwrite --force-reinstall --force-downgrade "$@" || rollback_ok=0
         fi
         if [ "$UPDATE_HAD_I18N" -eq 0 ] && pkg_is_installed "${FORKOP_I18N_PACKAGE:-luci-i18n-forkop-ru}"; then
-            pkg_remove_name "${FORKOP_I18N_PACKAGE:-luci-i18n-forkop-ru}" || rollback_ok=0
+            FORKOP_OPKG_ROLLBACK=1 pkg_remove_name "${FORKOP_I18N_PACKAGE:-luci-i18n-forkop-ru}" || rollback_ok=0
         fi
         if [ "$UPDATE_HAD_APP" -eq 0 ] && pkg_is_installed "${FORKOP_APP_PACKAGE:-luci-app-forkop}"; then
-            pkg_remove_name "${FORKOP_APP_PACKAGE:-luci-app-forkop}" || rollback_ok=0
+            FORKOP_OPKG_ROLLBACK=1 pkg_remove_name "${FORKOP_APP_PACKAGE:-luci-app-forkop}" || rollback_ok=0
         fi
         while IFS="$(printf '\t')" read -r rollback_name rollback_version rollback_file; do
             [ "$(installed_forkop_package_version "$rollback_name")" = "$rollback_version" ] || rollback_ok=0

@@ -1384,8 +1384,11 @@ function forkop_package_preflight_space(plan, rollback_packages) {
     return error;
 }
 
-function pkg_restore_file_command(path) {
-    return (forkop_package_init != "" ? command_env({ FORKOP_INIT: forkop_package_init }) + " " : "") + (is_apk() ?
+function pkg_restore_file_command(path, opkg_rollback) {
+    let env = forkop_package_init != "" ? { FORKOP_INIT: forkop_package_init } : {};
+    if (opkg_rollback)
+        env.FORKOP_OPKG_ROLLBACK = "1";
+    return command_env(env) + " " + (is_apk() ?
         command_from_args([ "apk", "--preserve-env", "add", "--no-network", "--allow-untrusted", "--force-reinstall", path ]) + " </dev/null" :
         command_from_args([ "opkg", "install", "--force-overwrite", "--force-reinstall", "--force-downgrade", path ]) + " </dev/null");
 }
@@ -1442,7 +1445,8 @@ function remove_new_forkop_ui_package(staged, name) {
         return true;
     if (installed.state == "found" &&
         run_logged("Removing " + name + " added by the failed upgrade",
-            command_from_args(is_apk() ? [ "apk", "del", "--no-network", name ] : [ "opkg", "remove", name ]) + " </dev/null") &&
+            (is_apk() ? command_from_args([ "apk", "del", "--no-network", name ]) :
+                "FORKOP_OPKG_ROLLBACK=1 " + command_from_args([ "opkg", "remove", name ])) + " </dev/null") &&
         read_installed_package_version(name, forkop_package_version_reader).state == "missing")
         return true;
 
@@ -1469,7 +1473,7 @@ function restore_forkop_packages(staged) {
     else {
         for (let archive in staged) {
             if (!run_logged("Restoring previous " + archive.name + " package",
-                pkg_restore_file_command(archive.path)))
+                pkg_restore_file_command(archive.path, true)))
                 restored = false;
         }
     }

@@ -110,7 +110,8 @@ case "$*" in
         fi
         ;;
     'delete table inet ForkopTorrServerDirect')
-        [ ! -e "$root/registered" ] && ! kill -0 "$(cat "$root/worker-pid")" 2>/dev/null || exit 1
+        [ ! -e "$root/nft-delete-fails" ] && [ ! -e "$root/registered" ] &&
+            ! kill -0 "$(cat "$root/worker-pid")" 2>/dev/null || exit 1
         printf 'delete legacy table\n' >> "$root/actions"
         rm "$root/legacy-table"
         ;;
@@ -192,19 +193,35 @@ grep -q 'Could not completely remove the legacy TorrServer Direct helper state' 
     fail 'failed postinst did not restore the exact boot links from preinst'
 [ ! -e "$FORKOP_RETIRED_FIXTURE/tmp/forkop-legacy-torrserver-links" ] || fail 'rollback kept the temporary link snapshot'
 rm "$FORKOP_RETIRED_FIXTURE/ubus-unavailable"
+: > "$FORKOP_RETIRED_FIXTURE/nft-delete-fails"
+if pkg postinst > "$work/retry.log" 2>&1; then
+    fail 'pending postinst reported success while the legacy table could not be removed'
+fi
+grep -q 'Could not completely remove the legacy TorrServer Direct helper state' "$work/retry.log" ||
+    fail 'retry did not report the nftables failure'
+rollback_links="$FORKOP_RETIRED_FIXTURE/tmp/forkop-legacy-torrserver-links.rollback"
 if [ ! -e /lib/apk/db/installed ]; then
-    pkg postinst || fail 'pending opkg configuration blocked rollback of other packages'
+    FORKOP_OPKG_ROLLBACK=1 pkg postinst || fail 'pending opkg configuration blocked rollback of other packages'
+    legacy_init="$FORKOP_PACKAGE_TEST_ROOT/etc/forkop/upgrade-recovery/package-init"
+    mkdir -p "$(dirname "$legacy_init")"
+    cp "$FORKOP_INIT" "$legacy_init"
+    FORKOP_INIT="$legacy_init" pkg postinst || fail 'older recovery journal could not finish pending opkg configuration'
     [ -e "$FORKOP_RETIRED_FIXTURE/legacy-table" ] && [ -L "$rc_dir/S100forkop-torrserver-direct" ] &&
-        [ -L "$rc_dir/K9forkop-torrserver-direct" ] || fail 'opkg reconfigured the legacy helper during rollback'
+        [ -L "$rc_dir/K9forkop-torrserver-direct" ] && [ -f "$rollback_links" ] ||
+        fail 'opkg reconfigured the legacy helper or discarded its snapshot during rollback'
+    cp "$rollback_links" "$work/rollback-links"
+fi
+rm "$FORKOP_RETIRED_FIXTURE/nft-delete-fails"
+pkg postinst || fail 'postinst could not retry retirement on the same package'
+[ ! -e "$FORKOP_RETIRED_FIXTURE/legacy-table" ] && grep -qx 'forkop.settings.torrserver_direct_enabled=1' "$FORKOP_UCI_STATE_FILE" ||
+    fail 'postinst retry did not remove the legacy table or changed rollback settings'
+[ ! -L "$rc_dir/S100forkop-torrserver-direct" ] && [ ! -L "$rc_dir/K9forkop-torrserver-direct" ] &&
+    [ ! -e "$rollback_links" ] || fail 'postinst retry did not remove the legacy links and snapshot'
+if [ -f "$work/rollback-links" ]; then
+    cp "$work/rollback-links" "$rollback_links"
     pkg prerm upgrade || fail 'opkg could not prepare to replace the retried backend during rollback'
     [ "$(readlink "$rc_dir/S100forkop-torrserver-direct")" = ../init.d/forkop-torrserver-direct ] &&
         [ "$(readlink "$rc_dir/K9forkop-torrserver-direct")" = /etc/init.d/forkop-torrserver-direct ] &&
-        [ ! -e "$FORKOP_RETIRED_FIXTURE/tmp/forkop-legacy-torrserver-links.rollback" ] ||
-        fail 'opkg retry discarded the boot links needed by the previous backend'
+        [ ! -e "$rollback_links" ] || fail 'opkg rollback did not restore the links for the previous backend'
 fi
-pkg postinst || fail 'postinst could not retry retirement after package replacement'
-[ ! -e "$FORKOP_RETIRED_FIXTURE/legacy-table" ] && grep -qx 'forkop.settings.torrserver_direct_enabled=1' "$FORKOP_UCI_STATE_FILE" ||
-    fail 'postinst retry did not remove the legacy table or changed rollback settings'
-[ ! -L "$rc_dir/S100forkop-torrserver-direct" ] && [ ! -L "$rc_dir/K9forkop-torrserver-direct" ] ||
-    fail 'postinst retry did not remove legacy links'
 echo 'PASS: postinst surfaces retirement failure after restoring Forkop and can retry'
