@@ -33,7 +33,16 @@ function translate(value, from_xray) {
 }
 
 function from_finalmask(finalmask) {
-    return translate(finalmask?.quicParams, true);
+    let params = finalmask?.quicParams;
+    if (type(params) != "object")
+        return null;
+    let folded = {}, canonical = {};
+    for (let key, value in params)
+        folded[lc(key)] = value;
+    for (let names in fields)
+        if (folded[lc(names[0])] != null)
+            canonical[names[0]] = folded[lc(names[0])];
+    return translate(canonical, true);
 }
 
 function to_finalmask(options) {

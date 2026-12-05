@@ -52,6 +52,7 @@ const TABLE = "ForkopTable", CHAIN = "service_bypass";
 let active, snapshots, reads, batches;
 function chain_rules() { return active; }
 function desired_rules(configured) { return snapshots[reads++]; }
+function selected() { return ["steady", "starting"]; }
 let fs = {
     popen: function(command, mode) {
         assert(command == "nft -f - 2>/dev/null" && mode == "w");
@@ -64,6 +65,7 @@ let fs = {
 UC
     sed -n '/^function build_rules(/,/^}/p;
             /^function rule_commands(/,/^}/p;
+            /^function candidate_rules(/,/^}/p;
             /^function reconcile(/,/^}/p' "$LIB/service/bypass.uc"
     cat <<'UC'
 let steady = build_rules("steady", { "/services/steady/instance1": 100 });
@@ -72,6 +74,14 @@ let restarted = build_rules("starting", { "/services/starting/instance1": 201 })
 let base = { ...steady, ...starting };
 let fresh = { ...steady, ...restarted };
 let unstable = { ...base, ...build_rules("flapping", { "/services/flapping/instance1": 300 }) };
+reads = 0;
+snapshots = [null, {}, base];
+assert(candidate_rules(TABLE) == null, "candidate hid unavailable service discovery");
+assert(candidate_rules(TABLE) === "", "empty service discovery was not distinguished from failure");
+let rules = candidate_rules(TABLE);
+assert(index(rules, 'comment "steady:100"') >= 0 && index(rules, 'comment "starting:200"') >= 0,
+    "candidate omitted discovered services");
+
 for (let fixture in [
     { first: unstable, latest: base, ok: true, writes: 2, restored: "starting:200" },
     { first: base, latest: fresh, ok: true, writes: 2, restored: "starting:201" },

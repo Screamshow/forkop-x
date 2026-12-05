@@ -118,7 +118,7 @@ function candidate_rules(table) {
     if (!match(table, /^[A-Za-z_][A-Za-z0-9_]*$/))
         return "";
     let desired = desired_rules(selected());
-    return desired == null ? "" : rule_commands(table, desired, sort(keys(desired)));
+    return desired == null ? null : rule_commands(table, desired, sort(keys(desired)));
 }
 
 function socket_support() {

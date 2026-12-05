@@ -192,6 +192,10 @@ function log_info(message) {
     run_args([ "logger", "-t", "forkop", "[info] " + as_string(message) ]);
 }
 
+function log_warn(message) {
+    run_args([ "logger", "-t", "forkop", "[warn] " + as_string(message) ]);
+}
+
 function log_fatal(message) {
     run_args([ "logger", "-t", "forkop", "[fatal] " + as_string(message) ]);
 }
@@ -1702,20 +1706,32 @@ function nft_commit_candidate_batch(path, table) {
         return false;
     if (NFT_CANDIDATE_FAIL_PHASE == "apply")
         return false;
+    let bypass_failure = "";
     if (table) {
         // A selected service can disappear before nft looks up its cgroup.
         // Rediscover the groups once after a rejected transaction to preserve
         // the exclusions for the other services during the same commit.
         for (let attempt = 0; attempt < 2; attempt++) {
             let rules = service_bypass.candidate_rules(table);
-            if (rules == "")
+            if (rules == null) {
+                bypass_failure = "the OpenWrt service list is unavailable";
                 break;
+            }
+            if (rules == "") {
+                bypass_failure = "";
+                break;
+            }
             if (nft_commit_candidate_with_service_rules(path, rules))
                 return true;
+            bypass_failure = "the nftables transaction with service exclusions failed";
         }
     }
-    // The watchdog retries any optional rules that could not be applied.
-    return run_args([ "nft", "-f", path ]);
+    if (!run_args([ "nft", "-f", path ]))
+        return false;
+    if (bypass_failure != "")
+        log_warn("Applied nftables without service exclusions because " + bypass_failure +
+            ". Traffic from selected services may be intercepted while the watchdog retries.");
+    return true;
 }
 
 function nft_apply_candidate_batch(path, table) {

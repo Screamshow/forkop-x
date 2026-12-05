@@ -176,19 +176,28 @@ function apply_native_setting(path, contents) {
 function change_local_ports(ports) {
     let previous = fs.readfile(LOCAL_PORTS);
     let contents = length(ports) ? join(',', ports) + '\n' : null;
-    if (previous == contents) return null;
-    fs.mkdir(STATE, 0700);
-    if (!fs.chmod(STATE, 0700) || (previous == null && fs.stat(LOCAL_PORTS) != null) ||
-        !native_flag_write(LOCAL_PORTS, contents))
+    let changed = previous != contents;
+    if (previous == null && fs.stat(LOCAL_PORTS) != null)
         return {state:'error', message:'Could not save the Tailscale ports'};
+    if (changed) {
+        fs.mkdir(STATE, 0700);
+        if (!fs.chmod(STATE, 0700) || !native_flag_write(LOCAL_PORTS, contents))
+            return {state:'error', message:'Could not save the Tailscale ports'};
+    }
     let lan;
     try { lan = json(fs.readfile(LAN_CONFIG) || 'null'); } catch (e) {}
     if (!lan?.device || fs.stat(DIR + '/tailscale-lan-owned') == null ||
         fs.stat('/sys/class/net/forkop-tslan') == null)
         return null;
     const setup = '/usr/lib/forkop/tailscale/lan.sh setup-lan >/dev/null 2>&1';
-    if (system(setup) == 0) return null;
-    if (native_flag_write(LOCAL_PORTS, previous) && system(setup) == 0)
+    let status = system(setup);
+    if (status == 0) return null;
+    if (changed && !native_flag_write(LOCAL_PORTS, previous))
+        return {state:'error', message:'Could not apply the Tailscale ports or restore the previous rules.'};
+    // The transaction applied an empty port ACL because there is no private IPv4 address.
+    if (status == 2) return {state:'error', message:'Не удалось определить локальную IPv4-сеть'};
+    if (!changed) return {state:'error', message:'Could not change the Tailscale ports'};
+    if (system(setup) in [0, 2])
         return {state:'error', message:'Could not apply the Tailscale ports. The previous setting was restored.'};
     return {state:'error', message:'Could not apply the Tailscale ports or restore the previous rules.'};
 }

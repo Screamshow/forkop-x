@@ -211,27 +211,29 @@ ucode -e '
     fs.writefile(ARGV[3], sprintf("%J", fixture));
     feed.selector_proxy_links = ["socks5://127.0.0.1:1080"];
     fs.writefile(ARGV[4], sprintf("%J", fixture));
-' "$WORK/fixture.json" "$WORK/mixed-feed.json" "$WORK/mixed-fixture.json" "$WORK/cascade.json" "$WORK/manual-cascade.json"
+    feed.selector_proxy_links = ["vless://12345678-1234-1234-1234-123456789abc@127.0.0.1:1080"];
+    fs.writefile(ARGV[5], sprintf("%J", fixture));
+' "$WORK/fixture.json" "$WORK/mixed-feed.json" "$WORK/mixed-fixture.json" "$WORK/cascade.json" \
+    "$WORK/manual-cascade.json" "$WORK/manual-vless-cascade.json"
 ucode -L "$LIB" "$LIB/subscription/parser.uc" normalize-content-validated "$WORK/mixed-feed.json" "$WORK/cache/feed-subscription-1.json"
 generate "$WORK/mixed-fixture.json" 1 || { cat "$WORK/result" >&2; exit 1; }
 grep -q 'bad (requires a valid SOCKS5 server address and port)' "$WORK/result"
-generate "$WORK/cascade.json" 1 || { cat "$WORK/result" >&2; exit 1; }
-ucode -e '
-    let config = json(require("fs").readfile(ARGV[0]));
-    let healthy = filter(config.outbounds, outbound => outbound.server == "healthy.example");
-    assert(length(healthy) == 1 && healthy[0].detour == "transit-out",
-        "healthy subscription sibling must keep the section detour");
-    assert(!length(filter(config.outbounds, outbound => outbound.type == "socks" ||
-        outbound.server == "dependent.example")), "prune SOCKS5 and nodes that depend on it");
-' "$WORK/runtime.json"
-if [ -n "${RUST_X_BINARY:-}" ]; then
-    "$RUST_X_BINARY" check -c "$WORK/runtime.json"
+if generate "$WORK/cascade.json" 1; then
+    echo 'A feed with only unsupported dialer detours must reject the section cascade' >&2
+    exit 1
 fi
+grep -q 'healthy (requires a vless dialer detour' "$WORK/result"
+grep -q 'plain (requires a SOCKS5 detour' "$WORK/result"
 if generate "$WORK/manual-cascade.json" 1; then
     echo 'Manually configured SOCKS5 must reject an unsupported section detour' >&2
     exit 1
 fi
 grep -q 'requires a SOCKS5 detour' "$WORK/result"
+if generate "$WORK/manual-vless-cascade.json" 1; then
+    echo 'Manually configured VLESS must reject an unsupported section detour' >&2
+    exit 1
+fi
+grep -q 'requires a vless dialer detour' "$WORK/result"
 
 cp "$WORK/subscription.json" "$WORK/cache/feed-subscription-1.json"
 

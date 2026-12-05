@@ -864,6 +864,15 @@ function use_supported_utls_fingerprint(outbound, source, name) {
         ", which Xrust does not support; using ", XRUST_FINGERPRINT_REPLACEMENT, "\n");
 }
 
+function section_detour_unsupported(outbound_type) {
+    if (outbound_type == "direct" || outbound_type == "block" ||
+        outbound_type == "selector" || outbound_type == "urltest" || outbound_type == "xray_balancer")
+        return "";
+    if (outbound_type == "socks")
+        return "requires a SOCKS5 detour, which Xrust does not support";
+    return "requires a " + outbound_type + " dialer detour, which Xrust does not support";
+}
+
 function ensure_explicit_outbound_supported(outbound, source, name) {
     use_supported_utls_fingerprint(outbound, source, name);
     let excluded = outbound_excluded_protocol(outbound);
@@ -872,6 +881,9 @@ function ensure_explicit_outbound_supported(outbound, source, name) {
     let socks_options = subscription_parser.unsupported_socks_options(outbound);
     if (socks_options != "")
         runtime_generate_unsupported(as_string(source) + " '" + as_string(name) + "' " + socks_options);
+    let outbound_type = lc(as_string(outbound.type));
+    if ((outbound_type == "vless" || outbound_type == "hysteria2") && as_string(outbound.detour) != "")
+        runtime_generate_unsupported(as_string(source) + " '" + as_string(name) + "' " + section_detour_unsupported(outbound_type));
     let encryption = outbound_unsupported_vless_encryption(outbound);
     if (encryption != "")
         runtime_generate_unsupported(as_string(source) + " '" + as_string(name) + "' uses VLESS encryption " + encryption + ", which Xrust does not support; use a link with encryption=none");
@@ -945,11 +957,15 @@ function compatible_subscription_outbounds(outbounds, section) {
             continue;
         }
         let socks_options = subscription_parser.unsupported_socks_options(outbound);
-        if (socks_options == "" && section_detour != "" && lc(as_string(outbound.type)) == "socks")
-            socks_options = "requires a SOCKS5 detour, which Xrust does not support";
         if (socks_options != "") {
             warn_skipped_subscription_outbound(section_name, outbound, socks_options);
             remember_skipped_protocol_outbound(section_name, "socks options");
+            continue;
+        }
+        let detour_error = section_detour == "" ? "" : section_detour_unsupported(outbound.type);
+        if (detour_error != "") {
+            warn_skipped_subscription_outbound(section_name, outbound, detour_error);
+            remember_skipped_protocol_outbound(section_name, outbound.type + " cascade");
             continue;
         }
         let encryption = outbound_unsupported_vless_encryption(outbound);
@@ -1969,6 +1985,10 @@ function add_proxy_selector(config, section, selector_tags, urltest_candidate_ta
     });
 }
 
+function cascaded_direct_outbound(tag, detour_tag) {
+    return { type: "selector", tag, outbounds: [detour_tag], default: detour_tag };
+}
+
 function apply_section_detour_to_connection_outbounds(config, start_index, detour_tag) {
     if (detour_tag == "")
         return;
@@ -1986,19 +2006,14 @@ function apply_section_detour_to_connection_outbounds(config, start_index, detou
             outbound_type == "block")
             continue;
 
-        // Preserve subscription chains: only their terminal dial outbound receives the section detour.
-        if (as_string(outbound.detour || "") == "") {
-            if (outbound_type == "socks")
-                runtime_generate_unsupported("outbound '" + as_string(outbound.tag) +
-                    "' requires a SOCKS5 detour, which Xrust does not support");
-            if (outbound_type == "direct") {
-                // A plain provider freedom outbound has no protocol layer.
-                // Use the cascade target under the original provider tag.
-                outbounds[i] = { type: "selector", tag: outbound.tag, outbounds: [detour_tag], default: detour_tag };
-            } else {
-                outbound.detour = detour_tag;
-            }
-        }
+        let error = section_detour_unsupported(outbound_type);
+        if (error != "")
+            runtime_generate_unsupported("outbound '" + as_string(outbound.tag) + "' " + error);
+
+        // A plain provider freedom outbound has no protocol layer. Use
+        // the cascade target under the original provider tag.
+        if (outbound_type == "direct")
+            outbounds[i] = cascaded_direct_outbound(outbound.tag, detour_tag);
     }
 }
 
@@ -2777,6 +2792,13 @@ function prepare_json_connection_outbounds(section, taken) {
         push(legacy_tags, [ legacy_tag, tag_name ]);
 
         outbound.tag = tag_name;
+        let detour = as_string(outbound.detour);
+        if (outbound.type == "direct" && detour != "") {
+            for (let key in keys(outbound))
+                if (key != "type" && key != "tag" && key != "detour")
+                    runtime_generate_unsupported("JSON outbound '" + tag_name + "' cannot combine a direct detour with " + key);
+            outbound = cascaded_direct_outbound(tag_name, detour);
+        }
         push(outbounds, outbound);
         push(prepared, {
             outbound,

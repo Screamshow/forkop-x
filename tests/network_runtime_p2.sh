@@ -33,15 +33,11 @@ FORKOP_LIB="$LIB" ucode -L "$LIB" "$LIB/service/initd.uc" trigger-plan |
     cat <<'UC'
 let core_ip = require("core.ip");
 let runtime_dns = require("xrust.dns");
-const SECTION_CACHE_DIR = "/applied";
+let bootstrap_dns = require("dns.bootstrap");
 function words(text) { return split(trim(text), /[ \t]+/); }
 function valid_ipv4(value) { return core_ip.valid_ipv4(value, false, true); }
 function as_string(value) { return "" + value; }
-let response, last_args, applied;
-function read_json_file(path) {
-    assert(path == SECTION_CACHE_DIR + "/" + runtime_dns.APPLIED_DNS_CACHE_NAME);
-    return applied;
-}
+let response, last_args;
 function command_output_from_args(args) {
     last_args = args;
     return response;
@@ -65,10 +61,12 @@ assert(index(last_args, "@" + runtime_dns.DNS_HEALTH_ADDRESS) < 0, "system DNS p
 
 let active = { state: { bootstrap_index: 1 } };
 response = "192.0.2.10\n";
-assert(dns_check_bootstrap(active, "example.com", 2));
+assert(dns_check_bootstrap(active, null, true, "example.com", 2));
+assert(last_args[index(last_args, "@" + runtime_dns.DNS_HEALTH_ADDRESS) + 1] == "example.com" &&
+    index(last_args, "+timeout=2") >= 0, "bootstrap probe lost its domain or timeout");
 assert(index(last_args, "-b") < 0 && last_args[index(last_args, "-p") + 1] == "" + runtime_dns.health_port("bootstrap", 1));
-applied = { health_probe_mode: "loopback-source-v1" };
-assert(dns_check_bootstrap(active, "example.com", 2));
+let applied = { health_probe_mode: "loopback-source-v1" };
+assert(dns_check_bootstrap(active, applied, true, "example.com", 2));
 assert(last_args[index(last_args, "-b") + 1] == "127.32.0.2" &&
     last_args[index(last_args, "-p") + 1] == "" + runtime_dns.health_port("active", 0));
 assert(now_seconds() == 91, "failover scheduling uses the wall clock");

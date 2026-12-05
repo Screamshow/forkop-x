@@ -242,6 +242,9 @@ assert(freedom.type == "selector" && length(freedom.outbounds) == 1 &&
     freedom.outbounds[0] == "transit-out" && freedom.default == "transit-out" && freedom.detour == null,
     "a cascaded provider freedom outbound must send traffic through the section detour");
 assert(nodes[nodes["Feed stable"].fallback].type == "block", "cascade must preserve provider block behavior");
+assert(!length(nodes["Feed stable"].outbounds) && !length(nodes["Feed random"].outbounds) &&
+    !length(filter(config.outbounds, node => node.type == "vless")),
+    "an empty cascaded group must use only its usable fallback instead of dialing VLESS directly");
 ' "$work/cascade.json"
 
 ucode -e '
@@ -289,5 +292,73 @@ for (let group in ["forced-direct", "Renamed Direct", "named-direct"])
     assert(nodes[nodes["Feed " + group]?.fallback]?.type == "block", "old cache closes literal or ambiguous direct: " + group);
 assert(nodes[nodes["Feed random"]?.fallback]?.type == "direct", "old cache keeps an unambiguous named fallback");
 ' "$work/cached.json"
+
+ucode -e '
+let fs = require("fs");
+let node = {
+    protocol: "vless", tag: "Case-Sensitive",
+    settings: {vnext: [{address: "Edge.example", port: 443,
+        users: [{id: "00000000-0000-4000-8000-000000000001", encryption: "none"}]}]},
+    streamSettings: {security: "TLS", network: "WS",
+        tlsSettings: {serverName: "Fixture.example", alpn: ["http/1.1"]},
+        wsSettings: {path: "/Fixture", headers: {"X-Fixture-Token": "CaseValue", Host: "Host.example"}}}
+};
+let mixed = {
+    Protocol: node.protocol, Tag: node.tag,
+    Settings: {VNext: [{Address: node.settings.vnext[0].address, Port: 443,
+        Users: [{ID: node.settings.vnext[0].users[0].id, Encryption: "none"}]}]},
+    StreamSettings: {Security: "TLS", Network: "websocket",
+        TLSSettings: {ServerName: "Fixture.example", ALPN: ["http/1.1"]},
+        WSSettings: {Path: "/Fixture", Host: "Host.example",
+            Headers: {host: "ignored.example", "X-Fixture-Token": "CaseValue"}}}
+};
+for (let item in [["canonical", {outbounds: [node]}],
+    ["mixed-stream", {Outbounds: [{...node, streamSettings: null, StreamSettings: mixed.StreamSettings}]}],
+    ["mixed", {Outbounds: [mixed]}],
+    ["unsupported", {Outbounds: [
+        {...mixed, Tag: "bad-security", StreamSettings: {Security: "unsupported"}},
+        {...mixed, Tag: "bad-transport", StreamSettings: {Network: "kcp"}},
+        {...mixed, Tag: "bad-settings", StreamSettings: {Network: "ws", WSSettings: []}},
+        mixed
+    ]}]])
+    fs.writefile(ARGV[0] + "/" + item[0] + "-stream.json", sprintf("%J\n", item[1]));
+' "$work"
+for variant in canonical mixed-stream mixed unsupported; do
+    ucode -L "$lib" "$lib/subscription/parser.uc" normalize-content-validated \
+        "$work/$variant-stream.json" "$work/$variant-normalized.json" 2>"$work/$variant.stderr"
+done
+ucode -e '
+let fs = require("fs");
+let canonical = json(fs.readfile(ARGV[0])).outbounds[0];
+let mixed = json(fs.readfile(ARGV[1])).outbounds[0];
+let mixed_stream = json(fs.readfile(ARGV[2])).outbounds[0];
+let unsupported = json(fs.readfile(ARGV[3])).outbounds;
+assert(mixed.tag == "Case-Sensitive" && mixed.server == "Edge.example", "tag and server retain their case");
+assert(mixed.tls?.enabled && mixed.tls.server_name == "Fixture.example" && mixed.tls.alpn[0] == "http/1.1",
+    "mixed-case Xray stream retains TLS, SNI and ALPN");
+assert(mixed.transport?.type == "ws" && mixed.transport.path == "/Fixture" &&
+    mixed.transport.headers.Host == "Host.example" && mixed.transport.headers["X-Fixture-Token"] == "CaseValue",
+    "mixed-case Xray stream retains WebSocket path and request headers");
+assert(sprintf("%J", mixed) == sprintf("%J", canonical), "Xray field case does not change the normalized node");
+assert(sprintf("%J", mixed_stream) == sprintf("%J", canonical), "Xray JSON must retain the nested stream settings across case changes");
+assert(length(unsupported) == 1 && unsupported[0].tag == mixed.tag,
+    "unconvertible explicit Xray security and transport settings must not become plain connections");
+' "$work/canonical-normalized.json" "$work/mixed-normalized.json" "$work/mixed-stream-normalized.json" "$work/unsupported-normalized.json"
+grep -Fq 'unsupported stream security' "$work/unsupported.stderr"
+grep -Fq 'unsupported stream transport' "$work/unsupported.stderr"
+grep -Fq 'invalid stream transport settings' "$work/unsupported.stderr"
+
+cp "$work/mixed-normalized.json" "$source_cache.json"
+generate "$work/mixed-stream-runtime.json" routing.xray-balancer
+ucode -e '
+let config = json(require("fs").readfile(ARGV[0]));
+let outbound = filter(config.outbounds, node => node.tag == "Feed Case-Sensitive")[0];
+assert(outbound?.tls?.server_name == "Fixture.example" && outbound.transport?.type == "ws" &&
+    outbound.transport.path == "/Fixture" && outbound.transport.headers["X-Fixture-Token"] == "CaseValue",
+    "generated Xrust outbound retains imported WSS settings");
+' "$work/mixed-stream-runtime.json"
+if [ -n "${FORKOP_XRUST_BIN:-}" ]; then
+    "$FORKOP_XRUST_BIN" check -c "$work/mixed-stream-runtime.json"
+fi
 
 printf 'Xray balancer import checks passed\n'

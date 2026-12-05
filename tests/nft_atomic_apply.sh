@@ -54,29 +54,48 @@ let discoveries = 0;
 return {
     CHAIN: "service_bypass",
     candidate_rules: (table) => {
+        let fixture = getenv("NFT_ATOMIC_REJECT_AUGMENTED");
+        if (fixture == "unavailable")
+            return null;
+        if (fixture == "empty")
+            return "";
         let rules = 'add rule inet ' + table + ' service_bypass socket cgroupv2 level 3 "services/telemt/instance1" counter accept comment "telemt:123"\n';
         discoveries++;
-        if (discoveries == 1 && getenv("NFT_ATOMIC_REJECT_AUGMENTED") == "stale")
+        if (discoveries == 1 && fixture == "stale")
             rules += 'add rule inet ' + table + ' service_bypass socket cgroupv2 level 3 "services/restarting/instance1" counter accept comment "restarting:456"\n';
         return rules;
     }
 };
 EOF_BYPASS
 
-for reject in never stale always; do
+cat >"$WORK_DIR/bin/logger" <<'EOF_LOGGER'
+#!/bin/sh
+[ -z "${NFT_ATOMIC_DIAGNOSTICS:-}" ] || printf '%s\n' "$*" >>"$NFT_ATOMIC_DIAGNOSTICS"
+EOF_LOGGER
+chmod +x "$WORK_DIR/bin/logger"
+
+for reject in never stale always unavailable empty; do
   : >"$WORK_DIR/nft.log"
   : >"$WORK_DIR/augmented.nft"
   : >"$WORK_DIR/included.nft"
+  : >"$WORK_DIR/diagnostics.log"
   PATH="$WORK_DIR/bin:$PATH" NFT_ATOMIC_LOG="$WORK_DIR/nft.log" \
     NFT_ATOMIC_CAPTURE="$WORK_DIR/augmented.nft" NFT_ATOMIC_INCLUDED="$WORK_DIR/included.nft" \
-    NFT_ATOMIC_REJECT_AUGMENTED="$reject" \
+    NFT_ATOMIC_REJECT_AUGMENTED="$reject" NFT_ATOMIC_DIAGNOSTICS="$WORK_DIR/diagnostics.log" \
     ucode -L "$WORK_DIR/modules" -L "$FORKOP_LIB" "$NFT_UC" \
       nft-apply-candidate-batch "$WORK_DIR/candidate.nft" ForkopTable ||
     fail "applying candidate with optional service rules failed"
-  cmp -s "$WORK_DIR/candidate.nft" "$WORK_DIR/included.nft" ||
-    fail "augmented transaction did not include the unchanged base candidate"
-  grep -Fq 'add rule inet ForkopTable service_bypass socket cgroupv2 level 3 "services/telemt/instance1"' \
-    "$WORK_DIR/augmented.nft" || fail "augmented transaction omitted the service rule"
+  if [ "$reject" = unavailable ] || [ "$reject" = empty ]; then
+    [ ! -s "$WORK_DIR/included.nft" ] &&
+    [ "$(wc -l <"$WORK_DIR/nft.log")" -eq 2 ] &&
+    grep -Fxq -- "-f $WORK_DIR/candidate.nft" "$WORK_DIR/nft.log" ||
+      fail "unavailable or empty service rules did not apply the base directly"
+  else
+    cmp -s "$WORK_DIR/candidate.nft" "$WORK_DIR/included.nft" ||
+      fail "augmented transaction did not include the unchanged base candidate"
+    grep -Fq 'add rule inet ForkopTable service_bypass socket cgroupv2 level 3 "services/telemt/instance1"' \
+      "$WORK_DIR/augmented.nft" || fail "augmented transaction omitted the service rule"
+  fi
   case "$reject" in
     never)
       [ "$(wc -l <"$WORK_DIR/nft.log")" -eq 2 ] ||
@@ -93,6 +112,17 @@ for reject in never stale always; do
       [ "$(wc -l <"$WORK_DIR/nft.log")" -eq 4 ] &&
       [ "$(tail -n 1 "$WORK_DIR/nft.log")" = "-f $WORK_DIR/candidate.nft" ] ||
         fail "failed service rules did not fall back after one retry"
+      grep -Fq '[warn] Applied nftables without service exclusions because the nftables transaction with service exclusions failed.' \
+        "$WORK_DIR/diagnostics.log" || fail "nftables fallback was not reported"
+      ;;
+    unavailable)
+      grep -Fq '[warn] Applied nftables without service exclusions because the OpenWrt service list is unavailable.' \
+        "$WORK_DIR/diagnostics.log" || fail "service discovery fallback was not reported"
+      ;;
+  esac
+  case "$reject" in
+    never|stale|empty)
+      [ ! -s "$WORK_DIR/diagnostics.log" ] || fail "normal apply or successful rediscovery logged degradation"
       ;;
   esac
 done
@@ -223,6 +253,9 @@ FORKOP_NFT_BATCH_FILE="$WORK_DIR/outbound-mark.nft" \
   ucode -L "$FORKOP_LIB" "$NFT_UC" nft-create-runtime-output-rules \
     ForkopMarkTest localv4 common ports ip_ports 0x04000000 198.18.0.0/15 \
     localv6 common6 ip_ports6 2001:2::/112
+grep -Fq 'mangle_output ip daddr != 198.18.0.0/15 jump service_bypass' "$WORK_DIR/outbound-mark.nft" &&
+grep -Fq 'mangle_output ip6 daddr != 2001:2::/112 jump service_bypass' "$WORK_DIR/outbound-mark.nft" ||
+  fail "service bypass did not distinguish real IPv4 and IPv6 destinations from FakeIP"
 if grep -Eq '@(common6?|ports|ip_ports6?)( |$)' "$WORK_DIR/outbound-mark.nft"; then
   fail "obsolete common-set classifiers are still emitted"
 fi

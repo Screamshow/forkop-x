@@ -10,6 +10,9 @@ flock -x 9
 state=/etc/forkop-tailscale
 owned=/var/run/forkop/ui-state/tailscale-lan-owned
 mode=${1:-setup}
+exit_icmp_request=${2:-}
+exit_icmp_lan_routes=${3:-}
+exit_icmp_guard_ready=0
 # One ucode run for all constants; shell-env quotes every value.
 constants=$(ucode /usr/lib/forkop/core/constants.uc shell-env)
 eval "$constants"
@@ -84,6 +87,7 @@ cleanup() {
 lan_requested=0
 lan_candidate=0
 lan_device=''
+local_ports_have_address=1
 if [ -f "$state/lan.json" ]; then
     lan_requested=1
     lan_device=$(jsonfilter -i "$state/lan.json" -e '@.device' 2>/dev/null || true)
@@ -109,8 +113,16 @@ fi
 
 report() {
     case "$mode" in
-        setup-status) printf 'lan=%s exit=%s\n' "$1" "$2";;
-        setup-lan|check-lan) [ "$1" = 1 ];;
+        setup-status)
+            if [ "$exit_icmp_guard_ready" = 1 ] && [ "$2" = 1 ]; then
+                printf 'lan=%s exit=1 exit_icmp=1\n' "$1"
+            else
+                printf 'lan=%s exit=%s\n' "$1" "$2"
+            fi;;
+        setup-lan)
+            [ "$1" = 1 ] || return 1
+            [ "$local_ports_have_address" = 1 ] || return 2;;
+        check-lan) [ "$1" = 1 ];;
         *) # The previous Xrust uses the exit status for both modes.
             [ "$lan_requested$exit_requested" != 00 ] &&
                 [ "$lan_requested$exit_requested" = "$1$2" ];;
@@ -157,13 +169,19 @@ case "$mode" in
 esac
 local_rules=''
 local_ports=''
+local_ports_read=1
 if [ "$lan_candidate" = 1 ] && [ -f "$state/local-ports" ]; then
-    local_ports=$(cat "$state/local-ports" 2>/dev/null || true)
+    local_ports=$(cat "$state/local-ports") || local_ports_read=0
 fi
-if [ -n "$local_ports" ]; then
+if [ "$local_ports_read" = 1 ] && [ -n "$local_ports" ]; then
     # Use only private addresses currently assigned to the LAN device.
     # The advertised subnet and tailnet policy are checked before TUN ingress.
-    addresses=$(ip -o -4 addr show dev "$lan_device" scope global 2>/dev/null || true)
+    addresses=$(ip -o -4 addr show dev "$lan_device" scope global) || local_ports_read=0
+fi
+if [ "$local_ports_read" = 0 ] && [ "$mode" = setup-lan ]; then
+    exit 1
+fi
+if [ "$local_ports_read" = 1 ] && [ -n "$local_ports" ]; then
     addresses=$(printf '%s\n' "$addresses" | awk '
         $3 == "inet" {
             split($4, cidr, "/")
@@ -201,6 +219,9 @@ if [ -n "$local_ports" ]; then
                 rule("udp")
             }
         ')
+    else
+        # A successful query with no private address removes obsolete rules.
+        local_ports_have_address=0
     fi
 fi
 # Tailscale assigns IPv6 tailnet addresses even with an IPv4-only WAN.
@@ -269,6 +290,59 @@ forwarding_sets_match() {
     ' "$elements" "$lan_candidate" "$lan_device" "$active_exit"
 }
 
+write_exit_icmp_guard() {
+    guard=$(nft list chain inet forkop_native_tailscale guard_exit_icmp 2>/dev/null || true)
+    # Guard negotiation is limited to the owned IPv4 route through this TUN.
+    # Losing the owned table then also removes its reply mark and the TUN path.
+    negotiate=0
+    if [ "$exit_icmp_request" = exit-icmp ] && [ "$active_exit" = 1 ] &&
+        tun_routes=$(ip -4 route show table all dev forkop-tslan) &&
+        [ "$(printf '%s\n' "$tun_routes" | wc -l)" = 1 ]; then
+        case "$tun_routes" in
+            '100.64.0.0/10 table 52743'|'100.64.0.0/10 table 52743 '*|\
+            '100.64.0.0/10 dev forkop-tslan table 52743'|'100.64.0.0/10 dev forkop-tslan table 52743 '*) negotiate=1;;
+        esac
+    fi
+    if [ "$negotiate" = 0 ]; then
+        if [ -n "$guard" ]; then
+            printf 'flush chain inet forkop_native_tailscale guard_exit_icmp\n'
+            printf 'delete chain inet forkop_native_tailscale guard_exit_icmp\n'
+        fi
+        return
+    fi
+
+    if [ -n "$exit_icmp_lan_routes" ]; then
+        # Match the running core's advertisements, even during a LAN config change.
+        printf '%s\n' "$exit_icmp_lan_routes" | awk -F ', ' '
+            NR != 1 { exit 1 }
+            { for (i = 1; i <= NF; i++)
+                if ($i !~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\/[0-9]+$/) exit 1 }
+        ' || return 1
+    fi
+    digest=$(printf '%s' "$exit_icmp_lan_routes" | sha256sum) || return 1
+    comment="forkop-native-tailscale-icmp:${digest%% *}"
+    count=5
+    [ -z "$exit_icmp_lan_routes" ] || count=6
+    if [ "$(printf '%s\n' "$guard" | grep -Fc "comment \"$comment\"")" != "$count" ]; then
+        if [ -n "$guard" ]; then
+            printf 'flush chain inet forkop_native_tailscale guard_exit_icmp\n'
+        else
+            printf 'add chain inet forkop_native_tailscale guard_exit_icmp { type filter hook postrouting priority -2; policy accept; }\n'
+        fi
+        # Only the conntrack reply of an owned flow may carry errors from
+        # these sources to the TUN. The core also checks the quoted route and grant.
+        printf 'add rule inet forkop_native_tailscale guard_exit_icmp oifname != "forkop-tslan" return comment "%s"\n' "$comment"
+        if [ -n "$exit_icmp_lan_routes" ]; then
+            printf 'add rule inet forkop_native_tailscale guard_exit_icmp ip saddr { %s } return comment "%s"\n' "$exit_icmp_lan_routes" "$comment"
+        fi
+        printf 'add rule inet forkop_native_tailscale guard_exit_icmp ip saddr != { 10.0.0.0/8, 100.64.0.0/10, 172.16.0.0/12, 192.168.0.0/16 } return comment "%s"\n' "$comment"
+        printf 'add rule inet forkop_native_tailscale guard_exit_icmp ct state related ct direction reply ct mark & 0xff0000 == 0x880000 return comment "%s"\n' "$comment"
+        printf 'add rule inet forkop_native_tailscale guard_exit_icmp icmp type destination-unreachable icmp code 4 drop comment "%s"\n' "$comment"
+        printf 'add rule inet forkop_native_tailscale guard_exit_icmp icmp type time-exceeded icmp code 0 drop comment "%s"\n' "$comment"
+    fi
+    exit_icmp_guard_ready=1
+}
+
 apply_rules() {
     active_exit=$1
     elements=''
@@ -283,12 +357,15 @@ apply_rules() {
     fi
     signature="$lan_candidate $active_exit $lan_device $elements $mark $tproxy $local_rules"
     refresh=$created
-    [ "$(cat "$owned")" = "$signature" ] || refresh=1
+    if [ "$local_ports_read" = 1 ] && [ "$(cat "$owned")" != "$signature" ]; then
+        refresh=1
+    fi
     # The saved signature can survive a partial nftables reset.
     if [ "$refresh" = 0 ] && ! forwarding_sets_match; then
         refresh=1
     fi
     input_hook=0
+    input_chain_missing=0
     nft list chain inet fw4 input | grep -q 'comment "forkop-native-tailscale"' && input_hook=1
     {
         if ! nft list chain inet forkop_native_tailscale guard_ingress >/dev/null 2>&1; then
@@ -314,6 +391,10 @@ apply_rules() {
             printf 'add rule inet forkop_native_tailscale guard_exit_proxy ip daddr %s return\n' "$private_lan"
             printf 'add rule inet forkop_native_tailscale guard_exit_proxy meta mark & %s == 0 drop\n' "$exit_probe_mark"
             printf 'add rule inet forkop_native_tailscale guard_exit_proxy meta mark set meta mark & %s\n' "$exit_probe_clear"
+        fi
+        if [ "$mode" = setup-status ]; then
+            exit_icmp_guard_ready=0
+            write_exit_icmp_guard || return 1
         fi
         if [ "$refresh" = 1 ]; then
             printf 'flush set inet forkop_native_tailscale egress\n'
@@ -347,20 +428,31 @@ apply_rules() {
         if ! nft list chain inet fw4 forward | grep -q 'comment "forkop-native-tailscale"'; then
             printf 'insert rule inet fw4 forward iifname "forkop-tslan" accept comment "forkop-native-tailscale"\n'
         fi
-        if [ "$input_hook" = 0 ] || [ "$refresh" = 1 ]; then
-            nft list chain inet fw4 forkop_native_ts_input >/dev/null 2>&1 ||
+        if [ "$input_hook" = 0 ] || [ "$refresh" = 1 ] || [ "$mode" = setup-lan ]; then
+            if ! nft list chain inet fw4 forkop_native_ts_input >/dev/null 2>&1; then
+                input_chain_missing=1
                 printf 'add chain inet fw4 forkop_native_ts_input\n'
-            printf 'flush chain inet fw4 forkop_native_ts_input\n'
-            printf 'add rule inet fw4 forkop_native_ts_input meta mark & %s == %s meta l4proto { tcp, udp } accept\n' "$mark" "$mark"
-            [ -z "$local_rules" ] || printf '%s\n' "$local_rules"
-            printf 'add rule inet fw4 forkop_native_ts_input drop\n'
+            fi
+            # Periodic reconciliation can repair forwarding while retaining the
+            # previous local-port ACL if its addresses are temporarily unreadable.
+            if [ "$local_ports_read" = 1 ] || [ "$input_chain_missing" = 1 ]; then
+                printf 'flush chain inet fw4 forkop_native_ts_input\n'
+                printf 'add rule inet fw4 forkop_native_ts_input meta mark & %s == %s meta l4proto { tcp, udp } accept\n' "$mark" "$mark"
+                [ -z "$local_rules" ] || printf '%s\n' "$local_rules"
+                printf 'add rule inet fw4 forkop_native_ts_input drop\n'
+            fi
             [ "$input_hook" = 1 ] ||
                 printf 'insert rule inet fw4 input iifname "forkop-tslan" jump forkop_native_ts_input comment "forkop-native-tailscale"\n'
         fi
     } > "$batch" || return 1
     [ ! -f /var/run/forkop/ui-state/tailscale-stopping ] || return 1
     [ ! -s "$batch" ] || nft -f "$batch" || return 1
-    printf '%s\n' "$signature" > "$owned.new" && mv "$owned.new" "$owned" || return 1
+    if [ "$local_ports_read" = 1 ]; then
+        printf '%s\n' "$signature" > "$owned.new" && mv "$owned.new" "$owned" || return 1
+    elif [ "$input_chain_missing" = 1 ]; then
+        # Input exceptions now need restoring even if the old signature matches.
+        : > "$owned" || return 1
+    fi
     if [ "$active_exit" = 0 ]; then
         # A concurrent proxy-table rebuild must not invalidate committed LAN rules.
         remove_exit_probe

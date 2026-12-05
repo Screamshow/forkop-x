@@ -116,11 +116,7 @@ function xhttp_object_arg(value) {
     }
 }
 
-function xhttp_copy_known_settings(target, source) {
-    if (type(source) != "object")
-        return;
-
-    for (let key in [
+const XHTTP_OPTION_KEYS = [
         "headers",
         "xPaddingBytes",
         "x_padding_bytes",
@@ -145,7 +141,13 @@ function xhttp_copy_known_settings(target, source) {
         "sessionIDTable", "SessionIDTable", "session_id_table",
         "sessionIDLength", "SessionIDLength", "session_id_length",
         "xmux"
-    ]) {
+];
+
+function xhttp_copy_known_settings(target, source) {
+    if (type(source) != "object")
+        return;
+
+    for (let key in XHTTP_OPTION_KEYS) {
         if (xhttp_value_present(source[key]))
             target[key] = source[key];
     }
@@ -2428,16 +2430,105 @@ function xray_add_utls(tls, fingerprint) {
         tls.utls = { enabled: true, fingerprint: fingerprint };
 }
 
-function xray_tls_from_stream(stream, network) {
-    stream = object_or_empty(stream);
-    let security = lc(as_string(stream.security || ""));
-    let reality = object_or_empty(stream.realitySettings);
-    let tls_settings = object_or_empty(stream.tlsSettings);
-    let settings = security == "reality" ? reality : tls_settings;
+function xray_config_fields(value, names, preserve_unknown) {
+    // Xray's JSON decoder matches fields case-insensitively. Keep the values
+    // as provided, including case-sensitive outbound tags and selectors.
+    let canonical = {}, fields = {};
+    for (let name in names)
+        canonical[lc(name)] = name;
+    for (let key, item in object_or_empty(value)) {
+        let name = canonical[lc(key)];
+        if (name != null || preserve_unknown)
+            fields[name ?? key] = item;
+    }
+    return fields;
+}
 
-    if (security != "tls" && security != "xtls" && security != "reality" && length(keys(settings)) == 0)
+function xray_stream_fields(value) {
+    let stream = xray_config_fields(value, ["security", "method", "network", "tlsSettings", "realitySettings",
+        "rawSettings", "tcpSettings", "wsSettings", "grpcSettings", "httpSettings", "httpupgradeSettings",
+        "xhttpSettings", "splithttpSettings", "hysteriaSettings", "sockopt", "finalmask"]);
+    if (type(stream.finalmask) == "object") {
+        stream.finalmask = xray_config_fields(stream.finalmask, ["tcp", "udp", "quicParams"], true);
+        if (type(stream.finalmask.tcp) == "array") {
+            stream.finalmask.tcp = map(stream.finalmask.tcp, mask => {
+                if (type(mask) != "object")
+                    return mask;
+                let fields = xray_config_fields(mask, ["type", "settings"], true);
+                if (fields.type == "fragment" && type(fields.settings) == "object")
+                    fields.settings = xray_config_fields(fields.settings,
+                        ["packets", "length", "lengths", "delay", "delays", "maxSplit"], true);
+                // Preserve unknown options so the existing compatibility check
+                // can reject a mask it cannot reproduce.
+                return fields;
+            });
+        }
+    }
+    return stream;
+}
+
+function xray_tls_fields(value) {
+    return xray_config_fields(value, ["pinnedPeerCertSha256", "verifyPeerCertByName", "pinSHA256",
+        "serverName", "server_name", "sni", "alpn", "allowInsecure", "insecure", "fingerprint", "fp",
+        "password", "publicKey", "public_key", "shortId", "short_id", "supportX25519MLKEM768", "mldsa65Verify"]);
+}
+
+function xray_stream_network(stream) {
+    let network = lc(as_string(stream.method || stream.network));
+    return network == "websocket" ? "ws" : network;
+}
+
+function xray_stream_error(stream) {
+    let security = lc(as_string(stream.security));
+    if (security != "" && security != "none" && security != "tls" && security != "xtls" && security != "reality")
+        return "unsupported stream security";
+    for (let settings in [stream.tlsSettings, stream.realitySettings]) {
+        if (settings != null && type(settings) != "object")
+            return "invalid stream security settings";
+    }
+
+    let network = xray_stream_network(stream);
+    let settings;
+    switch (network) {
+    case "":
+    case "raw":
+    case "tcp":
+        settings = stream.rawSettings ?? stream.tcpSettings;
+        let header = xray_config_fields(settings, ["header"]).header;
+        let header_type = lc(as_string(xray_config_fields(header, ["type"]).type));
+        if (header != null && (type(header) != "object" || (header_type != "" && header_type != "none")))
+            return "unsupported stream transport header";
+        break;
+    case "ws": settings = stream.wsSettings; break;
+    case "grpc": settings = stream.grpcSettings; break;
+    case "http":
+    case "h2": settings = stream.httpSettings; break;
+    case "httpupgrade": settings = stream.httpupgradeSettings; break;
+    case "xhttp":
+    case "splithttp": settings = stream.xhttpSettings ?? stream.splithttpSettings; break;
+    default: return "unsupported stream transport";
+    }
+    if (settings != null && type(settings) != "object")
+        return "invalid stream transport settings";
+    let headers = xray_config_fields(settings, ["headers"]).headers;
+    if (headers != null && type(headers) != "object")
+        return "invalid stream transport settings";
+    return "";
+}
+
+function xray_tls_from_stream(stream, network) {
+    let security = lc(as_string(stream.security));
+    if (security == "") {
+        if (length(keys(object_or_empty(stream.realitySettings))) > 0)
+            security = "reality";
+        else if (length(keys(object_or_empty(stream.tlsSettings))) > 0)
+            security = "tls";
+    }
+
+    if (security == "" || security == "none")
         return null;
 
+    let settings = xray_tls_fields(security == "reality" ? stream.realitySettings : stream.tlsSettings);
     let tls = { enabled: true };
     add_xray_tls_verification(tls, settings.pinnedPeerCertSha256, settings.verifyPeerCertByName);
     add_certificate_pins(tls, settings.pinSHA256);
@@ -2452,18 +2543,17 @@ function xray_tls_from_stream(stream, network) {
 
     xray_add_utls(tls, settings.fingerprint || settings.fp || "");
 
-    if (security == "reality" || length(keys(reality)) > 0) {
+    if (security == "reality") {
         tls.reality = { enabled: true };
-        let public_key = xray_first_string([reality.password, reality.publicKey, reality.public_key,
-            settings.publicKey, settings.public_key]);
-        let short_id = xray_first_string([reality.shortId, reality.short_id, settings.shortId, settings.short_id]);
+        let public_key = xray_first_string([settings.password, settings.publicKey, settings.public_key]);
+        let short_id = xray_first_string([settings.shortId, settings.short_id]);
         if (public_key != "")
             tls.reality.public_key = public_key;
         if (short_id != "")
             tls.reality.short_id = short_id;
-        if (reality.supportX25519MLKEM768 != null)
-            tls.reality.support_x25519mlkem768 = is_true(reality.supportX25519MLKEM768);
-        let mldsa65_verify = xray_first_string([reality.mldsa65Verify, settings.mldsa65Verify]);
+        if (settings.supportX25519MLKEM768 != null)
+            tls.reality.support_x25519mlkem768 = is_true(settings.supportX25519MLKEM768);
+        let mldsa65_verify = as_string(settings.mldsa65Verify);
         if (mldsa65_verify != "")
             tls.reality.__forkop_mldsa65_verify = mldsa65_verify;
         if (!tls.utls)
@@ -2473,24 +2563,62 @@ function xray_tls_from_stream(stream, network) {
     return tls;
 }
 
+function xray_xhttp_fields(value, depth) {
+    let settings = xray_config_fields(xhttp_object_arg(value), [...XHTTP_OPTION_KEYS,
+        "host", "path", "mode", "extra", "xhttpSettings", "downloadSettings"]);
+    if (settings.xmux != null) {
+        settings.xmux = xray_config_fields(xhttp_object_arg(settings.xmux), [
+            "maxConcurrency", "max_concurrency", "maxConnections", "max_connections",
+            "cMaxReuseTimes", "c_max_reuse_times", "hMaxRequestTimes", "h_max_request_times",
+            "hMaxReusableSecs", "h_max_reusable_secs", "hKeepAlivePeriod", "h_keep_alive_period"
+        ]);
+        for (let key, value in settings.xmux)
+            if (type(value) == "object")
+                settings.xmux[key] = xray_config_fields(value, ["from", "to"]);
+    }
+    for (let key, value in settings) {
+        if (type(value) == "object" && (key == "xmux" || key == "headers" || key == "downloadSettings"))
+            continue;
+        if (key == "extra" || key == "xhttpSettings") {
+            if (depth < 3)
+                settings[key] = xray_xhttp_fields(value, depth + 1);
+        } else if (type(value) == "object") {
+            settings[key] = xray_config_fields(value, ["from", "to"]);
+        }
+    }
+    if (type(settings.downloadSettings) == "object" && length(keys(settings.downloadSettings)) == 1) {
+        // The older envelope contains settings only and has no second endpoint.
+        let envelope = xray_config_fields(settings.downloadSettings, ["xhttpSettings"]);
+        if (type(envelope.xhttpSettings) == "object" && depth < 3)
+            settings.downloadSettings = { xhttpSettings: xray_xhttp_fields(envelope.xhttpSettings, depth + 1) };
+    }
+    return settings;
+}
+
 function xray_transport_from_stream(stream, legacy_download_headers) {
-    stream = object_or_empty(stream);
-    let network = lc(as_string(stream.method || stream.network || ""));
-    if (network == "" || network == "tcp")
+    let network = xray_stream_network(stream);
+    if (network == "" || network == "tcp" || network == "raw")
         return null;
 
     if (network == "ws") {
-        let settings = object_or_empty(stream.wsSettings);
+        let settings = xray_config_fields(stream.wsSettings, ["path", "headers", "host"]);
         let headers = object_or_empty(settings.headers);
+        let host = as_string(settings.host);
+        if (host != "") {
+            headers = { ...headers };
+            for (let name in keys(headers))
+                if (lc(name) == "host")
+                    delete headers[name];
+            headers.Host = host;
+        }
         let result = { type: "ws", path: as_string(settings.path || "/") };
-        let host = as_string(headers.Host || headers.host || "");
-        if (host != "")
-            result.headers = { Host: host };
+        if (length(keys(headers)) > 0)
+            result.headers = headers;
         return result;
     }
 
     if (network == "grpc") {
-        let settings = object_or_empty(stream.grpcSettings);
+        let settings = xray_config_fields(stream.grpcSettings, ["serviceName", "service_name", "multiMode", "multi_mode"]);
         let result = { type: "grpc" };
         if (as_string(settings.serviceName || settings.service_name || "") != "")
             result.service_name = as_string(settings.serviceName || settings.service_name);
@@ -2500,7 +2628,7 @@ function xray_transport_from_stream(stream, legacy_download_headers) {
     }
 
     if (network == "http" || network == "h2") {
-        let settings = object_or_empty(stream.httpSettings);
+        let settings = xray_config_fields(stream.httpSettings, ["path", "host"]);
         let result = { type: "http" };
         if (type(settings.path) == "array" && length(settings.path) > 0)
             result.path = as_string(settings.path[0]);
@@ -2514,17 +2642,19 @@ function xray_transport_from_stream(stream, legacy_download_headers) {
     }
 
     if (network == "httpupgrade") {
-        let settings = object_or_empty(stream.httpupgradeSettings);
+        let settings = xray_config_fields(stream.httpupgradeSettings, ["path", "host", "headers"]);
         let result = { type: "httpupgrade" };
         if (as_string(settings.path || "") != "")
             result.path = as_string(settings.path);
         if (as_string(settings.host || "") != "")
             result.host = as_string(settings.host);
+        if (type(settings.headers) == "object")
+            result.headers = settings.headers;
         return result;
     }
 
     if (network == "xhttp" || network == "splithttp") {
-        let settings = object_or_empty(stream.xhttpSettings || stream.splithttpSettings);
+        let settings = xray_xhttp_fields(stream.xhttpSettings || stream.splithttpSettings, 0);
         let result = {
             type: "xhttp",
             mode: as_string(settings.mode || "auto"),
@@ -2543,7 +2673,7 @@ function xray_transport_from_stream(stream, legacy_download_headers) {
             result.headers = settings.headers;
         // Xray uses extra for every option except the outer host, path and mode.
         xhttp_apply_query_settings(result, settings.extra == null ? settings : { extra: settings.extra }, true);
-        xhttp_apply_quic_params(result, stream.security, stream.tlsSettings?.alpn, stream.finalmask);
+        xhttp_apply_quic_params(result, stream.security, xray_tls_fields(stream.tlsSettings).alpn, stream.finalmask);
         return result;
     }
 
@@ -2553,14 +2683,17 @@ function xray_transport_from_stream(stream, legacy_download_headers) {
 xray_xhttp_download = function(download, legacy_download_headers) {
     if (type(download) != "object")
         die("Invalid XHTTP download settings\n");
-    let server = as_string(download.address);
-    let port = xray_valid_port_value(download.port);
-    let settings = object_or_empty(download.xhttpSettings || download.splithttpSettings);
+    let destination = xray_config_fields(download, ["address", "port"]);
+    let server = as_string(destination.address);
+    let port = xray_valid_port_value(destination.port);
+    download = xray_stream_fields(download);
+    let settings = xray_xhttp_fields(download.xhttpSettings || download.splithttpSettings, 0);
     let extra = xhttp_object_arg(settings.extra);
     let security = lc(as_string(download.security || "none"));
     let network = lc(as_string(download.method || download.network || "xhttp"));
     if (server == "" || port == null || (network != "xhttp" && network != "splithttp") ||
         (security != "none" && security != "tls" && security != "reality") ||
+        xray_stream_error({ ...download, network }) != "" ||
         length(keys(object_or_empty(download.sockopt))) > 0 ||
         settings.downloadSettings != null || extra.downloadSettings != null ||
         xhttp_object_arg(xhttp_object_arg(extra.xhttpSettings).extra).downloadSettings != null)
@@ -2584,21 +2717,8 @@ function xray_display_name(original_tag) {
     return original_tag;
 }
 
-function xray_config_fields(value, names) {
-    // Xray's JSON decoder matches fields case-insensitively. Keep the values
-    // as provided, including case-sensitive outbound tags and selectors.
-    let canonical = {}, fields = {};
-    for (let name in names)
-        canonical[lc(name)] = name;
-    for (let key, item in object_or_empty(value)) {
-        let name = canonical[lc(key)];
-        if (name != null)
-            fields[name] = item;
-    }
-    return fields;
-}
-
 function xray_config_display_name(config, fallback) {
+    config = xray_config_fields(config, ["remarks", "remark", "name", "ps"]);
     let name = xray_first_string([config.remarks, config.remark, config.name, config.ps]);
     return name != "" ? name : fallback;
 }
@@ -2631,9 +2751,10 @@ function xray_tag_base(original_tag, config_index, config_count) {
     return original_tag;
 }
 
-function convert_xray_vless(outbound, tag) {
-    let vnext = xray_first_array_object(object_or_empty(outbound.settings).vnext);
-    let user = xray_first_array_object(vnext.users);
+function convert_xray_vless(outbound, tag, stream) {
+    let settings = xray_config_fields(outbound.settings, ["vnext"]);
+    let vnext = xray_config_fields(xray_first_array_object(settings.vnext), ["address", "port", "users"]);
+    let user = xray_config_fields(xray_first_array_object(vnext.users), ["id", "flow", "encryption"]);
     let server = as_string(vnext.address || "");
     let port = xray_valid_port_value(vnext.port);
     let uuid = as_string(user.id || "");
@@ -2657,9 +2778,8 @@ function convert_xray_vless(outbound, tag) {
     if (encryption != "")
         result.encryption = encryption;
 
-    let stream = object_or_empty(outbound.streamSettings);
     let transport = xray_transport_from_stream(stream);
-    let tls = xray_tls_from_stream(stream, lc(as_string(stream.method || stream.network || "")));
+    let tls = xray_tls_from_stream(stream, xray_stream_network(stream));
     if (tls)
         result.tls = tls;
     if (transport)
@@ -2682,23 +2802,23 @@ function xray_outbound_detour(outbound) {
 }
 
 function convert_xray_socks(outbound, tag) {
-    let stream = object_or_empty(outbound.streamSettings);
+    let stream = xray_stream_fields(outbound.streamSettings);
     let security = lc(as_string(stream.security));
     let network = lc(as_string(stream.method || stream.network));
-    let raw = object_or_empty(stream.rawSettings || stream.tcpSettings);
-    let header = lc(as_string(object_or_empty(raw.header).type));
+    let raw = xray_config_fields(stream.rawSettings || stream.tcpSettings, ["header"]);
+    let header = lc(as_string(xray_config_fields(raw.header, ["type"]).type));
     let masks = object_or_empty(stream.finalmask);
     if ((security != "" && security != "none") ||
         (network != "" && network != "raw" && network != "tcp") ||
         (header != "" && header != "none") ||
         length(array_or_empty(masks.tcp)) || length(array_or_empty(masks.udp)))
         return null;
-    let settings = object_or_empty(outbound.settings);
+    let settings = xray_config_fields(outbound.settings, ["address", "port", "user", "pass", "password", "servers"]);
     let flat = settings.address != null;
     let servers = array_or_empty(settings.servers);
     if (!flat && length(servers) != 1)
         return null;
-    let server_config = flat ? settings : object_or_empty(servers[0]);
+    let server_config = flat ? settings : xray_config_fields(servers[0], ["address", "port", "users"]);
     if (!flat && length(array_or_empty(server_config.users)) > 1)
         return null;
     let server = as_string(server_config.address || "");
@@ -2719,7 +2839,7 @@ function convert_xray_socks(outbound, tag) {
     let detour = xray_outbound_detour(outbound);
     if (detour != "")
         result.detour = detour;
-    let user = flat ? settings : xray_first_array_object(server_config.users);
+    let user = flat ? settings : xray_config_fields(xray_first_array_object(server_config.users), ["user", "pass", "password"]);
     if (as_string(user.user || "") != "")
         result.username = as_string(user.user);
     if (as_string(user.pass || user.password || "") != "")
@@ -2729,9 +2849,9 @@ function convert_xray_socks(outbound, tag) {
 }
 
 function convert_xray_hysteria2(outbound, tag) {
-    let settings = object_or_empty(outbound.settings);
-    let stream = object_or_empty(outbound.streamSettings);
-    let hysteria_settings = object_or_empty(stream.hysteriaSettings);
+    let settings = xray_config_fields(outbound.settings, ["version", "address", "server", "port", "auth", "password"]);
+    let stream = xray_stream_fields(outbound.streamSettings);
+    let hysteria_settings = xray_config_fields(stream.hysteriaSettings, ["version", "auth"]);
     let version = int(settings.version || hysteria_settings.version || 0);
     if (version != 2)
         return null;
@@ -2751,7 +2871,7 @@ function convert_xray_hysteria2(outbound, tag) {
         tls: { enabled: true }
     };
 
-    let tls_settings = object_or_empty(stream.tlsSettings);
+    let tls_settings = xray_tls_fields(stream.tlsSettings);
     let server_name = xray_first_string([tls_settings.serverName, tls_settings.server_name, tls_settings.sni]);
     if (server_name != "")
         result.tls.server_name = server_name;
@@ -2764,8 +2884,8 @@ function convert_xray_hysteria2(outbound, tag) {
 
     let udp_masks = object_or_empty(stream.finalmask).udp;
     if (type(udp_masks) == "array" && length(udp_masks) > 0) {
-        let mask = object_or_empty(udp_masks[0]);
-        let mask_settings = object_or_empty(mask.settings);
+        let mask = xray_config_fields(udp_masks[0], ["type", "settings"]);
+        let mask_settings = xray_config_fields(mask.settings, ["password", "packetSize"]);
         if (length(udp_masks) != 1 || mask.type != "salamander" || as_string(mask_settings.password) == "")
             return null;
         result.obfs = { type: "salamander", password: as_string(mask_settings.password) };
@@ -2783,10 +2903,25 @@ function convert_xray_hysteria2(outbound, tag) {
     return result;
 }
 
-function convert_xray_outbound(outbound, tag) {
+function convert_xray_outbound(outbound, tag, index) {
     let protocol = lc(as_string(outbound.protocol || ""));
-    if (protocol == "vless")
-        return convert_xray_vless(outbound, tag);
+    if (protocol == "vless") {
+        let stream = xray_stream_fields(outbound.streamSettings);
+        let error = outbound.streamSettings != null && type(outbound.streamSettings) != "object" ?
+            "invalid stream settings" : xray_stream_error(stream);
+        if (error == "") {
+            try {
+                let result = convert_xray_vless(outbound, tag, stream);
+                if (!result || subscription_reality_valid(result, true))
+                    return result;
+                error = "invalid REALITY settings";
+            } catch (e) {
+                error = "invalid stream transport settings";
+            }
+        }
+        warn("Skipping Xray outbound #", index, ": ", error, "\n");
+        return null;
+    }
     if (protocol == "socks")
         return convert_xray_socks(outbound, tag);
     if (protocol == "hysteria")
@@ -3014,7 +3149,7 @@ function xray_convertible_outbounds(source_outbounds, has_balancers) {
         let source_tag = as_string(outbound.tag);
         let builtin = has_balancers || referenced[source_tag] ? xray_balancer_builtin(outbound) : "";
         let original_tag = xray_source_tag(outbound, (protocol || "server") + "-" + (i + 1));
-        let converted = builtin == "" ? convert_xray_outbound(outbound, original_tag) : { type: builtin };
+        let converted = builtin == "" ? convert_xray_outbound(outbound, original_tag, i + 1) : { type: builtin };
         if (!converted)
             continue;
         push(entries, {
