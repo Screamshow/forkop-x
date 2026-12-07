@@ -1018,14 +1018,6 @@ function restore_persistent_list_cache(runtime, signature, materialize) {
     return { ...validation, root: RUNTIME_LIST_GENERATION_DIR };
 }
 
-function restore_active_list_files() {
-    let signature = current_list_update_signature();
-    let runtime = recover_list_generation_transaction(RUNTIME_LIST_GENERATION_DIR, signature);
-    if (runtime.valid)
-        return restore_list_ruleset_files(runtime);
-    return !!restore_persistent_list_cache(runtime, signature);
-}
-
 function invalidate_persistent_list_cache(preserve_runtime) {
     command_success_from_args([ "rm", "-rf", PERSISTENT_LIST_CACHE_DIR ]);
     // Reload has already generated and applied local lists. Invalidating a
@@ -3677,24 +3669,37 @@ function publish_materialized_lists(stage) {
     return true;
 }
 
-function apply_persistent_list_cache() {
+function apply_persistent_list_cache(allow_local_only) {
     // The runtime generation is authoritative for this boot, including a
     // successful RAM-only update.  Reloads must rebuild from it locally and
     // never replace it with an older flash generation.
-    let signature = current_list_update_signature();
-    let runtime = recover_list_generation_transaction(RUNTIME_LIST_GENERATION_DIR, signature);
-    let generation = runtime.valid ? runtime : restore_persistent_list_cache(runtime, signature, false);
-    if (!generation)
-        return false;
-    load_persistent_list_sources(generation);
+    let sections = uci_sections("section");
+    if (!allow_local_only || length(list_preflight_entries(sections)) > 0) {
+        let signature = current_list_update_signature();
+        let runtime = recover_list_generation_transaction(RUNTIME_LIST_GENERATION_DIR, signature);
+        let generation = runtime.valid ? runtime : restore_persistent_list_cache(runtime, signature, false);
+        if (!generation)
+            return false;
+        load_persistent_list_sources(generation);
+    }
     list_download_cache_only = true;
-    let stage = prepare_materialized_lists(uci_sections("section"), uci_settings());
+    let stage = prepare_materialized_lists(sections, uci_settings());
     let ok = stage != false && publish_materialized_lists(stage);
     if (stage != false)
         command_success_from_args([ "rm", "-rf", stage ]);
     list_download_cache_only = false;
     list_download_cache = {};
     list_download_metadata = [];
+    return ok;
+}
+
+function prepare_cached_list_nft() {
+    if (!getenv("FORKOP_PREPARED_LIST_NFT_FILE") || !begin_list_nft_candidate())
+        return false;
+    let ok = apply_persistent_list_cache(true) && publish_prepared_list_nft();
+    discard_list_nft_candidate();
+    if (ok)
+        print(list_ruleset_publication_started ? "changed\n" : "unchanged\n");
     return ok;
 }
 
@@ -4538,8 +4543,6 @@ else if (mode == "safe-remote-source-identity")
     print(safe_remote_source_identity(ARGV[1], ARGV[2]), "\n");
 else if (mode == "restore-list-cache")
     exit(with_file_lock(LIST_CACHE_LOCK_FILE, restore_persistent_list_cache) ? 0 : 1);
-else if (mode == "restore-active-list-files")
-    exit(with_file_lock(LIST_CACHE_LOCK_FILE, restore_active_list_files) ? 0 : 1);
 else if (mode == "list-cache-valid")
     exit(with_file_lock(LIST_CACHE_LOCK_FILE, persistent_list_cache_valid) ? 0 : 1);
 else if (mode == "list-cache-capacity")
@@ -4555,7 +4558,9 @@ else if (mode == "persist-list-cache")
 else if (mode == "download-list-file")
     exit(download_to_file_network(ARGV[1], ARGV[2], ARGV[3]) ? 0 : 1);
 else if (mode == "apply-list-cache")
-    exit(with_file_lock(LIST_CACHE_LOCK_FILE, apply_persistent_list_cache) ? 0 : 1);
+    exit(with_file_lock(LIST_CACHE_LOCK_FILE, () => apply_persistent_list_cache(ARGV[1] == "local-only")) ? 0 : 1);
+else if (mode == "prepare-cached-list-nft")
+    exit(with_file_lock(LIST_CACHE_LOCK_FILE, prepare_cached_list_nft) ? 0 : 1);
 else if (mode == "apply-prepared-list-nft")
     exit(apply_prepared_list_nft(ARGV[1]) ? 0 : 1);
 else if (mode == "invalidate-list-cache")
