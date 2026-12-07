@@ -74,8 +74,11 @@ export SUBNETS_DISCORD=https://fixture.test/discord4.lst
 export SUBNETS_DISCORD6=https://fixture.test/discord6.lst
 export FORKOP_UCI_STATE_FILE="$WORK_DIR/uci.state"
 export FORKOP_LIB TMP_RULESET_FOLDER="$WORK_DIR/runtime"
+export TMP_XRUST_FOLDER="$WORK_DIR"
 export FORKOP_RUNTIME_STATE_DIR="$WORK_DIR/state"
+export FORKOP_LIST_UPDATE_PID_FILE="$WORK_DIR/list-update.pid"
 export FORKOP_PERSISTENT_LIST_CACHE_DIR="$WORK_DIR/cache"
+export FORKOP_RULESET_CACHE_DIR="$WORK_DIR/ruleset-cache"
 export FORKOP_RUNTIME_LIST_GENERATION_DIR="$WORK_DIR/generation"
 export FORKOP_LIST_CACHE_LOG_STATE_FILE="$WORK_DIR/cache-log-state"
 export FORKOP_LIST_SRS_VALIDATION_DIR="$WORK_DIR/srs-validation"
@@ -103,5 +106,20 @@ grep -Fq '162.158.0.0/15 . 3478' "$WORK_DIR/candidate.nft"
 grep -Fq '2606:4700::/32 . 443' "$WORK_DIR/candidate.nft"
 grep -Eq 'voice_tcp_ip_ports.*162\.158\.0\.0/15 \. 8443' "$WORK_DIR/candidate.nft"
 grep -Eq 'voice_tcp_ip6_ports.*2606:4700::/32 \. 2053' "$WORK_DIR/candidate.nft"
+
+materialized="$WORK_DIR/runtime/voice-community-subnets-lists-ruleset.json"
+stamp=$(stat -c '%i %z' "$materialized")
+FORKOP_LIST_UPDATE_PREPARE_ONLY=1 FORKOP_MANUAL_RESTART_LOCK_HELD=1 \
+  FORKOP_LIST_CHANGE_ROLLBACK_DIR="$WORK_DIR/rollback" \
+  FORKOP_PREPARED_LIST_NFT_FILE="$WORK_DIR/prepared.nft" \
+  ucode -L "$FORKOP_LIB" "$FORKOP_LIB/components/updates.uc" prepare-list-change
+cmp "$WORK_DIR/candidate.nft" "$WORK_DIR/prepared.nft"
+[ "$(stat -c '%i %z' "$materialized")" = "$stamp" ]
+cmp "$WORK_DIR/rollback/voice-community-subnets-lists-ruleset.json" "$materialized"
+printf '# table and sets already staged\n' >"$WORK_DIR/fast.nft"
+FORKOP_NFT_BATCH_FILE="$WORK_DIR/fast.nft" \
+  ucode -L "$FORKOP_LIB" "$FORKOP_LIB/components/updates.uc" apply-prepared-list-nft "$WORK_DIR/prepared.nft"
+tail -n +2 "$WORK_DIR/fast.nft" >"$WORK_DIR/fast-elements.nft"
+cmp "$WORK_DIR/candidate.nft" "$WORK_DIR/fast-elements.nft"
 printf 'Community cached-source materialization checks passed\n'
 )

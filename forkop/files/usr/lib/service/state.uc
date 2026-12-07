@@ -12,6 +12,7 @@ let process_identity = require("core.process_identity");
 let runtime_health = require("core.runtime_health");
 let core_ip = require("core.ip");
 let rule_config = require("config.rule");
+let nft_policy = require("nft.policy");
 let connections = require("config.connections");
 let provider_dns = require("xrust.provider_dns");
 let clash_api = require("xrust.clash_api");
@@ -1017,37 +1018,6 @@ function list_has_remote_references(value) {
     return false;
 }
 
-function has_community_subnet_list(value) {
-    return rule_config.has_community_subnet_list(value);
-}
-
-function rule_has_list_update_source(enabled, action, community_lists, remote_domain_lists, remote_subnet_lists, rule_set_with_subnets, domain_ip_lists) {
-    if (!arg_bool(enabled))
-        return false;
-    if (as_string(action) == "dns")
-        return list_has_remote_references(domain_ip_lists);
-
-    return (
-        has_community_subnet_list(community_lists) ||
-        as_string(remote_domain_lists) != "" ||
-        as_string(remote_subnet_lists) != "" ||
-        as_string(rule_set_with_subnets) != "" ||
-        list_has_remote_references(domain_ip_lists)
-    );
-}
-
-function rule_has_nft_list_update_source(enabled, action, community_lists, remote_subnet_lists, rule_set_with_subnets, domain_ip_lists) {
-    if (!arg_bool(enabled) || as_string(action) == "dns")
-        return false;
-
-    return (
-        has_community_subnet_list(community_lists) ||
-        as_string(remote_subnet_lists) != "" ||
-        as_string(rule_set_with_subnets) != "" ||
-        list_has_remote_references(domain_ip_lists)
-    );
-}
-
 function duration_to_seconds_value(value) {
     return duration.round_seconds(value);
 }
@@ -1193,47 +1163,7 @@ function section_rule_condition_csv(section, key, kind) {
 }
 
 function nft_runtime_signature_body(settings, sections) {
-    let body = "";
-
-    body = signature_add_value(body, "runtime.ipv6_tproxy", core_ip.ipv6_tproxy_enabled() ? "1" : "0");
-
-    body = signature_add_value(body, "settings.source_network_interfaces", option(settings, "source_network_interfaces", "br-lan"));
-    body = signature_add_value(body, "settings.exclude_ntp", bool_option(settings, "exclude_ntp", false) ? "1" : "0");
-    // Keep the field order identical to nft/apply.uc: it is part of the hash.
-    body = signature_add_value(body, "settings.disable_quic", bool_option(settings, "disable_quic", true) ? "1" : "0");
-
-    for (let section in sections) {
-        section = object_or_empty(section);
-        let name = section_name(section);
-        if (name == "" || !bool_option(section, "enabled", true))
-            continue;
-
-        let action = option(section, "action", "");
-        body = signature_add_value(body, "rule." + name + ".action", action);
-        if (action == "dns") {
-            body = signature_add_value(body, "rule." + name + ".source_ip_cidr", section_rule_condition_csv(section, "source_ip_cidr", "subnets"));
-            let excluded_sources = section_rule_condition_csv(section, "excluded_source_ip_cidr", "subnets");
-            if (excluded_sources != "")
-                body = signature_add_value(body, "rule." + name + ".excluded_source_ip_cidr", excluded_sources);
-            body = signature_add_value(body, "rule." + name + ".source_aware_dns", connections.has_dns_matchers(section) ? "1" : "0");
-            body = signature_add_value(body, "rule." + name + ".fully_routed_ips", option(section, "fully_routed_ips", ""));
-            continue;
-        }
-        body = signature_add_value(body, "rule." + name + ".ip_cidr", section_rule_condition_csv(section, "ip_cidr", "subnets"));
-        body = signature_add_value(body, "rule." + name + ".source_ip_cidr", section_rule_condition_csv(section, "source_ip_cidr", "subnets"));
-        let excluded_sources = section_rule_condition_csv(section, "excluded_source_ip_cidr", "subnets");
-        if (excluded_sources != "")
-            body = signature_add_value(body, "rule." + name + ".excluded_source_ip_cidr", excluded_sources);
-        body = signature_add_value(body, "rule." + name + ".source_aware_dns", connections.has_dns_matchers(section) ? "1" : "0");
-        body = signature_add_value(body, "rule." + name + ".ports", section_rule_ports_csv(section));
-        body = signature_add_value(body, "rule." + name + ".fully_routed_ips", option(section, "fully_routed_ips", ""));
-        body = signature_add_value(body, "rule." + name + ".community_subnet_lists", rule_config.filter_community_subnet_lists_value(connections.community_lists_value(section)));
-        body = signature_add_value(body, "rule." + name + ".remote_subnet_lists", option(section, "remote_subnet_lists", ""));
-        body = signature_add_value(body, "rule." + name + ".rule_set_with_subnets", connections.rule_sets_with_subnets_value(section));
-        body = signature_add_value(body, "rule." + name + ".domain_ip_lists", option(section, "domain_ip_lists", ""));
-    }
-
-    return body;
+    return nft_policy.signature_body(settings, sections, core_ip.ipv6_tproxy_enabled());
 }
 
 function section_subscription_update_interval(section) {
@@ -1386,31 +1316,34 @@ function section_urltest_check_interval(section) {
     return result;
 }
 
-function append_list_update_signature_body(body, section) {
+function append_list_update_signature_body(body, section, legacy) {
     let name = section_name(section);
     if (name == "" || !bool_option(section, "enabled", true))
         return body;
 
-    // This signature deliberately describes only the identity and composition
-    // of list sources.  Local routing conditions (action, ports, interfaces,
-    // source/excluded addresses and section order) are handled by the sing-box
-    // and nft signatures and must not cause network list updates.
-    let sources = {
+    // Older manifests used all declarations, including Xrust's own remote
+    // rule sets. Keep that encoding available to validate historical bytes.
+    let sources = legacy ? {
         community_lists: connections.community_lists_value(section),
         remote_domain_lists: option(section, "remote_domain_lists", ""),
         remote_subnet_lists: option(section, "remote_subnet_lists", ""),
         rule_set: connections.rule_sets_value(section),
         rule_set_with_subnets: connections.rule_sets_with_subnets_value(section),
         domain_ip_lists: option(section, "domain_ip_lists", "")
-    };
-    for (let key in sort(keys(sources)))
-        if (sources[key] != "")
-            body = signature_add_value(body, "lists." + name + "." + key, sources[key]);
+    } : connections.materialized_list_sources(section);
+    for (let key in sort(keys(sources))) {
+        let value = sources[key];
+        if (length(value) > 0)
+            body = signature_add_value(body, "lists." + name + "." + key,
+                legacy ? value : sprintf("%J", value));
+    }
+    if (!legacy && length(sources.domain_ip_lists) > 0 && option(section, "action") == "dns")
+        body = signature_add_value(body, "lists." + name + ".domain_ip_dns_only", "1");
 
     return body;
 }
 
-function list_update_signature_body(sections) {
+function list_update_signature_body(sections, legacy) {
     let body = "";
     let by_name = {};
 
@@ -1423,23 +1356,21 @@ function list_update_signature_body(sections) {
             by_name[name] = section;
     }
     for (let name in sort(keys(by_name)))
-        body = append_list_update_signature_body(body, by_name[name]);
+        body = append_list_update_signature_body(body, by_name[name], legacy);
 
     return body;
 }
 
 function has_list_update_sources_from_sections(sections) {
-    for (let section in sections)
-        if (rule_has_list_update_source(
-            bool_option(section, "enabled", true),
-            option(section, "action", ""),
-            connections.community_lists_value(section),
-            option(section, "remote_domain_lists", ""),
-            option(section, "remote_subnet_lists", ""),
-            connections.rule_sets_with_subnets_value(section),
-            option(section, "domain_ip_lists", "")
-        ))
+    for (let section in sections) {
+        if (!bool_option(section, "enabled", true))
+            continue;
+        let sources = connections.materialized_list_sources(section);
+        if (length(sources.community_lists) || length(sources.remote_domain_lists) ||
+            length(sources.remote_subnet_lists) || length(sources.rule_set_with_subnets) ||
+            length(filter(sources.domain_ip_lists, reference_is_remote)))
             return true;
+    }
 
     return false;
 }
@@ -1492,7 +1423,9 @@ function sing_box_signature_has_remote_ruleset_sources(sections) {
 
         if (length(connections.community_lists(section)) > 0 ||
             list_has_remote_references(connections.rule_sets_value(section)) ||
-            list_has_remote_references(connections.rule_sets_with_subnets_value(section)))
+            list_has_remote_references(connections.rule_sets_with_subnets_value(section)) ||
+            list_has_remote_references(option(section, "remote_domain_lists", "")) ||
+            list_has_remote_references(option(section, "remote_subnet_lists", "")))
             return true;
     }
 
@@ -1599,8 +1532,11 @@ function append_sing_box_rule_signature_body(body, section, sections) {
     body = signature_add_value(body, prefix + ".fully_routed_ips", option(section, "fully_routed_ips", ""));
     body = signature_add_value(body, prefix + ".community_lists", connections.community_lists_value(section));
     body = signature_add_value(body, prefix + ".rule_set", connections.rule_sets_value(section));
-    if (action != "dns")
+    body = signature_add_value(body, prefix + ".remote_domain_lists", option(section, "remote_domain_lists", ""));
+    if (action != "dns") {
         body = signature_add_value(body, prefix + ".rule_set_with_subnets", connections.rule_sets_with_subnets_value(section));
+        body = signature_add_value(body, prefix + ".remote_subnet_lists", option(section, "remote_subnet_lists", ""));
+    }
     body = signature_add_value(body, prefix + ".domain_ip_lists", option(section, "domain_ip_lists", ""));
 
     return body;
@@ -1723,16 +1659,14 @@ function mwan3_active() {
 }
 
 function has_nft_list_update_sources_from_sections(sections) {
-    for (let section in sections)
-        if (rule_has_nft_list_update_source(
-            bool_option(section, "enabled", true),
-            option(section, "action", ""),
-            connections.community_lists_value(section),
-            option(section, "remote_subnet_lists", ""),
-            connections.rule_sets_with_subnets_value(section),
-            option(section, "domain_ip_lists", "")
-        ))
+    for (let section in sections) {
+        if (!bool_option(section, "enabled", true) || option(section, "action", "") == "dns")
+            continue;
+        let sources = connections.materialized_list_sources(section);
+        if (length(sources.community_lists) || length(sources.remote_subnet_lists) ||
+            length(sources.rule_set_with_subnets) || length(sources.domain_ip_lists))
             return true;
+    }
 
     return false;
 }
@@ -1997,11 +1931,19 @@ else if (mode == "nft-signature-fixture") {
     let data = fixture_data(ARGV[1]);
     exit(print_signature_hash(nft_runtime_signature_body(fixture_settings(data), fixture_section_list(data))) ? 0 : 1);
 }
-else if (mode == "list-update-signature")
-    exit(print_signature_hash(list_update_signature_body(uci_sections("section"))) ? 0 : 1);
-else if (mode == "list-update-signature-fixture") {
+else if (mode == "list-update-signature" || mode == "legacy-list-update-signature")
+    exit(print_signature_hash(list_update_signature_body(uci_sections("section"), mode == "legacy-list-update-signature")) ? 0 : 1);
+else if (mode == "list-update-signatures") {
+    let sections = uci_sections("section");
+    let current = signature_hash(list_update_signature_body(sections));
+    let legacy = signature_hash(list_update_signature_body(sections, true));
+    if (current == "" || legacy == "")
+        exit(1);
+    print(current, "\n", legacy, "\n");
+}
+else if (mode == "list-update-signature-fixture" || mode == "legacy-list-update-signature-fixture") {
     let data = fixture_data(ARGV[1]);
-    exit(print_signature_hash(list_update_signature_body(fixture_section_list(data))) ? 0 : 1);
+    exit(print_signature_hash(list_update_signature_body(fixture_section_list(data), mode == "legacy-list-update-signature-fixture")) ? 0 : 1);
 }
 else if (mode == "cron-signature")
     exit(print_signature_hash(cron_signature_body(uci_settings(), uci_sections("section"))) ? 0 : 1);

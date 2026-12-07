@@ -10,6 +10,7 @@ let rule_config = require("config.rule");
 let domain_config = require("config.domain");
 let connections = require("config.connections");
 let routing_rulesets = require("routing.rulesets");
+let policy = require("nft.policy");
 let runtime_constants = require("xrust.constants");
 let service_bypass = require("service.bypass");
 const CONFIG_NAME = getenv("FORKOP_CONFIG_NAME") || "forkop";
@@ -275,10 +276,6 @@ function normalize_domain_subnet_value(value, kind) {
     exit(1);
 }
 
-function rule_condition_csv_value(key, kind, text_mode, conditions_text_mode, text_value, list_value, combined_text_value, combined_list_value) {
-    return rule_config.rule_condition_csv_value(key, kind, text_mode, conditions_text_mode, text_value, list_value, combined_text_value, combined_list_value);
-}
-
 function split_domain_subnet_file(path, domains_path, subnets_path) {
     let data = fs.readfile(path);
     if (data == null)
@@ -311,10 +308,6 @@ function normalize_port_condition_value(value) {
 
 function normalize_port_range_value(value) {
     return rule_config.normalize_port_range_value(value);
-}
-
-function rule_ports_csv_value(list_values, text_value) {
-    return rule_config.rule_ports_csv_value(list_values, text_value);
 }
 
 function rule_port_values(csv) {
@@ -451,69 +444,6 @@ function default_arg(value, fallback) {
     return value == "" ? fallback : value;
 }
 
-function combined_domain_condition_text(section) {
-    if (type(object_or_empty(section)["domain"]) != "array") {
-        let value = option(section, "domain", "");
-        if (value != "")
-            return value;
-    }
-
-    return option(section, "domain_suffix_text", "");
-}
-
-function section_rule_condition_csv(section, key, kind) {
-    return rule_condition_csv_value(
-        key,
-        kind,
-        option(section, key + "_text_mode", "0"),
-        option(section, "conditions_text_mode", "0"),
-        option(section, key + "_text", ""),
-        option(section, key, ""),
-        combined_domain_condition_text(section),
-        option(section, "domain_suffix", "")
-    );
-}
-
-function section_rule_ports_csv(section) {
-    return rule_ports_csv_value(option(section, "ports", ""), option(section, "ports_text", ""));
-}
-
-function section_option_nonempty(section, key) {
-    return option(section, key, "") != "";
-}
-
-function section_has_destination_matchers(section, ip_values) {
-    return section_rule_condition_csv(section, "domain", "domains") != "" ||
-        section_rule_condition_csv(section, "domain_suffix", "domains") != "" ||
-        section_rule_condition_csv(section, "domain_keyword", "generic") != "" ||
-        section_rule_condition_csv(section, "domain_regex", "generic") != "" ||
-        (ip_values ?? section_rule_condition_csv(section, "ip_cidr", "subnets")) != "" ||
-        length(connections.community_lists(section)) > 0 ||
-        length(connections.rule_sets(section)) > 0 ||
-        length(connections.rule_sets_with_subnets(section)) > 0 ||
-        length(list_option(section, "remote_domain_lists")) > 0 ||
-        length(list_option(section, "remote_subnet_lists")) > 0 ||
-        section_option_nonempty(section, "domain_ip_lists");
-}
-
-function section_action(section) {
-    return option(section, "action", "");
-}
-
-function action_captures_traffic(action) {
-    return action == "connection" || action == "proxy" || action == "outbound" || action == "vpn" ||
-        action == "block";
-}
-
-function section_priority_action(section) {
-    let action = section_action(section);
-    if (action == "bypass")
-        return "bypass";
-    if (action_captures_traffic(action))
-        return "capture";
-    return "";
-}
-
 function section_priority_prefix(section) {
     return "forkop_rule_" + as_string(section[".name"]);
 }
@@ -540,47 +470,11 @@ function section_priority_sets(section) {
     };
 }
 
-function section_source_ip_values(section) {
-    return section_rule_condition_csv(section, "source_ip_cidr", "subnets");
-}
-
-function section_excluded_source_ip_values(section) {
-    return section_rule_condition_csv(section, "excluded_source_ip_cidr", "subnets");
-}
-
-function section_has_fully_routed_ips(section) {
-    return length(list_option(section, "fully_routed_ips")) > 0;
-}
-
-function section_has_subnet_update_sources(section) {
-    return rule_config.has_community_subnet_list(connections.community_lists_value(section)) ||
-        option(section, "remote_subnet_lists", "") != "" ||
-        length(connections.rule_sets_with_subnets(section)) > 0 ||
-        option(section, "domain_ip_lists", "") != "";
-}
-
 function section_priority_plan(section) {
-    let action = section_priority_action(section);
-    if (action == "") return null;
-    let ports = section_rule_ports_csv(section);
-    let ip_values = section_rule_condition_csv(section, "ip_cidr", "subnets");
-    let dynamic = section_has_subnet_update_sources(section);
-    let has_ip = ip_values != "" || dynamic;
-    let fully = section_has_fully_routed_ips(section);
-    let port_only = ports != "" && !section_has_destination_matchers(section, ip_values);
-    if (!fully && !has_ip && !port_only) return null;
-    let rulesets = length(connections.rule_sets_with_subnets(section)) > 0;
-    let discord = bool_option(section, "community_subnets", true) && index(connections.community_lists(section), "discord") >= 0;
-    return {
-        action, ports, ip_values, fully, port_only, sets: section_priority_sets(section),
-        sources: section_source_ip_values(section),
-        excluded: section_excluded_source_ip_values(section),
-        plain: has_ip && ports == "",
-        scoped: has_ip && (ports != "" || rulesets),
-        transport: rulesets || discord,
-        projected: rulesets || length(list_option(section, "remote_subnet_lists")) > 0,
-        dynamic
-    };
+    let plan = policy.section_priority_inputs(section);
+    if (plan != null)
+        plan.sets = section_priority_sets(section);
+    return plan;
 }
 
 function nft_create_priority_chains(table) {
@@ -1550,14 +1444,6 @@ function restore_bridge_netfilter() {
     return save_bridge_netfilter_state(changes) && !length(keys(changes));
 }
 
-function filter_community_subnet_lists_value(value) {
-    return rule_config.filter_community_subnet_lists_value(value);
-}
-
-function signature_add_value(body, key, value) {
-    return body + "[" + as_string(key) + "]\n" + as_string(value) + "\n";
-}
-
 function signature_hash(body) {
     let path = trim(command_output_from_args([ "mktemp" ]));
     if (path == "")
@@ -1575,52 +1461,8 @@ function signature_hash(body) {
     return length(hash_line) >= 32 ? substr(hash_line, 0, 32) : "";
 }
 
-function nft_rule_signature_body(body, section) {
-    let section_name = as_string(section[".name"]);
-
-    if (section_name == "" || !bool_option(section, "enabled", true))
-        return body;
-
-    let action = option(section, "action", "");
-    body = signature_add_value(body, "rule." + section_name + ".action", action);
-    if (action == "dns") {
-        body = signature_add_value(body, "rule." + section_name + ".source_ip_cidr", section_rule_condition_csv(section, "source_ip_cidr", "subnets"));
-        let excluded_sources = section_rule_condition_csv(section, "excluded_source_ip_cidr", "subnets");
-        if (excluded_sources != "")
-            body = signature_add_value(body, "rule." + section_name + ".excluded_source_ip_cidr", excluded_sources);
-        body = signature_add_value(body, "rule." + section_name + ".source_aware_dns", connections.has_dns_matchers(section) ? "1" : "0");
-        body = signature_add_value(body, "rule." + section_name + ".fully_routed_ips", option(section, "fully_routed_ips", ""));
-        return body;
-    }
-    body = signature_add_value(body, "rule." + section_name + ".ip_cidr", section_rule_condition_csv(section, "ip_cidr", "subnets"));
-    body = signature_add_value(body, "rule." + section_name + ".source_ip_cidr", section_rule_condition_csv(section, "source_ip_cidr", "subnets"));
-    let excluded_sources = section_rule_condition_csv(section, "excluded_source_ip_cidr", "subnets");
-    if (excluded_sources != "")
-        body = signature_add_value(body, "rule." + section_name + ".excluded_source_ip_cidr", excluded_sources);
-    body = signature_add_value(body, "rule." + section_name + ".source_aware_dns", connections.has_dns_matchers(section) ? "1" : "0");
-    body = signature_add_value(body, "rule." + section_name + ".ports", section_rule_ports_csv(section));
-    body = signature_add_value(body, "rule." + section_name + ".fully_routed_ips", option(section, "fully_routed_ips", ""));
-    body = signature_add_value(body, "rule." + section_name + ".community_subnet_lists", filter_community_subnet_lists_value(connections.community_lists_value(section)));
-    body = signature_add_value(body, "rule." + section_name + ".remote_subnet_lists", option(section, "remote_subnet_lists", ""));
-    body = signature_add_value(body, "rule." + section_name + ".rule_set_with_subnets", connections.rule_sets_with_subnets_value(section));
-    body = signature_add_value(body, "rule." + section_name + ".domain_ip_lists", option(section, "domain_ip_lists", ""));
-
-    return body;
-}
-
 function nft_runtime_signature_from_settings_and_sections(settings, sections) {
-    let body = "";
-
-    body = signature_add_value(body, "runtime.ipv6_tproxy", IPV6_TPROXY_ENABLED ? "1" : "0");
-
-    body = signature_add_value(body, "settings.source_network_interfaces", option(settings, "source_network_interfaces", "br-lan"));
-    body = signature_add_value(body, "settings.exclude_ntp", bool_option(settings, "exclude_ntp", false) ? "1" : "0");
-    body = signature_add_value(body, "settings.disable_quic", bool_option(settings, "disable_quic", true) ? "1" : "0");
-
-    for (let section in sections)
-        body = nft_rule_signature_body(body, object_or_empty(section));
-
-    return signature_hash(body);
+    return signature_hash(policy.signature_body(settings, sections, IPV6_TPROXY_ENABLED));
 }
 
 function print_nft_runtime_signature_from_settings_and_sections(settings, sections) {
@@ -1836,33 +1678,12 @@ function source_aware_dns_values(sections, deferred_sections) {
             deferred_sections[as_string(section[".name"])])
             continue;
 
-        let action = section_action(section);
-
-        if (connections.has_dns_matchers(section)) {
-            for (let value in nft_csv_values(section_source_ip_values(section))) {
-                if (!seen[value]) {
-                    seen[value] = true;
-                    push(values, value);
-                }
-            }
-        }
-
-        if (connections.has_dns_matchers(section) || section_has_fully_routed_ips(section)) {
-            for (let value in nft_csv_values(section_excluded_source_ip_values(section))) {
-                if (!seen[value]) {
-                    seen[value] = true;
-                    push(values, value);
-                }
-            }
-        }
-
-        if (action == "bypass" || action == "dns") {
-            for (let value in list_option(section, "fully_routed_ips")) {
-                value = trim(as_string(value));
-                if (value != "" && !seen[value]) {
-                    seen[value] = true;
-                    push(values, value);
-                }
+        let inputs = policy.source_aware_dns_inputs(section);
+        for (let value in [ ...nft_csv_values(inputs.sources), ...nft_csv_values(inputs.excluded), ...inputs.fully ]) {
+            value = trim(as_string(value));
+            if (value != "" && !seen[value]) {
+                seen[value] = true;
+                push(values, value);
             }
         }
     }

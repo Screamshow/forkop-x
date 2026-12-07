@@ -234,6 +234,21 @@ assert(local.rules[0].domain_suffix[0] == "local.fixture.test", "local CRLF doma
 assert(length(local.rules[1].ip_cidr) == 2, "local IPv4 and IPv6 networks missing");
 ' "$COMBINED_OUTPUT"
 
+LOCAL_RULESET="$COMBINED_OUTPUT.rulesets/local_only-lists-ruleset.json"
+original_inode="$(stat -c '%i' "$LOCAL_RULESET")"
+generate "$WORK_DIR/combined.json" "$COMBINED_OUTPUT"
+[ "$(stat -c '%i' "$LOCAL_RULESET")" = "$original_inode" ] ||
+  fail "generator replaced a byte-identical local rule set"
+printf 'changed.fixture.test\n198.51.100.0/24\n' >"$WORK_DIR/local-list.txt"
+FORKOP_LIST_MATERIALIZATION_PREPARED=1 generate "$WORK_DIR/combined.json" "$COMBINED_OUTPUT"
+[ "$(stat -c '%i' "$LOCAL_RULESET")" = "$original_inode" ] &&
+  grep -Fq 'local.fixture.test' "$LOCAL_RULESET" ||
+  fail "generator reread a local list after its nft projection was prepared"
+generate "$WORK_DIR/combined.json" "$COMBINED_OUTPUT"
+[ "$(stat -c '%i' "$LOCAL_RULESET")" != "$original_inode" ] &&
+  grep -Fq 'changed.fixture.test' "$LOCAL_RULESET" ||
+  fail "generator failed to publish a changed local rule set"
+
 ABSENT_OUTPUT="$WORK_DIR/absent.generated.json"
 generate "$WORK_DIR/combined.json" "$ABSENT_OUTPUT"
 [ ! -e "$ABSENT_OUTPUT.rulesets/combined-lists-ruleset.json" ] ||

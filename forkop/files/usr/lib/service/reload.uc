@@ -88,7 +88,7 @@ function emit_reload_plan(previous, current, context) {
     if (changed.cron)
         needs.cron_refresh = true;
 
-    if (changed.list && context.has_list_update_sources)
+    if (changed.list)
         needs.list_update = true;
 
     // Rebuilding nftables recreates its dynamic sets empty. Community subnet

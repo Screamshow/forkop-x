@@ -78,6 +78,23 @@ if ucode -L "$LIB" "$LIB/components/updates.uc" runtime-list-cache-active; then
 fi
 cp "$WORK/full-manifest" "$WORK/generation/manifest.json"
 
+# An old manifest must match the complete old declaration before migration.
+# Once verified, a core-managed SRS edit keeps the materialized generation.
+printf 'forkop.alpha.community_lists=youtube\n' >>"$WORK/uci.state"
+legacy_list=$(signature legacy-list-update-signature)
+[ "$legacy_list" != "$initial_list" ] || fail 'legacy digest did not track the domain-only declaration'
+sed "s/$initial_list/$legacy_list/" "$WORK/full-manifest" >"$WORK/generation/manifest.json"
+printf 'tampered\n' >"$WORK/generation/source-1"
+if ucode -L "$LIB" "$LIB/components/updates.uc" runtime-list-cache-active; then
+  fail 'legacy generation was migrated without checking its source'
+fi
+! grep -q materialized_signature "$WORK/generation/manifest.json" || fail 'invalid legacy manifest was updated'
+printf 'a.example\n' >"$WORK/generation/source-1"
+ucode -L "$LIB" "$LIB/components/updates.uc" runtime-list-cache-active || fail 'matching legacy generation was rejected'
+grep -q materialized_signature "$WORK/generation/manifest.json" || fail 'verified generation identity was not migrated'
+sed -i '/forkop.alpha.community_lists=/d' "$WORK/uci.state"
+ucode -L "$LIB" "$LIB/components/updates.uc" runtime-list-cache-active || fail 'core-only list change invalidated the migrated generation'
+
 # An empty section must affect neither source preparation nor shared cron.
 write_section empty >>"$WORK/uci.state"
 [ "$(signature list-update-signature)" = "$initial_list" ] || fail 'empty section changed source identity'
@@ -87,15 +104,22 @@ write_section empty >>"$WORK/uci.state"
 write_section beta 'https://lists.test/a.txt' >>"$WORK/uci.state"
 prepare || fail 'adding section with cached source failed'
 grep -q 'a.example' "$WORK/rulesets/beta-remote-domains-ruleset.json" || fail 'new section not materialized'
+beta_stamp=$(stat -c '%i %z' "$WORK/rulesets/beta-remote-domains-ruleset.json")
 [ "$(signature cron-signature)" = "$initial_cron" ] || fail 'shared source changed cron'
 sed -i 's@a.txt https://lists.test/b.txt@a.txt@' "$WORK/uci.state"
 FORKOP_LIST_CHANGE_ROLLBACK_DIR="$WORK/rollback" prepare || fail 'list deletion failed'
 ! grep -q 'b.example' "$WORK/rulesets/alpha-remote-domains-ruleset.json" || fail 'removed domain survived'
 grep -q 'b.example' "$WORK/rollback/alpha-remote-domains-ruleset.json" || fail 'old list data unavailable for core rollback'
 test -s "$WORK/rollback/beta-remote-domains-ruleset.json" || fail 'unchanged list lost from rollback snapshot'
+[ "$(stat -c '%i %z' "$WORK/rulesets/beta-remote-domains-ruleset.json")" = "$beta_stamp" ] ||
+  fail 'editing a different list replaced the unchanged materialization'
 cp "$WORK/rollback/alpha-remote-domains-ruleset.json" "$WORK/rulesets/alpha-remote-domains-ruleset.json"
 FORKOP_LIST_CHANGE_ROLLBACK_DIR="$WORK/retry-rollback" ucode -L "$LIB" "$LIB/components/updates.uc" snapshot-list-files
 cmp "$WORK/rollback/alpha-remote-domains-ruleset.json" "$WORK/retry-rollback/alpha-remote-domains-ruleset.json" || fail 'retry did not snapshot the restored applied files'
+ucode -L "$LIB" "$LIB/components/updates.uc" restore-active-list-files || fail 'retry could not restore the staged generation before generating Xrust config'
+! grep -q 'b.example' "$WORK/rulesets/alpha-remote-domains-ruleset.json" || fail 'retry activated the previous instead of the committed generation'
+[ "$(stat -c '%i %z' "$WORK/rulesets/beta-remote-domains-ruleset.json")" = "$beta_stamp" ] ||
+  fail 'retry replaced an unchanged materialization'
 rm -rf "$WORK/retry-rollback"
 rm -rf "$WORK/rollback"
 sed -i '/forkop.alpha/d' "$WORK/uci.state"

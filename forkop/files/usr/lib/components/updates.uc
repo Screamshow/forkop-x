@@ -112,8 +112,12 @@ let routing_rulesets_module_value = null;
 let xrust_rulesets_module_value = null;
 let list_mirror_download_state = {};
 let list_ruleset_snapshot_dir = "";
+let list_ruleset_working_dir = TMP_RULESET_FOLDER;
+let list_ruleset_publication_started = false;
+let list_xrust_files_changed = false;
 let list_nft_candidate_file = "";
 let list_download_staging_dir = "";
+let list_download_cache_only = false;
 let list_download_cache = {};
 let list_download_metadata = [];
 let list_download_sequence = 0;
@@ -484,6 +488,18 @@ function current_list_update_signature() {
     ]));
 }
 
+function paired_list_update_signatures() {
+    let both = split(trim(command_output_from_args([
+        "ucode", "-L", LIB_DIR, STATE_UC, "list-update-signatures"
+    ])), "\n");
+    return length(both) == 2 ? { materialized: both[0], legacy: both[1] } : {};
+}
+
+function legacy_list_update_signature(expected) {
+    let both = paired_list_update_signatures();
+    return both.materialized == expected ? as_string(both.legacy) : "";
+}
+
 function persistent_list_cache_manifest() {
     let manifest = read_json_file(PERSISTENT_LIST_CACHE_MANIFEST);
     return type(manifest) == "object" ? manifest : null;
@@ -596,22 +612,20 @@ function list_preflight_entries(sections) {
     for (let section in sections) {
         if (!bool_option(section, "enabled", true))
             continue;
-        for (let service in connections.community_lists(section))
+        let sources = connections.materialized_list_sources(section);
+        for (let service in sources.community_lists)
             for (let url in array_or_empty(BUILTIN_SUBNET_URLS[as_string(service)]))
                 list_preflight_add(entries, seen, url, "plain");
-        for (let reference in list_option_values(section, "domain_ip_lists"))
+        for (let reference in sources.domain_ip_lists)
             if (match(reference, /^https?:\/\//) != null)
                 list_preflight_add(entries, seen, reference, "plain");
-        for (let url in list_option_values(section, "remote_domain_lists")) {
-            let extension = xrust_rulesets_module().file_extension(url);
-            if (extension != "json" && extension != "srs")
-                list_preflight_add(entries, seen, url, "plain");
-        }
-        for (let url in list_option_values(section, "remote_subnet_lists")) {
+        for (let url in sources.remote_domain_lists)
+            list_preflight_add(entries, seen, url, "plain");
+        for (let url in sources.remote_subnet_lists) {
             let extension = xrust_rulesets_module().file_extension(url);
             list_preflight_add(entries, seen, url, extension == "json" || extension == "srs" ? extension : "plain");
         }
-        for (let reference in connections.rule_sets_with_subnets(section)) {
+        for (let reference in sources.rule_set_with_subnets) {
             if (match(reference, /^https?:\/\//) == null)
                 continue;
             let extension = xrust_rulesets_module().file_extension(reference);
@@ -656,13 +670,32 @@ function generation_file_valid(root, entry) {
     return { valid: true, bytes: int(object_or_empty(stat).size || 0) };
 }
 
-function list_generation_validation(root, expected_signature) {
+function materialized_list_signature(manifest) {
+    return as_string(manifest.materialized_signature || manifest.signature);
+}
+
+function record_materialized_list_signature(root, manifest) {
+    let path = root + "/manifest.json";
+    let temporary = trim(command_output_from_args([ "mktemp", path + ".XXXXXX" ]));
+    if (temporary != "" && common.write_private_json_file(temporary, manifest) != null && fs.rename(temporary, path))
+        return true;
+    remove_file(temporary);
+    return false;
+}
+
+function list_generation_validation(root, expected_signature, allow_legacy) {
     let manifest = read_json_file(root + "/manifest.json");
     if (manifest == null || as_string(manifest.format) != PERSISTENT_LIST_CACHE_FORMAT)
         return { valid: false, reason: "generation manifest is missing, invalid, or incompatible", key: "manifest" };
     if (match(as_string(manifest.generation), /^gen-[A-Za-z0-9_.-]+$/) == null)
         return { valid: false, reason: "generation identity is invalid", key: "generation" };
-    if (expected_signature == "" || as_string(manifest.signature) != expected_signature)
+    let migrate_signature = expected_signature != "" &&
+        materialized_list_signature(manifest) != expected_signature &&
+        allow_legacy && manifest.materialized_signature == null &&
+        as_string(manifest.signature) != "" &&
+        as_string(manifest.signature) == legacy_list_update_signature(expected_signature);
+    if (expected_signature == "" ||
+        (materialized_list_signature(manifest) != expected_signature && !migrate_signature))
         return { valid: false, reason: "generation signature is stale for the current list configuration", key: "signature" };
     if (type(manifest.files) != "array")
         return { valid: false, reason: "generation file list is invalid", key: "files" };
@@ -685,6 +718,13 @@ function list_generation_validation(root, expected_signature) {
         if (as_string(entry.kind) == "source") sources++;
         if (as_string(entry.kind) == "ruleset") rulesets++;
     }
+    if (migrate_signature) {
+        // Keep the old digest for older readers. Only record the narrower
+        // identity after the exact old configuration and all files matched.
+        manifest.materialized_signature = expected_signature;
+        if (!record_materialized_list_signature(root, manifest))
+            log_message("Could not save the updated list cache identity; existing cache was retained", "warn");
+    }
     return { valid: true, root, manifest, signature: expected_signature, source_count: sources, file_count: rulesets, total_bytes: bytes };
 }
 
@@ -697,7 +737,7 @@ function list_generation_manifest_content_equal(left, right) {
     right = object_or_empty(right);
     let left_files = type(left.files) == "array" ? left.files : [];
     let right_files = type(right.files) == "array" ? right.files : [];
-    if (as_string(left.signature) != as_string(right.signature) || length(left_files) != length(right_files))
+    if (materialized_list_signature(left) != materialized_list_signature(right) || length(left_files) != length(right_files))
         return false;
 
     let right_by_name = {};
@@ -776,6 +816,8 @@ function legacy_v1_list_cache_validation(root, expected_signature) {
 function migrate_legacy_v1_persistent_list_cache() {
     let signature = current_list_update_signature();
     let legacy = legacy_v1_list_cache_validation(PERSISTENT_LIST_CACHE_DIR, signature);
+    if (!legacy.valid && legacy.key == "legacy-signature")
+        legacy = legacy_v1_list_cache_validation(PERSISTENT_LIST_CACHE_DIR, legacy_list_update_signature(signature));
     if (!legacy.valid)
         return false;
 
@@ -796,9 +838,11 @@ function migrate_legacy_v1_persistent_list_cache() {
     let manifest = {
         format: PERSISTENT_LIST_CACHE_FORMAT,
         generation: generation_identity(signature),
-        signature,
+        signature: legacy.signature,
         files: legacy.files
     };
+    if (signature != legacy.signature)
+        manifest.materialized_signature = signature;
     if (!write_file(stage + "/manifest.json", json_text(manifest)) ||
         !list_generation_validation(stage, signature).valid) {
         command_success_from_args([ "rm", "-rf", stage ]);
@@ -828,13 +872,13 @@ function migrate_legacy_v1_persistent_list_cache() {
 function recover_list_generation_transaction(root, signature) {
     let stage = root + ".stage";
     let previous = root + ".previous";
-    let active = list_generation_validation(root, signature);
+    let active = list_generation_validation(root, signature, true);
 
     // A stage has no publication marker, so it is never a recovery source.
     // If active is corrupt, only a fully validated previous generation may
     // replace it. This also handles interruption after active -> previous.
     if (!active.valid && file_exists_value(previous)) {
-        let old = list_generation_validation(previous, signature);
+        let old = list_generation_validation(previous, signature, true);
         if (old.valid) {
             if (file_exists_value(root))
                 command_success_from_args([ "rm", "-rf", root ]);
@@ -912,6 +956,8 @@ function restore_list_ruleset_files(validation) {
         let target = TMP_RULESET_FOLDER + "/" + name;
         let temporary = target + ".restore." + as_string(now_seconds());
         keep[name] = true;
+        if (fs.lstat(target)?.type == "file" && file_md5(target) == as_string(entry.md5))
+            continue;
         remove_file(temporary);
         if (!cache_copy_file(validation.root + "/" + name, temporary) ||
             file_md5(temporary) != as_string(entry.md5) || !fs.rename(temporary, target)) {
@@ -928,7 +974,7 @@ function restore_list_ruleset_files(validation) {
     return true;
 }
 
-function restore_persistent_list_cache(runtime, signature) {
+function restore_persistent_list_cache(runtime, signature, materialize) {
     signature = signature ?? current_list_update_signature();
     runtime = runtime ?? recover_list_generation_transaction(RUNTIME_LIST_GENERATION_DIR, signature);
     // A successful RAM-only update is newer than the flash cache. Preserve it
@@ -959,7 +1005,8 @@ function restore_persistent_list_cache(runtime, signature) {
         return false;
     }
 
-    if (!restore_list_ruleset_files(validation) || !activate_persistent_list_generation(validation))
+    if ((materialize !== false && !restore_list_ruleset_files(validation)) ||
+        !activate_persistent_list_generation(validation))
         return false;
     list_cache_log_once(
         "restored-" + as_string(validation.signature) + "-" + as_string(validation.total_bytes),
@@ -969,6 +1016,14 @@ function restore_persistent_list_cache(runtime, signature) {
         "info"
     );
     return { ...validation, root: RUNTIME_LIST_GENERATION_DIR };
+}
+
+function restore_active_list_files() {
+    let signature = current_list_update_signature();
+    let runtime = recover_list_generation_transaction(RUNTIME_LIST_GENERATION_DIR, signature);
+    if (runtime.valid)
+        return restore_list_ruleset_files(runtime);
+    return !!restore_persistent_list_cache(runtime, signature);
 }
 
 function invalidate_persistent_list_cache(preserve_runtime) {
@@ -995,7 +1050,7 @@ function runtime_list_generation_has_capacity(required) {
     return required >= 0 && available >= required + LIST_DOWNLOAD_MIN_FREE_BYTES;
 }
 
-function commit_runtime_list_generation(signature) {
+function commit_runtime_list_generation(signature, legacy_signature) {
     signature = as_string(signature);
     runtime_generation_commit_changed = false;
     if (signature == "")
@@ -1034,7 +1089,10 @@ function commit_runtime_list_generation(signature) {
         let stat = fs.stat(target);
         push(files, { name, kind: "source", url: as_string(source.url), source_format: as_string(source.format), size: int(object_or_empty(stat).size || 0), md5: file_md5(target) });
     }
-    let manifest = { format: PERSISTENT_LIST_CACHE_FORMAT, generation: generation_identity(signature), signature, files };
+    let manifest = { format: PERSISTENT_LIST_CACHE_FORMAT, generation: generation_identity(signature),
+        signature: legacy_signature || signature, files };
+    if (manifest.signature != signature)
+        manifest.materialized_signature = signature;
     if (generation_phase_failed("runtime-manifest-write") || !write_file(stage + "/manifest.json", json_text(manifest)) ||
         generation_phase_failed("runtime-validate")) {
         command_success_from_args([ "rm", "-rf", stage ]);
@@ -2865,6 +2923,8 @@ function download_to_file(url, filepath, proxy_address) {
     let staged = as_string(list_download_cache[as_string(url)]);
     if (staged != "")
         return copy_file(staged, filepath);
+    if (list_download_cache_only)
+        return false;
     return download_to_file_network(url, filepath, proxy_address);
 }
 
@@ -3001,22 +3061,22 @@ function ruleset_module_success(args) {
 }
 
 function domain_ip_list_ruleset_path(section) {
-    return TMP_RULESET_FOLDER + "/" + routing_rulesets_module().ruleset_tag(section_name(section), "lists", "") + ".json";
+    return list_ruleset_working_dir + "/" + routing_rulesets_module().ruleset_tag(section_name(section), "lists", "") + ".json";
 }
 
 function remote_ruleset_path(section, kind) {
-    return TMP_RULESET_FOLDER + "/" + routing_rulesets_module().ruleset_tag(section_name(section), "remote", kind) + ".json";
+    return list_ruleset_working_dir + "/" + routing_rulesets_module().ruleset_tag(section_name(section), "remote", kind) + ".json";
 }
 
 function reset_domain_ip_list_ruleset(section) {
     let path = domain_ip_list_ruleset_path(section);
-    ensure_dir(TMP_RULESET_FOLDER);
+    ensure_dir(list_ruleset_working_dir);
     remove_file(path);
     return ruleset_module_success([ "create-source", path ]);
 }
 
 function ensure_ruleset_source(path) {
-    ensure_dir(TMP_RULESET_FOLDER);
+    ensure_dir(list_ruleset_working_dir);
     if (file_exists_value(path))
         return true;
     return ruleset_module_success([ "create-source", path ]);
@@ -3143,18 +3203,14 @@ function rebuild_domain_ip_lists_from_rule(section, settings) {
 function import_builtin_subnets_from_rule(section, settings) {
     if (!bool_option(section, "enabled", true))
         return true;
-    if (option(section, "action", "") == "dns")
-        return true;
-    if (length(connections.community_lists(section)) == 0)
+    let services = connections.materialized_list_sources(section).community_lists;
+    if (length(services) == 0)
         return true;
 
     let ok = true;
     let materialized = { version: 3, rules: [] };
-    let materialized_path = TMP_RULESET_FOLDER + "/" + section_name(section) + "-community-subnets-lists-ruleset.json";
-    for (let service in connections.community_lists(section)) {
-        if (!xrust_rulesets_module().is_community(service))
-            continue;
-
+    let materialized_path = list_ruleset_working_dir + "/" + section_name(section) + "-community-subnets-lists-ruleset.json";
+    for (let service in services) {
         let urls = BUILTIN_SUBNET_URLS[as_string(service)];
         if (type(urls) != "array")
             continue;
@@ -3330,7 +3386,7 @@ function import_domains_from_remote_domain_lists(section, settings) {
     if (!bool_option(section, "enabled", true))
         return true;
 
-    let references = list_option_values(section, "remote_domain_lists");
+    let references = connections.legacy_remote_domain_lists(section);
     if (length(references) == 0)
         return true;
 
@@ -3338,12 +3394,6 @@ function import_domains_from_remote_domain_lists(section, settings) {
     let ok = true;
     for (let url in references) {
         log_message("Importing domains from " + safe_remote_source_identity(url, section_name(section)), "info");
-        let extension = xrust_rulesets_module().file_extension(url);
-        log_message("Detected file extension: '" + extension + "'", "debug");
-        if (extension == "json" || extension == "srs") {
-            log_message("No update needed - Xrust manages updates automatically.", "info");
-            continue;
-        }
         log_message("Import domains from a remote plain-text list", "info");
         if (!import_domains_from_remote_plain_file(url, section, settings))
             ok = false;
@@ -3500,15 +3550,12 @@ function begin_list_ruleset_snapshot() {
 }
 
 function begin_list_nft_candidate() {
-    list_nft_candidate_file = temp_path();
-    if (list_nft_candidate_file == "")
+    let output = as_string(getenv("FORKOP_PREPARED_LIST_NFT_FILE"));
+    if (output != "" && fs.lstat(output) != null && !fs.unlink(output))
         return false;
-    remove_file(list_nft_candidate_file);
-    if (!write_file(list_nft_candidate_file, "")) {
-        list_nft_candidate_file = "";
-        return false;
-    }
-    return true;
+    list_nft_candidate_file = output == "" ? temp_path() :
+        trim(command_output_from_args([ "mktemp", output + ".XXXXXX" ]));
+    return list_nft_candidate_file != "";
 }
 
 function discard_list_nft_candidate() {
@@ -3518,74 +3565,64 @@ function discard_list_nft_candidate() {
     list_nft_candidate_file = "";
 }
 
+function publish_prepared_list_nft() {
+    let path = as_string(getenv("FORKOP_PREPARED_LIST_NFT_FILE"));
+    if (path == "")
+        return true;
+    if (!fs.rename(list_nft_candidate_file, path))
+        return false;
+    list_nft_candidate_file = "";
+    return true;
+}
+
+function apply_prepared_list_nft(path) {
+    let batch = as_string(getenv("FORKOP_NFT_BATCH_FILE"));
+    if (batch == "" || !path || path == batch)
+        return false;
+    let before = fs.lstat(batch);
+    let prepared = fs.lstat(path);
+    if (before?.type != "file" || prepared?.type != "file")
+        return false;
+    if (prepared.size == 0)
+        return true;
+    // Both files belong to the owning reload. Append after its table and
+    // sets have been created in the candidate, then validate the full batch.
+    return command_status(command_from_args([ "cat", path ]) + " >>" + shell_quote(batch) + " 2>/dev/null") == 0 &&
+        fs.stat(batch)?.size == before.size + prepared.size;
+}
+
+function materialized_list_files_equal(left, right) {
+    let left_stat = fs.lstat(left);
+    let right_stat = fs.lstat(right);
+    return left_stat?.type == "file" && right_stat?.type == "file" &&
+        left_stat.size == right_stat.size && command_success_from_args([ "cmp", "-s", left, right ]);
+}
+
 function finish_list_ruleset_snapshot(commit) {
     if (list_ruleset_snapshot_dir == "")
         return false;
 
     if (!commit) {
-        if (!common.restore_directory_snapshot(list_ruleset_snapshot_dir, TMP_RULESET_FOLDER))
+        if (!list_ruleset_publication_started)
+            command_success_from_args([ "rm", "-rf", list_ruleset_snapshot_dir ]);
+        else if (!common.restore_directory_snapshot(list_ruleset_snapshot_dir, TMP_RULESET_FOLDER))
             log_message("Could not restore the previous materialized lists; retained snapshot: " + list_ruleset_snapshot_dir, "error");
         list_ruleset_snapshot_dir = "";
         return false;
     }
 
-    let xrust_changed = false;
     // A source edit is prepared inside lifecycle's transaction. Keep its
     // existing snapshot until the core and nft policy have both committed,
     // so a hot-reload rollback can still read the exact old list contents.
     let retain = as_string(getenv("FORKOP_LIST_CHANGE_ROLLBACK_DIR") || "") == list_ruleset_snapshot_dir;
-    let seen = {};
-    for (let backup in fs.glob(list_ruleset_snapshot_dir + "/*")) {
-        let name = substr(backup, length(list_ruleset_snapshot_dir) + 1);
-        let current = TMP_RULESET_FOLDER + "/" + name;
-        seen[name] = true;
-        if (file_md5(backup) != "" && file_md5(backup) == file_md5(current)) {
-            // Preserve both bytes and metadata when a checked source produced
-            // exactly the same materialized rule set.
-            if (retain)
-                cache_copy_file(backup, current);
-            else
-                fs.rename(backup, current);
-        }
-        else if (match(name, /-(lists|remote-domains)-ruleset\.json$/) != null)
-            xrust_changed = true;
-    }
-    for (let current in fs.glob(TMP_RULESET_FOLDER + "/*")) {
-        let name = substr(current, length(TMP_RULESET_FOLDER) + 1);
-        if (!seen[name] && match(name, /-(lists|remote-domains)-ruleset\.json$/) != null)
-            xrust_changed = true;
-    }
 
     if (!retain)
         command_success_from_args([ "rm", "-rf", list_ruleset_snapshot_dir ]);
     list_ruleset_snapshot_dir = "";
-    return xrust_changed;
-}
-
-function reset_remote_plain_rulesets(sections) {
-    for (let section in sections) {
-        if (!bool_option(section, "enabled", true))
-            continue;
-
-        for (let url in list_option_values(section, "remote_domain_lists")) {
-            let extension = xrust_rulesets_module().file_extension(url);
-            if (extension != "json" && extension != "srs") {
-                remove_file(remote_ruleset_path(section, "domains"));
-                break;
-            }
-        }
-        for (let url in list_option_values(section, "remote_subnet_lists")) {
-            let extension = xrust_rulesets_module().file_extension(url);
-            if (extension != "json" && extension != "srs") {
-                remove_file(remote_ruleset_path(section, "subnets"));
-                break;
-            }
-        }
-    }
+    return list_xrust_files_changed;
 }
 
 function rebuild_list_composition(sections, settings) {
-    reset_remote_plain_rulesets(sections);
     let ok = true;
     for (let importer in [ rebuild_domain_ip_lists_from_rule, import_builtin_subnets_from_rule,
         import_domains_from_remote_domain_lists, import_subnets_from_remote_subnet_lists, import_rule_sets_with_subnets_from_rule ])
@@ -3595,19 +3632,67 @@ function rebuild_list_composition(sections, settings) {
     return ok;
 }
 
+function prepare_materialized_lists(sections, settings) {
+    let stage = trim(command_output_from_args([ "mktemp", "-d" ]));
+    if (stage == "")
+        return false;
+    list_ruleset_working_dir = stage;
+    let ok = rebuild_list_composition(sections, settings);
+    list_ruleset_working_dir = TMP_RULESET_FOLDER;
+    if (!ok) {
+        command_success_from_args([ "rm", "-rf", stage ]);
+        return false;
+    }
+    return stage;
+}
+
+function publish_materialized_lists(stage) {
+    if (!ensure_dir(TMP_RULESET_FOLDER))
+        return false;
+    let keep = {};
+    for (let path in fs.glob(stage + "/*")) {
+        let name = substr(path, length(stage) + 1);
+        if (!managed_list_ruleset_name(name))
+            return false;
+        let current = TMP_RULESET_FOLDER + "/" + name;
+        keep[name] = true;
+        if (!materialized_list_files_equal(path, current)) {
+            list_ruleset_publication_started = true;
+            if (!common.copy_private_file_atomic(path, current))
+                return false;
+            if (match(name, /-(lists|remote-domains)-ruleset\.json$/) != null)
+                list_xrust_files_changed = true;
+        }
+    }
+    for (let path in fs.glob(TMP_RULESET_FOLDER + "/*")) {
+        let name = substr(path, length(TMP_RULESET_FOLDER) + 1);
+        if (managed_list_ruleset_name(name) && !keep[name]) {
+            list_ruleset_publication_started = true;
+            if (!fs.unlink(path))
+                return false;
+            if (match(name, /-(lists|remote-domains)-ruleset\.json$/) != null)
+                list_xrust_files_changed = true;
+        }
+    }
+    return true;
+}
+
 function apply_persistent_list_cache() {
     // The runtime generation is authoritative for this boot, including a
     // successful RAM-only update.  Reloads must rebuild from it locally and
     // never replace it with an older flash generation.
     let signature = current_list_update_signature();
     let runtime = recover_list_generation_transaction(RUNTIME_LIST_GENERATION_DIR, signature);
-    let generation = runtime.valid ?
-        (restore_list_ruleset_files(runtime) ? runtime : null) :
-        restore_persistent_list_cache(runtime, signature);
+    let generation = runtime.valid ? runtime : restore_persistent_list_cache(runtime, signature, false);
     if (!generation)
         return false;
     load_persistent_list_sources(generation);
-    let ok = rebuild_list_composition(uci_sections("section"), uci_settings());
+    list_download_cache_only = true;
+    let stage = prepare_materialized_lists(uci_sections("section"), uci_settings());
+    let ok = stage != false && publish_materialized_lists(stage);
+    if (stage != false)
+        command_success_from_args([ "rm", "-rf", stage ]);
+    list_download_cache_only = false;
     list_download_cache = {};
     list_download_metadata = [];
     return ok;
@@ -3745,7 +3830,8 @@ function list_update(reuse_sources, scheduled) {
         }
     }
     list_mirror_download_state = {};
-    list_update_signature_at_start = current_list_update_signature();
+    let signatures = paired_list_update_signatures();
+    list_update_signature_at_start = as_string(signatures.materialized);
     if (list_update_signature_at_start == "")
         finish_list_update(1, false);
     let proxy_address = service_proxy_address(settings, "lists");
@@ -3763,19 +3849,19 @@ function list_update(reuse_sources, scheduled) {
         log_message("Could not prepare the nftables candidate batch; aborting the list transaction", "error");
         finish_list_update(1, false);
     }
-    // Reconstruct the current composition, including removal of the last
-    // list or section. The snapshot restores the old files on preparation
-    // failure; unrelated old materializations must not enter the new manifest.
-    if (reuse_sources)
-        for (let path in fs.glob(TMP_RULESET_FOLDER + "/*"))
-            if (managed_list_ruleset_name(substr(path, length(TMP_RULESET_FOLDER) + 1)))
-                remove_file(path);
-    let ok = rebuild_list_composition(sections, settings);
+    // Reconstruct the complete composition away from the applied paths.
+    // Identical files retain their inode and ctime so Xrust can reuse them.
+    let stage = prepare_materialized_lists(sections, settings);
+    let ok = stage != false;
 
     if (current_list_update_signature() != list_update_signature_at_start) {
         log_message("List sources changed during the update; discarding the stale generation", "warn");
         ok = false;
     }
+    if (ok)
+        ok = publish_materialized_lists(stage);
+    if (stage != false)
+        command_success_from_args([ "rm", "-rf", stage ]);
 
     // A configuration edit reuses cached bytes; it is not a periodic refresh
     // and must not postpone the next scheduled check of those sources.
@@ -3784,11 +3870,13 @@ function list_update(reuse_sources, scheduled) {
             trim(file_first_line_value(LIST_UPDATE_STATE_FILE)) || "0")
         : now_seconds();
     let generation = ok ? with_file_lock(LIST_CACHE_LOCK_FILE, () => {
-        let runtime = commit_runtime_list_generation(list_update_signature_at_start);
+        let runtime = commit_runtime_list_generation(list_update_signature_at_start, signatures.legacy);
         return runtime ? { persisted: persist_list_cache(completed_at, runtime) } : null;
     }) : null;
     if (generation == null)
         ok = false;
+    if (ok && !publish_prepared_list_nft())
+        log_message("Could not retain the prepared subnet rules for this reload; the verified cache remains available", "warn");
     let generation_changed = ok && runtime_generation_commit_changed;
     let cache_persisted = ok && generation.persisted;
     if (ok) {
@@ -4450,6 +4538,8 @@ else if (mode == "safe-remote-source-identity")
     print(safe_remote_source_identity(ARGV[1], ARGV[2]), "\n");
 else if (mode == "restore-list-cache")
     exit(with_file_lock(LIST_CACHE_LOCK_FILE, restore_persistent_list_cache) ? 0 : 1);
+else if (mode == "restore-active-list-files")
+    exit(with_file_lock(LIST_CACHE_LOCK_FILE, restore_active_list_files) ? 0 : 1);
 else if (mode == "list-cache-valid")
     exit(with_file_lock(LIST_CACHE_LOCK_FILE, persistent_list_cache_valid) ? 0 : 1);
 else if (mode == "list-cache-capacity")
@@ -4466,6 +4556,8 @@ else if (mode == "download-list-file")
     exit(download_to_file_network(ARGV[1], ARGV[2], ARGV[3]) ? 0 : 1);
 else if (mode == "apply-list-cache")
     exit(with_file_lock(LIST_CACHE_LOCK_FILE, apply_persistent_list_cache) ? 0 : 1);
+else if (mode == "apply-prepared-list-nft")
+    exit(apply_prepared_list_nft(ARGV[1]) ? 0 : 1);
 else if (mode == "invalidate-list-cache")
     exit(with_file_lock(LIST_CACHE_LOCK_FILE, () => invalidate_persistent_list_cache(ARGV[1] == "preserve-runtime")) ? 0 : 1);
 else if (mode == "stop-list-update")
