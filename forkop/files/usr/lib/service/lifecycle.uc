@@ -740,14 +740,16 @@ function applied_xrust_config_path(fallback) {
     return split(as_string(fs.readfile(xrust.APPLIED_CONFIG_PATH_FILE) || ""), "\n")[0] || fallback;
 }
 
-function singbox_init_config() {
-    let result = module_capture(SINGBOX_UC, [
+function singbox_init_config(list_materialization_prepared) {
+    let result = command_capture(command_env({
+        FORKOP_LIST_MATERIALIZATION_PREPARED: list_materialization_prepared ? "1" : "0"
+    }) + " " + module_command(SINGBOX_UC, [
         "init-config",
         as_string(nft_populate_enabled),
         subscription_caches_prepared,
         subscription_runtime_no_refresh,
         subscription_deferred_sections
-    ]);
+    ]));
     if (result.status == 0) {
         subscription_deferred_sections = trim(result.output);
         subscription_caches_prepared = "1";
@@ -755,15 +757,17 @@ function singbox_init_config() {
     return result.status;
 }
 
-function singbox_prepare_config_stage(stage_path) {
-    let result = module_capture(SINGBOX_UC, [
+function singbox_prepare_config_stage(stage_path, list_materialization_prepared) {
+    let result = command_capture(command_env({
+        FORKOP_LIST_MATERIALIZATION_PREPARED: list_materialization_prepared ? "1" : "0"
+    }) + " " + module_command(SINGBOX_UC, [
         "prepare-config-stage",
         "0",
         subscription_caches_prepared,
         subscription_runtime_no_refresh,
         subscription_deferred_sections,
         stage_path
-    ]);
+    ]));
     if (result.status == 0) {
         subscription_deferred_sections = trim(result.output);
         subscription_caches_prepared = "1";
@@ -1017,16 +1021,17 @@ function start_main() {
         return start_phase_failed("sing-box-service-configure", status);
     }
 
-    // The generator rebuilds local file references. Re-apply the complete
-    // cached generation to both rule-set files and the freshly-created nft
-    // table before sing-box validates/starts. A corrupt cache is fatal here;
-    // silently starting with a partial routing policy is less safe.
-    if (has_list_sources && (module_success(UPDATES_UC, [ "runtime-list-cache-active" ]) ||
-        module_success(UPDATES_UC, [ "list-cache-valid" ]))) {
-        status = module_status(UPDATES_UC, [ "apply-list-cache" ]);
+    // Downloaded lists require a complete generation. Local-only nft
+    // projections can be prepared from the local files even on a clean boot.
+    let materialize_lists = has_list_sources
+        ? module_success(UPDATES_UC, [ "runtime-list-cache-active" ]) ||
+            module_success(UPDATES_UC, [ "list-cache-valid" ])
+        : module_success(STATE_UC, [ "has-nft-list-update-sources" ]);
+    if (materialize_lists) {
+        status = module_status(UPDATES_UC, [ "apply-list-cache", has_list_sources ? "" : "local-only" ]);
         if (status != 0) {
             nft_candidate_finish(false);
-            log_message("Persistent list cache could not be applied. Aborted.", "fatal");
+            log_message("Configured list data could not be applied. Aborted.", "fatal");
             return start_phase_failed("active-list-generation", status);
         }
     }
@@ -1040,7 +1045,7 @@ function start_main() {
         return start_phase_failed("nft-candidate-apply", 1);
     }
 
-    status = singbox_init_config();
+    status = singbox_init_config(materialize_lists);
     if (status == runtime_constants.PROVIDER_DNS_UNAVAILABLE) {
         clear_start_failure();
         return status;
@@ -1303,6 +1308,7 @@ function finish_list_change_files(restore) {
     let path = list_change_rollback_dir;
     if (path == "")
         return true;
+    remove_file(path + ".nft");
     if (restore && fs.stat(path) != null) {
         if (!common.restore_directory_snapshot(path, TMP_RULESET_FOLDER)) {
             log_message("Could not restore the previous materialized lists; retaining their rollback snapshot", "error");
@@ -2013,6 +2019,7 @@ function reload(reason, cold_restart) {
     else if (reason == "list-content") {
         plan.has_work = 1;
         plan.needs_nft_rebuild = 1;
+        plan.needs_sing_box_reload = 1;
         plan.needs_list_update = 0;
         plan.changed_list = 0;
     }
@@ -2043,16 +2050,24 @@ function reload(reason, cold_restart) {
     if (actions != "")
         log_message("Applying reload changes: " + actions, "info");
 
-    // Prepare the complete new composition under this reload's lock while
-    // the old runtime serves traffic. Reuse sources by URL, even across
-    // sections; fetch only missing data. The worker publishes no live nft
-    // policy and requests no second reload in prepare-only mode.
+    // Prepare the materialized list generation while the old runtime serves.
+    // Lists owned entirely by the Xrust cache are handled by config staging.
+    let prepared_list_nft = "";
     if (plan.changed_list == 1) {
         list_change_rollback_dir = RELOAD_STATE_SNAPSHOT_FILE + ".lists";
+        // Even with the same nft declarations, preparation can repair a
+        // missing subnet source with different bytes. Replay such sources.
+        if (nft_list_update_sources == 1)
+            plan.needs_nft_rebuild = 1;
+        if (plan.needs_nft_rebuild == 1) {
+            prepared_list_nft = list_change_rollback_dir + ".nft";
+            remove_file(prepared_list_nft);
+        }
         status = module_status_with_env(UPDATES_UC, [ "prepare-list-change" ], {
             FORKOP_LIST_UPDATE_PREPARE_ONLY: "1",
             FORKOP_MANUAL_RESTART_LOCK_HELD: "1",
-            FORKOP_LIST_CHANGE_ROLLBACK_DIR: list_change_rollback_dir
+            FORKOP_LIST_CHANGE_ROLLBACK_DIR: list_change_rollback_dir,
+            FORKOP_PREPARED_LIST_NFT_FILE: prepared_list_nft
         });
         if (status != 0)
             return abort_reload(status, false);
@@ -2061,21 +2076,27 @@ function reload(reason, cold_restart) {
         reason = "list-content";
         plan.changed_list = 0;
         plan.needs_list_update = 0;
-        plan.needs_nft_rebuild = 1;
         plan.needs_sing_box_reload = 1;
     }
-
-    // A committed generation may be retried after an earlier apply failed.
-    // The restored live files still belong to the previous policy; preserve
-    // them again before apply-list-cache replaces them on this attempt.
-    if (reason == "list-content" && list_change_rollback_dir == "") {
+    else if (reason == "list-content" || (plan.needs_nft_rebuild == 1 && nft_list_update_sources == 1)) {
+        // Snapshot the applied files first. Both Xrust and nft must consume
+        // the same materialized lists, including on an offline retry.
         list_change_rollback_dir = RELOAD_STATE_SNAPSHOT_FILE + ".lists";
+        prepared_list_nft = list_change_rollback_dir + ".nft";
         status = module_status_with_env(UPDATES_UC, [ "snapshot-list-files" ], {
             FORKOP_LIST_CHANGE_ROLLBACK_DIR: list_change_rollback_dir
         });
         if (status != 0)
             return abort_reload(status, false);
+        let prepared = command_capture(command_env({
+            FORKOP_PREPARED_LIST_NFT_FILE: prepared_list_nft
+        }) + " " + module_command(UPDATES_UC, [ "prepare-cached-list-nft" ]));
+        if (prepared.status != 0)
+            return abort_reload(prepared.status, false);
+        if (trim(prepared.output) == "changed")
+            plan.needs_sing_box_reload = 1;
     }
+    let list_materialization_prepared = list_change_rollback_dir != "";
 
     // A staged config and a checked nft batch must both exist before the
     // first live transition. The old sing-box process keeps its in-memory
@@ -2097,7 +2118,7 @@ function reload(reason, cold_restart) {
         staged_singbox_backup = trim(command_output_from_args([ "mktemp" ]));
         if (staged_singbox_config == "" || staged_singbox_backup == "")
             return abort_reload(1, false, staged_singbox_config, staged_singbox_backup);
-        status = singbox_prepare_config_stage(staged_singbox_config);
+        status = singbox_prepare_config_stage(staged_singbox_config, list_materialization_prepared);
         if (status != 0)
             return abort_reload(status, false, staged_singbox_config, staged_singbox_backup);
         if (!moving_config) {
@@ -2127,16 +2148,12 @@ function reload(reason, cold_restart) {
             nft_candidate_finish(false);
             return abort_reload(status, runtime_changed, staged_singbox_config, staged_singbox_backup);
         }
-        // Every rebuilt table must replay the active downloaded subnet generation.
-        // Cold restart forces rebuilding after the planner compared signatures.
-        // Replay stays synchronous and offline; failure preserves the live table.
-        if (nft_list_update_sources == 1 || reason == "list-content") {
-            status = module_status(UPDATES_UC, [ "apply-list-cache" ]);
-            if (status != 0) {
-                nft_candidate_finish(false);
-                log_message("Active list generation could not be restored after nft rebuild. Aborted to preserve fail-safe policy.", "fatal");
-                return abort_reload(status, runtime_changed, staged_singbox_config, staged_singbox_backup);
-            }
+        // These commands were prepared before creating the core config.
+        // A missing fragment must not cause another read of the sources.
+        if (prepared_list_nft != "" && !module_success(UPDATES_UC, [ "apply-prepared-list-nft", prepared_list_nft ])) {
+            nft_candidate_finish(false);
+            log_message("Prepared list rules could not be appended to the nftables candidate", "fatal");
+            return abort_reload(1, runtime_changed, staged_singbox_config, staged_singbox_backup);
         }
         // Inline/source-aware sets are part of the same candidate, not a
         // post-commit append. List-derived elements above use the active
@@ -2145,6 +2162,12 @@ function reload(reason, cold_restart) {
         if (status != 0) {
             nft_candidate_finish(false);
             return abort_reload(status, runtime_changed, staged_singbox_config, staged_singbox_backup);
+        }
+        if (!needs_singbox_transition && list_materialization_prepared &&
+            external_config_fingerprint() != reload_config_fingerprint) {
+            mark_pending_reload("config_changed_during_reload");
+            nft_candidate_finish(false);
+            return abort_reload(1, false);
         }
         // When sing-box also changes, retain this checked candidate until the
         // new process is ready behind the temporary fail-closed guard.
@@ -2158,11 +2181,18 @@ function reload(reason, cold_restart) {
                 log_message("Candidate nftables policy failed validation or apply; active policy was left unchanged", "fatal");
             return abort_reload(status == 0 ? 1 : status, runtime_changed);
         }
-        if (!needs_singbox_transition)
+        if (!needs_singbox_transition) {
             runtime_changed = true;
+            finish_list_change_files(false);
+        }
     }
 
     if (needs_singbox_transition) {
+        if (list_materialization_prepared && external_config_fingerprint() != reload_config_fingerprint) {
+            mark_pending_reload("config_changed_during_reload");
+            nft_candidate_finish(false);
+            return abort_reload(1, false, staged_singbox_config, staged_singbox_backup);
+        }
         let cache_transaction = SECTION_CACHE_DIR + ".reload." + owner_pid();
         // The guard is installed atomically in the existing table after
         // mangle marking and before TPROXY. It is the only unavoidable

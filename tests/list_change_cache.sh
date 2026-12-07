@@ -78,6 +78,23 @@ if ucode -L "$LIB" "$LIB/components/updates.uc" runtime-list-cache-active; then
 fi
 cp "$WORK/full-manifest" "$WORK/generation/manifest.json"
 
+# An old manifest must match the complete old declaration before migration.
+# Once verified, a core-managed SRS edit keeps the materialized generation.
+printf 'forkop.alpha.community_lists=youtube\n' >>"$WORK/uci.state"
+legacy_list=$(signature legacy-list-update-signature)
+[ "$legacy_list" != "$initial_list" ] || fail 'legacy digest did not track the domain-only declaration'
+sed "s/$initial_list/$legacy_list/" "$WORK/full-manifest" >"$WORK/generation/manifest.json"
+printf 'tampered\n' >"$WORK/generation/source-1"
+if ucode -L "$LIB" "$LIB/components/updates.uc" runtime-list-cache-active; then
+  fail 'legacy generation was migrated without checking its source'
+fi
+! grep -q materialized_signature "$WORK/generation/manifest.json" || fail 'invalid legacy manifest was updated'
+printf 'a.example\n' >"$WORK/generation/source-1"
+ucode -L "$LIB" "$LIB/components/updates.uc" runtime-list-cache-active || fail 'matching legacy generation was rejected'
+grep -q materialized_signature "$WORK/generation/manifest.json" || fail 'verified generation identity was not migrated'
+sed -i '/forkop.alpha.community_lists=/d' "$WORK/uci.state"
+ucode -L "$LIB" "$LIB/components/updates.uc" runtime-list-cache-active || fail 'core-only list change invalidated the migrated generation'
+
 # An empty section must affect neither source preparation nor shared cron.
 write_section empty >>"$WORK/uci.state"
 [ "$(signature list-update-signature)" = "$initial_list" ] || fail 'empty section changed source identity'
@@ -87,15 +104,23 @@ write_section empty >>"$WORK/uci.state"
 write_section beta 'https://lists.test/a.txt' >>"$WORK/uci.state"
 prepare || fail 'adding section with cached source failed'
 grep -q 'a.example' "$WORK/rulesets/beta-remote-domains-ruleset.json" || fail 'new section not materialized'
+beta_stamp=$(stat -c '%i %z' "$WORK/rulesets/beta-remote-domains-ruleset.json")
 [ "$(signature cron-signature)" = "$initial_cron" ] || fail 'shared source changed cron'
 sed -i 's@a.txt https://lists.test/b.txt@a.txt@' "$WORK/uci.state"
 FORKOP_LIST_CHANGE_ROLLBACK_DIR="$WORK/rollback" prepare || fail 'list deletion failed'
 ! grep -q 'b.example' "$WORK/rulesets/alpha-remote-domains-ruleset.json" || fail 'removed domain survived'
 grep -q 'b.example' "$WORK/rollback/alpha-remote-domains-ruleset.json" || fail 'old list data unavailable for core rollback'
 test -s "$WORK/rollback/beta-remote-domains-ruleset.json" || fail 'unchanged list lost from rollback snapshot'
+[ "$(stat -c '%i %z' "$WORK/rulesets/beta-remote-domains-ruleset.json")" = "$beta_stamp" ] ||
+  fail 'editing a different list replaced the unchanged materialization'
 cp "$WORK/rollback/alpha-remote-domains-ruleset.json" "$WORK/rulesets/alpha-remote-domains-ruleset.json"
 FORKOP_LIST_CHANGE_ROLLBACK_DIR="$WORK/retry-rollback" ucode -L "$LIB" "$LIB/components/updates.uc" snapshot-list-files
 cmp "$WORK/rollback/alpha-remote-domains-ruleset.json" "$WORK/retry-rollback/alpha-remote-domains-ruleset.json" || fail 'retry did not snapshot the restored applied files'
+[ "$(FORKOP_PREPARED_LIST_NFT_FILE="$WORK/retry.nft" ucode -L "$LIB" "$LIB/components/updates.uc" prepare-cached-list-nft)" = changed ] ||
+  fail 'retry could not prepare the committed lists before generating Xrust config'
+! grep -q 'b.example' "$WORK/rulesets/alpha-remote-domains-ruleset.json" || fail 'retry activated the previous instead of the committed generation'
+[ "$(stat -c '%i %z' "$WORK/rulesets/beta-remote-domains-ruleset.json")" = "$beta_stamp" ] ||
+  fail 'retry replaced an unchanged materialization'
 rm -rf "$WORK/retry-rollback"
 rm -rf "$WORK/rollback"
 sed -i '/forkop.alpha/d' "$WORK/uci.state"
@@ -286,5 +311,98 @@ updates stop-list-update
   flock -u 9
   wait "$reader" || true
   [ ! -e "$stage" ] || fail 'abandoned stage was not cleaned after releasing the lock'
+)
+(
+  export FORKOP_UCI_STATE_FILE="$WORK/local.uci"
+  export TMP_RULESET_FOLDER="$WORK/local-rulesets"
+  export FORKOP_RUNTIME_LIST_GENERATION_DIR="$WORK/local-generation"
+  export FORKOP_PERSISTENT_LIST_CACHE_DIR="$WORK/local-cache"
+  export FORKOP_PREPARED_LIST_NFT_FILE="$WORK/local.nft"
+  local_input="$WORK/local.txt"
+  local_ruleset="$TMP_RULESET_FOLDER/local_only-lists-ruleset.json"
+  cat >"$FORKOP_UCI_STATE_FILE" <<EOF
+forkop.settings=settings
+forkop.local_only=section
+forkop.local_only.enabled=1
+forkop.local_only.action=bypass
+forkop.local_only.domain_ip_lists=$local_input
+forkop.local_only.remote_domain_lists=https://lists.test/core-managed.srs
+EOF
+  signature has-nft-list-update-sources || fail 'local-only subnet projection was omitted from nft replay'
+  if signature has-list-update-sources; then fail 'local-only data unexpectedly required a downloaded generation'; fi
+  printf '192.0.2.0/24\n2001:db8:148::/48\n' >"$local_input"
+  FORKOP_NFT_BATCH_FILE="$WORK/cold-start.nft" updates apply-list-cache local-only ||
+    fail 'cold start required a downloaded generation for local files and a core-managed SRS'
+  grep -Fq '192.0.2.0/24' "$WORK/cold-start.nft" &&
+    grep -Fq '2001:db8:148::/48' "$WORK/cold-start.nft" &&
+    grep -Fq '192.0.2.0/24' "$local_ruleset" || fail 'cold start omitted local IPv4 or IPv6'
+  test ! -e "$FORKOP_RUNTIME_LIST_GENERATION_DIR/manifest.json" ||
+    fail 'cold start created an unnecessary downloaded generation'
+  printf '198.51.100.0/24\n2001:db8:149::/48\n' >"$local_input"
+  [ "$(updates prepare-cached-list-nft)" = changed ] || fail 'local replay required a nonexistent generation'
+  test ! -e "$FORKOP_RUNTIME_LIST_GENERATION_DIR/manifest.json" || fail 'nft-only replay committed a downloaded generation'
+  grep -Fq '198.51.100.0/24' "$FORKOP_PREPARED_LIST_NFT_FILE" &&
+    grep -Fq '2001:db8:149::/48' "$FORKOP_PREPARED_LIST_NFT_FILE" || fail 'local replay lost IPv4 or IPv6'
+  stamp=$(stat -c '%i %z' "$local_ruleset")
+  [ "$(updates prepare-cached-list-nft)" = unchanged ] || fail 'identical replay requested an unnecessary core reload'
+  [ "$(stat -c '%i %z' "$local_ruleset")" = "$stamp" ] || fail 'identical replay replaced the core matcher file'
+
+  # A pending generation can contain a previous list type or no rule-set.
+  # Prepare from the current local bytes once, then change the source again
+  # before config generation. The core rule-set and nft must stay coherent.
+  fixture="$WORK/local-fixture.json"
+  cat >"$fixture" <<EOF
+{"settings":{"dns_server":"1.1.1.1"},"section":[{".name":"local_only","enabled":"1","action":"bypass","domain_ip_lists":["$local_input"]}]}
+EOF
+  for transition in to-domains to-subnets empty-to-subnets; do
+    if [ "$transition" = empty-to-subnets ]; then : >"$local_input"; fi
+    prepare || fail "could not commit a generation before $transition retry"
+    if [ "$transition" = empty-to-subnets ]; then
+      test ! -e "$local_ruleset" || fail 'empty generation retained an old rule-set'
+    fi
+    if [ "$transition" = to-domains ]; then
+      printf 'retry.example\n' >"$local_input"
+      expected=false
+    else
+      printf '198.51.100.0/24\n2001:db8:149::/48\n' >"$local_input"
+      expected=true
+    fi
+    before="$WORK/retry-$transition"
+    FORKOP_LIST_CHANGE_ROLLBACK_DIR="$before" updates snapshot-list-files ||
+      fail "could not preserve previous list for rollback in $transition"
+    [ "$(updates prepare-cached-list-nft)" = changed ] || fail "$transition retry used stale local input"
+    ! cmp -s "$before/$(basename "$local_ruleset")" "$local_ruleset" ||
+      fail "$transition retry overwrote the rollback snapshot"
+    if [ "$expected" = true ]; then
+      grep -Fq '198.51.100.0/24' "$FORKOP_PREPARED_LIST_NFT_FILE" &&
+        grep -Fq '2001:db8:149::/48' "$FORKOP_PREPARED_LIST_NFT_FILE" || fail 'retry lost its prepared subnet projection'
+      printf 'retry.example\n' >"$local_input"
+    else
+      [ ! -s "$FORKOP_PREPARED_LIST_NFT_FILE" ] || fail 'domain-only retry kept old subnets'
+      printf '198.51.100.0/24\n' >"$local_input"
+    fi
+
+    generated="$WORK/$transition.json"
+    mkdir -p "$generated.rulesets"
+    cp "$local_ruleset" "$generated.rulesets/"
+    FORKOP_LIST_MATERIALIZATION_PREPARED=1 ucode -L "$LIB" "$LIB/xrust/generator.uc" generate-config-fixture \
+      "$fixture" "$generated" 127.0.0.1 0 1 "" 1.14.0 || fail "$transition config generation failed"
+    cmp "$local_ruleset" "$generated.rulesets/$(basename "$local_ruleset")" ||
+      fail "$transition generator reread the local source"
+    ucode -e '
+      let fs = require("fs");
+      let config = json(fs.readfile(ARGV[0]));
+      let tag = "local_only-lists-ruleset";
+      let prepared = json(fs.readfile(ARGV[0] + ".rulesets/" + tag + ".json"));
+      let has_addresses = length(filter(prepared.rules, entry => length(entry.ip_cidr ?? []) > 0)) > 0;
+      let has_domains = length(filter(prepared.rules, entry => length(entry.domain_suffix ?? []) > 0)) > 0;
+      let has_dns_rule = length(filter(config.dns.rules, entry => entry.rule_set == tag)) == 1;
+      let has_core_list = length(filter(config.route.rule_set, entry => entry.tag == tag)) == 1;
+      let expected_addresses = ARGV[1] == "true";
+      exit(has_dns_rule && has_core_list &&
+        has_addresses == expected_addresses && has_domains != expected_addresses ? 0 : 1);
+    ' "$generated" "$expected" || fail "$transition Xrust rule-set disagreed with the prepared list"
+    if [ "$expected" = false ]; then printf 'retry.example\n' >"$local_input"; fi
+  done
 )
 echo 'list composition cache checks passed'

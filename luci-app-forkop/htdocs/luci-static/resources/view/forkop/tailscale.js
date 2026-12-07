@@ -102,6 +102,100 @@ function editLocalPorts(ports, save) {
   ui.showModal(_("Additional router ports"), [controls]);
 }
 
+function updateText(element, text) {
+  if (element.textContent !== text) element.textContent = text;
+}
+
+function updateHidden(element, hidden) {
+  if (element.hidden !== hidden) element.hidden = hidden;
+}
+
+function createPeerRow() {
+  const name = E("strong");
+  const address = E("div", { style: "font-size:13px;opacity:.75;margin-top:4px" });
+  const path = E("strong");
+  const region = E("div", { style: "font-size:12px;opacity:.75" });
+  const latency = E("td", { "data-label": _("Latency"), style: "padding:14px 16px;white-space:nowrap" });
+  const element = E("tr", {}, [
+    E("td", { "data-label": _("Device"), style: "padding:14px 16px;overflow-wrap:anywhere" }, [name, address]),
+    E("td", { "data-label": _("Current path"), style: "padding:14px 16px" }, [path, region]),
+    latency,
+  ]);
+  return { element, name, address, path, region, latency };
+}
+
+function createTransportView() {
+  const rows = E("tbody");
+  const table = E("div", { style: "width:100%;max-width:100%;overflow-x:auto;box-sizing:border-box", hidden: true },
+    E("table", { class: "fkp-tailscale-peers", style: "width:100%;max-width:100%;table-layout:fixed;border-collapse:collapse;margin-top:8px;text-align:left" }, [
+      E("thead", {}, E("tr", {}, [_("Device"), _("Current path"), _("Latency")].map(label => E("th", { style: "padding:12px 16px;font-weight:normal;opacity:.7" }, label)))),
+      rows,
+    ]));
+  const empty = E("p", {}, _("No device connections yet."));
+  const fallback = E("p", { style: "font-size:13px;opacity:.75;margin:8px 0 0", hidden: true });
+  const element = E("div", {
+    style: "display:none;margin:16px 0;width:100%;max-width:100%;min-width:0;box-sizing:border-box",
+  }, [E("strong", {}, _("Device connections")), table, empty, fallback]);
+  let peerRows = new Map();
+
+  function render(connected, data) {
+    element.style.display = connected ? "" : "none";
+    if (!connected) return;
+
+    const network = data?.network;
+    const peers = (data?.peers || []).map(peer => {
+      const addresses = peer.addresses || [];
+      const ipv4 = addresses.filter(ip => !ip.includes(":"));
+      return {
+        peer,
+        key: ipv4[0] || addresses[0] || peer.name || "",
+        sortBy: String(peer.name || addresses[0] || ""),
+        address: (ipv4.length ? ipv4 : addresses).join(", "),
+      };
+    }).sort((a, b) => a.sortBy.localeCompare(b.sortBy));
+    const nextRows = new Map();
+    const occurrences = new Map();
+    for (const { peer, key, address } of peers) {
+      const occurrence = occurrences.get(key) || 0;
+      occurrences.set(key, occurrence + 1);
+      const rowKey = JSON.stringify([key, occurrence]);
+      const row = peerRows.get(rowKey) || createPeerRow();
+      nextRows.set(rowKey, row);
+
+      const name = typeof peer.name === "string" ? peer.name.replace(/\.$/, "").split(".")[0] : "";
+      const offline = peer.path === "offline", direct = peer.path === "direct", relayed = peer.path === "derp";
+      const pathLabel = offline ? _("Disconnected") : direct ? _("Direct") : relayed ? _("Via DERP") : _("Checking connection");
+      const pathColor = offline ? "#ef4444" : direct ? "#22c55e" : relayed ? "#f59e0b" : "inherit";
+      const region = network && network.home_derp === peer.derp_region ? network.derp_region : _("region ") + peer.derp_region;
+      updateText(row.name, name || _("Name unavailable"));
+      updateText(row.address, address);
+      updateText(row.path, pathLabel);
+      row.path.style.color = pathColor;
+      updateHidden(row.region, !relayed);
+      updateText(row.region, relayed ? (region ?? "") : "");
+      updateText(row.latency, direct && peer.direct_rtt_ms != null ? peer.direct_rtt_ms + _(" ms") : "—");
+    }
+
+    for (const [key, row] of peerRows) {
+      if (!nextRows.has(key)) row.element.remove();
+    }
+    let before = rows.firstElementChild;
+    for (const row of nextRows.values()) {
+      if (row.element !== before) rows.insertBefore(row.element, before);
+      before = row.element.nextElementSibling;
+    }
+    peerRows = nextRows;
+    updateHidden(table, peers.length === 0);
+    updateHidden(empty, peers.length > 0);
+    updateHidden(fallback, !network?.derp_region);
+    if (!fallback.hidden) {
+      updateText(fallback, _("Inbound fallback: DERP · ") + network.derp_region + (network.derp_latency_ms != null ? " · " + network.derp_latency_ms + _(" ms") : ""));
+    }
+  }
+
+  return { element, render };
+}
+
 function createTailscaleContent(section) {
   const option = section.option(form.DummyValue, "_native_tailscale");
   option.rawhtml = true;
@@ -114,12 +208,12 @@ function createTailscaleContent(section) {
     const status = E("span", { role: "status", "aria-live": "polite", style: "display:inline-flex;align-items:center;gap:9px;padding:6px 12px;border:1px solid currentColor;border-radius:999px;color:#94a3b8" }, [indicator, state]);
     function setStatus(text, kind) {
       const color = ({ connected: "#22c55e", disconnected: "#94a3b8", connecting: "#f59e0b", reconnecting: "#f59e0b", error: "#ef4444" })[kind] || "#94a3b8";
-      state.textContent = text;
+      updateText(state, text);
       status.style.color = color;
       indicator.style.backgroundColor = color;
     }
     const details = E("p");
-    const transport = E("div", { style: "margin:16px 0;width:100%;max-width:100%;min-width:0;box-sizing:border-box" });
+    const transport = createTransportView();
     const intro = E("p");
     const newKey = E("button", { type: "button", class: "cbi-button cbi-button-neutral", "aria-expanded": "false", style: "display:none" }, _("Enter a new auth key"));
     const keyRow = E("label", {}, [_("Auth key"), E("br"), key]);
@@ -145,47 +239,21 @@ function createTailscaleContent(section) {
       const routerich = data.provider === "routerich";
       const label = (routerich && routerichLabels[data.state]) || labels[data.state] || _("Unknown status");
       setStatus(data.available ? label : labels.unavailable, data.available ? data.state : "unavailable");
-      details.textContent = nativeMessage(data.message) || (data.ip ? (routerich ? _("Router address in Routerich: ") : _("Router Tailscale address: ")) + data.ip : "");
-      const network = data.transport && data.transport.network;
-      const paths = data.transport && data.transport.peers || [];
-      transport.replaceChildren();
-      transport.style.display = data.state === "connected" ? "" : "none";
-      if (data.state === "connected") {
-        transport.appendChild(E("strong", {}, _("Device connections")));
-        if (paths.length) {
-          const rows = paths.slice().sort((a, b) => String(a.name || (a.addresses || [])[0] || "").localeCompare(String(b.name || (b.addresses || [])[0] || ""))).map(peer => {
-            const address = (peer.addresses || []).filter(ip => ip.indexOf(":") < 0).join(", ") || (peer.addresses || []).join(", ");
-            const name = typeof peer.name === "string" ? peer.name.replace(/\.$/, "").split(".")[0] : "";
-            const offline = peer.path === "offline", direct = peer.path === "direct", relayed = peer.path === "derp";
-            const pathLabel = offline ? _("Disconnected") : direct ? _("Direct") : relayed ? _("Via DERP") : _("Checking connection");
-            const pathColor = offline ? "#ef4444" : direct ? "#22c55e" : relayed ? "#f59e0b" : "inherit";
-            const region = network && network.home_derp === peer.derp_region ? network.derp_region : _("region ") + peer.derp_region;
-            return E("tr", {}, [
-              E("td", { "data-label": _("Device"), style: "padding:14px 16px;overflow-wrap:anywhere" }, [E("strong", {}, name || _("Name unavailable")), E("div", { style: "font-size:13px;opacity:.75;margin-top:4px" }, address)]),
-              E("td", { "data-label": _("Current path"), style: "padding:14px 16px" }, [E("strong", { style: "color:" + pathColor }, pathLabel), relayed ? E("div", { style: "font-size:12px;opacity:.75" }, region) : ""]),
-              E("td", { "data-label": _("Latency"), style: "padding:14px 16px;white-space:nowrap" }, direct && peer.direct_rtt_ms != null ? peer.direct_rtt_ms + _(" ms") : "—"),
-            ]);
-          });
-          transport.appendChild(E("div", { style: "width:100%;max-width:100%;overflow-x:auto;box-sizing:border-box" }, E("table", { class: "fkp-tailscale-peers", style: "width:100%;max-width:100%;table-layout:fixed;border-collapse:collapse;margin-top:8px;text-align:left" }, [
-            E("thead", {}, E("tr", {}, [_("Device"), _("Current path"), _("Latency")].map(label => E("th", { style: "padding:12px 16px;font-weight:normal;opacity:.7" }, label)))),
-            E("tbody", {}, rows),
-          ])));
-        } else transport.appendChild(E("p", {}, _("No device connections yet.")));
-        if (network && network.derp_region) transport.appendChild(E("p", { style: "font-size:13px;opacity:.75;margin:8px 0 0" }, _("Inbound fallback: DERP · ") + network.derp_region + (network.derp_latency_ms != null ? " · " + network.derp_latency_ms + _(" ms") : "")));
-      }
+      updateText(details, nativeMessage(data.message) || (data.ip ? (routerich ? _("Router address in Routerich: ") : _("Router Tailscale address: ")) + data.ip : ""));
       const connected = data.state === "connected";
+      transport.render(connected, data.transport);
       const saved = Boolean(data.saved_identity);
       if (connected) key.value = "";
       if (connected || !saved) enteringNewKey = false;
       const needsKey = !saved || enteringNewKey;
       const readonly = main.isReadOnlyForkopView();
       intro.style.display = connect.style.display = connected ? "none" : "";
-      intro.textContent = needsKey ? _("Enter a Tailscale auth key or a Routerich Device Auth Key.") : _("Device credentials are saved.");
+      updateText(intro, needsKey ? _("Enter a Tailscale auth key or a Routerich Device Auth Key.") : _("Device credentials are saved."));
       keyRow.style.display = !connected && needsKey ? "" : "none";
       newKey.style.display = !connected && saved && !readonly ? "" : "none";
-      newKey.textContent = enteringNewKey ? _("Use saved credentials") : _("Enter a new auth key");
+      updateText(newKey, enteringNewKey ? _("Use saved credentials") : _("Enter a new auth key"));
       newKey.setAttribute("aria-expanded", String(enteringNewKey));
-      connect.textContent = needsKey ? _("Connect") : _("Reconnect using saved credentials");
+      updateText(connect, needsKey ? _("Connect") : _("Reconnect using saved credentials"));
       connect.disabled = readonly || busy || !data.available || connected || data.state === "connecting";
       newKey.disabled = connect.disabled;
       disconnect.disabled = readonly || busy || !data.available || data.state === "disconnected";
@@ -205,32 +273,34 @@ function createTailscaleContent(section) {
       const routeApproval = routerich
         ? _("). In the Routerich panel, open Routes for this router and approve the route.")
         : _("). In the Tailscale admin console: this router → Edit route settings → approve the route.");
+      let lanText;
       if (!data.lan_enabled) {
-        lanStatus.textContent = "";
+        lanText = "";
       } else if (data.state !== "connected") {
-        lanStatus.textContent = _("LAN: waiting for connection.");
+        lanText = _("LAN: waiting for connection.");
       } else if (!data.lan_ready || !routes.length) {
-        lanStatus.textContent = _("LAN: failed to configure access.");
+        lanText = _("LAN: failed to configure access.");
       } else if (!pendingRoutes.length) {
-        lanStatus.textContent = _("LAN: access allowed (") + routes.join(", ") + ").";
+        lanText = _("LAN: access allowed (") + routes.join(", ") + ").";
       } else {
         const allowed = approvedRoutes.length ? _("LAN: access allowed (") + approvedRoutes.join(", ") + "). " : "";
-        lanStatus.textContent = allowed + _("LAN: awaiting approval (") + pendingRoutes.join(", ") + routeApproval;
+        lanText = allowed + _("LAN: awaiting approval (") + pendingRoutes.join(", ") + routeApproval;
       }
-      lanStatus.style.display = lanStatus.textContent ? "" : "none";
+      updateText(lanStatus, lanText);
+      lanStatus.style.display = lanText ? "" : "none";
       exitNode.disabled = readonly || busy || !data.exit_available;
       exitNode.checked = Boolean(data.exit_enabled);
       const exitApproval = routerich
         ? _("Exit Node: awaiting approval. Enable Exit Node for this router in the Routerich panel.")
         : _("Exit Node: awaiting approval. In the Tailscale admin console: this router → Edit route settings → Use as exit node.");
-      exitStatus.textContent = !data.exit_enabled ? "" : !data.exit_available ? _("Exit Node is unavailable.") : data.state !== "connected" ? _("Exit Node: waiting for connection.") : !data.exit_ready ? _("Exit Node: failed to configure access.") : !data.exit_approved ? exitApproval : "";
+      updateText(exitStatus, !data.exit_enabled ? "" : !data.exit_available ? _("Exit Node is unavailable.") : data.state !== "connected" ? _("Exit Node: waiting for connection.") : !data.exit_ready ? _("Exit Node: failed to configure access.") : !data.exit_approved ? exitApproval : "");
       exitStatus.style.display = exitStatus.textContent ? "" : "none";
       editPorts.style.display = readonly ? "none" : "";
       editPorts.disabled = busy || !data.available || !Array.isArray(data.local_ports);
       if (Array.isArray(data.local_ports)) {
         const ports = data.local_ports.map(value => value.toUpperCase().replace(":", " "));
         const summary = ports.length ? ports.join(", ") : _("No additional ports configured.");
-        if (localPorts.textContent !== summary) localPorts.textContent = summary;
+        updateText(localPorts, summary);
       }
     }
     async function request(action, args = []) {
@@ -340,7 +410,7 @@ function createTailscaleContent(section) {
 `),
       E("div", { style: "display:flex;flex-direction:column;align-items:flex-start;gap:16px;margin:0 0 12px" }, [E("h3", { style: "margin:0;padding:0" }, _("Remote access")), status]),
       intro,
-      details, transport,
+      details, transport.element,
       keyRow,
       E("p", { style: "display:flex;gap:12px;flex-wrap:wrap;margin-top:16px" }, [connect, newKey, disconnect]),
       E("hr"),

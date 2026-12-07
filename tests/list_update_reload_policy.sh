@@ -44,6 +44,60 @@ base_signature="$(list_signature "$WORK_DIR/base.json")"
 [ "$base_signature" != "$(list_signature "$WORK_DIR/source.json")" ] ||
   fail "a changed list URL did not change the list source signature"
 
+write_section_fixture() {
+  printf '{"section":[{".name":"probe","enabled":"1","action":"%s"%s}]}\n' "$2" "$3" >"$WORK_DIR/$1.json"
+}
+
+write_section_fixture empty connection ''
+write_section_fixture community_domain connection ',"community_lists":["youtube"]'
+write_section_fixture core_srs connection ',"rule_set":["https://lists.test/a.srs"]'
+write_section_fixture remote_srs connection ',"remote_domain_lists":["https://lists.test/a.srs"]'
+write_section_fixture remote_json connection ',"remote_domain_lists":["https://lists.test/a.json?version=1"]'
+write_section_fixture text_domain connection ',"remote_domain_lists":["https://lists.test/a.lst"]'
+write_section_fixture text_subnet connection ',"remote_subnet_lists":["https://lists.test/net.lst"]'
+write_section_fixture binary_subnet connection ',"remote_subnet_lists":["https://lists.test/net.srs"]'
+write_section_fixture mixed connection ',"rule_set_with_subnets":["https://lists.test/mixed.srs"]'
+write_section_fixture community_mixed connection ',"community_lists":["telegram"]'
+write_section_fixture dns_only_community_mixed dns ',"community_lists":["telegram"]'
+write_section_fixture dns_empty dns ''
+write_section_fixture plain_mixed connection ',"domain_ip_lists":["/tmp/mixed.lst"]'
+write_section_fixture dns_plain_mixed dns ',"domain_ip_lists":["/tmp/mixed.lst"]'
+write_section_fixture port_only connection ',"ports":"443"'
+write_section_fixture port_domain connection ',"ports":"443","remote_domain_lists":["https://lists.test/a.srs"]'
+write_section_fixture source_ip connection ',"source_ip_cidr":["192.0.2.0/24","2001:db8::/32"]'
+write_section_fixture source_domain connection ',"source_ip_cidr":["192.0.2.0/24","2001:db8::/32"],"remote_domain_lists":["https://lists.test/a.srs"]'
+
+expect_changes() {
+  local before="$1" after="$2" expected="$3" actual='' kind
+  for kind in list-update nft sing-box; do
+    old="$(ucode -L "$FORKOP_LIB" "$STATE_UC" "$kind-signature-fixture" "$WORK_DIR/$before.json")"
+    new="$(ucode -L "$FORKOP_LIB" "$STATE_UC" "$kind-signature-fixture" "$WORK_DIR/$after.json")"
+    if [ "$old" = "$new" ]; then actual+="0"; else actual+="1"; fi
+  done
+  [ "$actual" = "$expected" ] || fail "$before -> $after expected list/nft/core $expected, got $actual"
+}
+
+for core_only in community_domain core_srs remote_srs remote_json; do
+  expect_changes empty "$core_only" 001
+  expect_changes "$core_only" empty 001
+done
+expect_changes empty text_domain 101
+for projected in text_subnet binary_subnet mixed community_mixed plain_mixed; do
+  expect_changes empty "$projected" 111
+  expect_changes "$projected" empty 111
+done
+expect_changes dns_empty dns_only_community_mixed 001
+expect_changes plain_mixed dns_plain_mixed 111
+expect_changes port_only port_domain 011
+expect_changes source_ip source_domain 011
+
+plan_output="$(ucode "$RELOAD_UC" plan \
+  svc dns sb nft list-old cron 1 sections \
+  svc dns sb nft list-empty cron sections 0 \
+  0 0 0 0 0)"
+printf '%s\n' "$plan_output" | awk -F '\t' '$1 == "has_work" && $2 == "1" { found = 1 } END { exit found ? 0 : 1 }' ||
+  fail "a removed last materialized list did not request work"
+
 plan_output="$(ucode "$RELOAD_UC" plan \
   svc dns sb nft-old list cron 1 sections \
   svc dns sb nft-new list cron sections 0 \

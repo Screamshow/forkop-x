@@ -3,6 +3,7 @@
 let common = require("core.common");
 let uci_core = require("core.uci");
 let rule_config = require("config.rule");
+let xrust_rulesets = require("xrust.rulesets");
 
 let as_string = common.as_string;
 let object_or_empty = common.object_or_empty;
@@ -445,6 +446,33 @@ function rule_sets_with_subnets(section) {
     return whitespace_list_value(section, "rule_set_with_subnets");
 }
 
+function legacy_list_values(section, key) {
+    let value = raw_option(section, key);
+    if (type(value) != "array")
+        value = split(trim(as_string(value)), /[ \t\r\n]+/);
+    return filter(value, reference => as_string(reference) != "");
+}
+
+function legacy_remote_domain_lists(section) {
+    return filter(legacy_list_values(section, "remote_domain_lists"), reference => {
+        let extension = xrust_rulesets.file_extension(reference);
+        return extension != "json" && extension != "srs";
+    });
+}
+
+function materialized_list_sources(section) {
+    // DNS actions use Xrust's own rule-set cache for community lists. The
+    // separate subnet importer skips them and explicit subnet projections.
+    let dns_only = option(section, "action") == "dns";
+    return {
+        community_lists: dns_only ? [] : filter(community_lists(section), rule_config.community_service_has_subnet_list),
+        domain_ip_lists: legacy_list_values(section, "domain_ip_lists"),
+        remote_domain_lists: legacy_remote_domain_lists(section),
+        remote_subnet_lists: legacy_list_values(section, "remote_subnet_lists"),
+        rule_set_with_subnets: dns_only ? [] : rule_sets_with_subnets(section)
+    };
+}
+
 function combined_domain_condition_text(section) {
     if (type(raw_option(section, "domain")) != "array") {
         let value = option(section, "domain", "");
@@ -476,6 +504,7 @@ function has_dns_matchers(section) {
         length(community_lists(section)) > 0 ||
         length(rule_sets(section)) > 0 ||
         length(rule_sets_with_subnets(section)) > 0 ||
+        length(whitespace_list_value(section, "remote_domain_lists")) > 0 ||
         option(section, "domain_ip_lists", "") != "";
 }
 
@@ -1025,6 +1054,9 @@ return {
     community_lists,
     rule_sets,
     rule_sets_with_subnets,
+    legacy_remote_domain_lists,
+    materialized_list_sources,
+    rule_condition_csv,
     has_dns_matchers,
     community_lists_value,
     rule_sets_value,

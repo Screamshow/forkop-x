@@ -3027,14 +3027,19 @@ function reference_is_local(reference) {
 }
 
 function rebuild_local_domain_ip_list_ruleset(section_name, references, domains_only) {
+    // Keep the exact materialized inputs used by the prepared nft fragment.
+    if (getenv("FORKOP_LIST_MATERIALIZATION_PREPARED") == "1")
+        return;
+
     // The list updater materializes the complete set whenever a URL is present.
     for (let reference in references)
         if (!reference_is_local(reference))
             return;
 
     let ruleset_path = domain_ip_list_ruleset_path(section_name);
-    fs.unlink(ruleset_path);
-    source_rulesets.create_source(ruleset_path);
+    let stamp = clock();
+    let candidate = sprintf("%s.%d.%d.tmp", ruleset_path, stamp[0], stamp[1]);
+    source_rulesets.create_source(candidate);
 
     for (let reference in references) {
         reference = as_string(reference);
@@ -3044,9 +3049,20 @@ function rebuild_local_domain_ip_list_ruleset(section_name, references, domains_
             continue;
         }
 
-        source_rulesets.import_plain_list_content(data, ruleset_path, "domain_suffix", "domains", "5000");
+        source_rulesets.import_plain_list_content(data, candidate, "domain_suffix", "domains", "5000");
         if (!domains_only)
-            source_rulesets.import_plain_list_content(data, ruleset_path, "ip_cidr", "subnets", "5000");
+            source_rulesets.import_plain_list_content(data, candidate, "ip_cidr", "subnets", "5000");
+    }
+
+    // Keep the live inode on byte-identical regeneration so Xrust can
+    // retain the already-built index across hot reload.
+    if (system([ "cmp", "-s", candidate, ruleset_path ]) == 0) {
+        fs.unlink(candidate);
+        return;
+    }
+    if (!fs.rename(candidate, ruleset_path)) {
+        fs.unlink(candidate);
+        runtime_generate_unsupported("failed to publish local list for '" + section_name + "'");
     }
 }
 
