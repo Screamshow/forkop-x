@@ -74,7 +74,7 @@ grep -Fq 'mode == "service-listen-address"' "$SINGBOX_RUNTIME_UC" ||
   fail "singbox/runtime.uc must own service listen address detection"
 grep -Fq 'mode == "service-proxy-address"' "$SINGBOX_RUNTIME_UC" ||
   fail "singbox/runtime.uc must own service proxy address detection"
-if grep -Fq 'log_file_lines(runtime_log, "debug", "sing-box config generator: ");' "$SINGBOX_RUNTIME_UC"; then
+if grep -Fq 'log_file_lines(runtime_log, "debug", "Xrust config generator: ");' "$SINGBOX_RUNTIME_UC"; then
   fail "singbox/runtime.uc must not duplicate generator failure output as debug log"
 fi
 if grep -Fq 'warn("unsupported: "' "$SINGBOX_GENERATOR_UC"; then
@@ -1175,7 +1175,7 @@ if generate_config "$WORK_DIR/manual-http-fixture.json" "$WORK_DIR/manual-http.j
   >"$WORK_DIR/manual-http.stdout" 2>"$WORK_DIR/manual-http.stderr"; then
   fail "generator should reject native HTTP connection URLs"
 fi
-grep -Fxq 'manual proxy link scheme is not supported by sing-box config generation yet' "$WORK_DIR/manual-http.stderr" ||
+grep -Fxq 'manual proxy link scheme is not supported by Xrust config generation yet' "$WORK_DIR/manual-http.stderr" ||
   fail "native HTTP connection URL failure should identify the unsupported scheme"
 generate_config "$WORK_DIR/manual-transport-fixture.json" "$WORK_DIR/manual.json"
 generate_config "$WORK_DIR/vpn-interface-fixture.json" "$WORK_DIR/vpn.json"

@@ -1,0 +1,192 @@
+#!/bin/sh
+# Copyright 2026 Forkop contributors
+# Licensed to the public under the GPL-2.0-or-later.
+
+# Job directories are private to root. Keep the sweep lock inode in place so
+# two requests cannot start independent sweepers during the idle handoff.
+umask 077
+ROOT=/tmp/forkop-backup-ui
+RETENTION=900
+SWEEP_INTERVAL=30
+UCODE=/usr/bin/ucode
+LIB=/usr/lib/forkop
+
+if command -v flock >/dev/null 2>&1; then
+    lock() { flock "$@"; }
+else
+    lock() { busybox flock "$@"; }
+fi
+
+uptime_seconds() {
+    local uptime rest
+    read -r uptime rest </proc/uptime || return 1
+    printf '%s\n' "${uptime%%.*}"
+}
+
+valid_dir() {
+    local id=${1#"$ROOT/job."}
+    [ "$1" = "$ROOT/job.$id" ] && [ "${#id}" -eq 32 ] &&
+        [ -d "$1" ] && [ ! -L "$1" ] || return 1
+    case "$id" in *[!0-9a-f]*) return 1 ;; esac
+}
+
+valid_job() {
+    valid_dir "$1" && [ -f "$1/lease" ]
+}
+
+expired() {
+    local deadline now
+    read -r deadline <"$1/deadline" || return 0
+    case "$deadline" in ''|*[!0-9]*) return 0 ;; esac
+    now=$(uptime_seconds) || return 0
+    [ "$now" -ge "$deadline" ]
+}
+
+remove_job() {
+    rm -f -- "$1/archive" "$1/owner" "$1/deadline" "$1/deadline.next" \
+        "$1/ready" "$1/started" "$1/result" "$1/result.next" \
+        "$1/import.pid" "$1/import.pid.next" || return 1
+    rm -f -- "$1/lease" || return 1
+    rmdir -- "$1"
+}
+
+write_deadline() {
+    local now
+    now=$(uptime_seconds) || return 1
+    printf '%s\n' "$((now + RETENTION))" >"$1/deadline.next" &&
+        mv -f -- "$1/deadline.next" "$1/deadline"
+}
+
+publish_result() {
+    if [ ! -s "$1/result.next" ]; then
+        printf '%s\n' '{"ok":false,"status":"rejected","reason":"operation_failed"}' >"$1/result.next" ||
+            return 1
+    fi
+    rm -f -- "$1/archive" && write_deadline "$1" &&
+        mv -f -- "$1/result.next" "$1/result"
+}
+
+process_identity() {
+    local stat pid
+    read -r stat <"$1" || return 1
+    pid=${stat%% *}
+    # Field 22, counted from the first field after "(comm)".
+    set -- ${stat##*) }
+    [ "$#" -ge 20 ] && [ "$1" != Z ] && [ "$1" != X ] || return 1
+    printf '%s %s\n' "$pid" "${20}"
+}
+
+import_active() {
+    local pid ticks
+    [ -f "$1/import.pid" ] && read -r pid ticks <"$1/import.pid" || return 1
+    case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$(process_identity "/proc/$pid/stat")" = "$pid $ticks" ]
+}
+
+collect() (
+    # Unexpired idle jobs do not need a lease until their next operation.
+    if [ ! -e "$1/started" ] || [ -e "$1/result" ]; then
+        expired "$1" || return 1
+    fi
+    exec 9<"$1/lease" || return 1
+    lock -n -x 9 || return 1
+    valid_job "$1" || return 0
+    if [ -e "$1/started" ] && [ ! -e "$1/result" ]; then
+        import_active "$1" && return 1
+        publish_result "$1"
+        return 1
+    fi
+    expired "$1" || return 1
+    remove_job "$1"
+)
+
+sweep() {
+    local dir pending
+    exec 8>>"$ROOT/sweep.lock" || return 1
+    lock -n -x 8 || return 0
+    while :; do
+        pending=0
+        for dir in "$ROOT"/job.*; do
+            valid_job "$dir" || continue
+            collect "$dir" || pending=1
+        done
+        if [ "$pending" -eq 1 ]; then
+            sleep "$SWEEP_INTERVAL" 8>&-
+            continue
+        fi
+
+        # A request can publish its lease while this sweep is finishing.
+        # Recheck after unlocking to cover launches that saw the old lock.
+        lock -u 8 || return 1
+        for dir in "$ROOT"/job.*; do
+            if valid_job "$dir"; then
+                pending=1
+                break
+            fi
+        done
+        [ "$pending" -eq 1 ] || return 0
+        lock -n -x 8 || return 0
+    done
+}
+
+prepare_job() {
+    valid_dir "$1" && command -v setsid >/dev/null 2>&1 || return 1
+    command -v flock >/dev/null 2>&1 || busybox --list | grep -Fxq flock || return 1
+    write_deadline "$1" && : >"$1/lease" || return 1
+    setsid /bin/sh "$0" sweep </dev/null >/dev/null 2>&1 &
+}
+
+claim_job() {
+    valid_job "$1" || return 66
+    exec 9<"$1/lease" || return 66
+    lock -n -x 9 || return 75
+    valid_job "$1" || return 66
+    [ ! -e "$1/started" ] && [ ! -e "$1/result" ] || return 75
+    expired "$1" && return 66
+    return 0
+}
+
+start_job() {
+    claim_job "$1" || return $?
+    [ -s "$1/archive" ] && [ -f "$1/ready" ] || return 66
+    command -v setsid >/dev/null 2>&1 &&
+        [ -x "$UCODE" ] && [ -r "$LIB/config/backup.uc" ] || return 1
+    : >"$1/started" || return 1
+    setsid /bin/sh "$0" worker "$1" </dev/null >/dev/null 2>&1 &
+}
+
+import_backup() (
+    [ ! -e /tmp/forkop-full-uninstall.lock ] || return 1
+    # Keep the lease through the identity handoff. This subshell execs the
+    # importer with the same PID and start ticks, closing the lease so service
+    # daemons launched by the importer cannot retain it after completion.
+    process_identity /proc/self/stat >"$1/import.pid.next" &&
+        mv -f -- "$1/import.pid.next" "$1/import.pid" || return 1
+    if expired "$1"; then
+        printf '%s\n' '{"ok":false,"status":"rejected","reason":"job_unavailable"}'
+        return 1
+    fi
+    FORKOP_LIB="$LIB"
+    export FORKOP_LIB
+    exec "$UCODE" -L "$LIB" "$LIB/config/backup.uc" import "$1/archive" 9>&-
+)
+
+run_job() {
+    # The detached worker inherits the lease before the launcher exits. If it
+    # dies during import, the sweeper checks the importer's own identity.
+    lock -n -x 9 && valid_job "$1" && [ -f "$1/started" ] || return 1
+    import_backup "$1" >"$1/result.next"
+    publish_result "$1"
+}
+
+case "$1" in
+    prepare) prepare_job "$2" ;;
+    sweep) sweep ;;
+    start) start_job "$2" ;;
+    worker) run_job "$2" ;;
+    cancel)
+        claim_job "$2" || exit $?
+        remove_job "$2"
+        ;;
+    *) exit 1 ;;
+esac

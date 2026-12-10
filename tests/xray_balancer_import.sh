@@ -366,4 +366,73 @@ if [ -n "${FORKOP_XRUST_BIN:-}" ]; then
     "$FORKOP_XRUST_BIN" check -c "$work/mixed-stream-runtime.json"
 fi
 
+ucode -e '
+function node(tag, port) {
+    return {protocol: "vless", tag, settings: {vnext: [{address: "same.example", port,
+        users: [{id: "00000000-0000-4000-8000-000000000001", encryption: "none"}]}]}};
+}
+printf("%J\n", [
+    {remarks: "Automatic", outbounds: [node("proxy", 443), node("proxy-2", 8443)],
+        routing: {balancers: [{tag: "auto", selector: ["proxy"], strategy: {type: "leastPing"}}]}},
+    {remarks: "Berlin", outbounds: [node("proxy", 443)]}
+]);
+' > "$work/alias-feed.json"
+alias_cache="$TMP_SUBSCRIPTION_FOLDER/proxy-subscription-2"
+ucode -L "$lib" "$lib/subscription/parser.uc" normalize-content-validated \
+    "$work/alias-feed.json" "$alias_cache.json"
+alias_url=https://alias.example/sub
+printf '%s\n' "$alias_url" > "$alias_cache.url"
+printf 'INCY/%s' "${FORKOP_VERSION%%-canary.*}" > "$alias_cache.user_agent"
+
+for variant in all named-exclusion saved-tag mixed-groups; do
+    ucode -e '
+let fixture = json(require("fs").readfile(ARGV[0]));
+let section = fixture.section[0];
+push(section.subscription_urls, ARGV[1]);
+let source_settings = json(section.subscription_url_settings);
+source_settings[ARGV[1]] = {prefix_nodes: "1", node_prefix: "Second"};
+section.subscription_url_settings = sprintf("%J", source_settings);
+let local = {".name": "local", ".type": "urltest", section: "proxy", name: "Local"};
+if (ARGV[2] == "named-exclusion") {
+    local.filter_mode = "exclude";
+    local.exclude_outbounds = ["Second Berlin"];
+}
+if (ARGV[2] == "saved-tag") {
+    local.filter_mode = "include";
+    local.include_regex = ["^Second proxy$"];
+}
+fixture.urltest = [local];
+if (ARGV[2] == "mixed-groups")
+    push(fixture.urltest, { ...local, ".name": "saved", name: "Saved tag", filter_mode: "include",
+        include_regex: ["^Second proxy$"] });
+printf("%J\n", fixture);
+' "$work/settings.json" "$alias_url" "$variant" > "$work/alias-settings.json"
+    generate "$work/alias-runtime.json" routing.xray-balancer "$work/alias-settings.json"
+    ucode -e '
+let config = json(require("fs").readfile(ARGV[0]));
+let nodes = {};
+for (let outbound in config.outbounds) nodes[outbound.tag] = outbound;
+let automatic = nodes["Second Automatic"];
+let selector = nodes["proxy-out"].outbounds;
+let local = nodes["proxy-urltest-local-out"].outbounds;
+assert(automatic.type == "xray_balancer" && length(automatic.outbounds) == 2 &&
+    ("Second proxy" in automatic.outbounds) && ("Second proxy-2" in automatic.outbounds) &&
+    ("Second Automatic" in selector), "provider balancer retains its original members and remains selectable");
+if (ARGV[1] == "saved-tag") {
+    assert(length(local) == 1 && local[0] == "Second proxy", "saved regex matches the original member name");
+} else {
+    let has_named = ARGV[1] != "named-exclusion";
+    assert(("Second Berlin" in selector) == has_named &&
+        !("Second proxy" in selector) && ("Second proxy-2" in selector) &&
+        ("Second Berlin" in local) == has_named &&
+        !("Second proxy" in local) && ("Second proxy-2" in local),
+        "local URLTest prefers the named copy, respects exclusion and keeps the distinct port");
+    if (ARGV[1] == "mixed-groups") {
+        let saved = nodes["proxy-urltest-saved-out"].outbounds;
+        assert(length(saved) == 1 && saved[0] == "Second proxy", "selector deduplication preserves the second URLTest");
+    }
+}
+' "$work/alias-runtime.json" "$variant"
+done
+
 printf 'Xray balancer import checks passed\n'

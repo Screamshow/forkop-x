@@ -2275,7 +2275,7 @@ function prepare_subscription_caches(phase, already_prepared, no_refresh) {
     }
 
     if (phase == "startup" && subscription_bootstrap_download_section_is_ready(sections, state.startup_blocked_sections, SUBSCRIPTION_USER_AGENT)) {
-        log_message("Starting temporarily without subscription-only rule(s): " + state.startup_blocked_sections + ". They will be retried through the service proxy after sing-box starts", "warn");
+        log_message("Starting temporarily without subscription-only rule(s): " + state.startup_blocked_sections + ". They will be retried through the service proxy after Xrust starts", "warn");
         print(state.startup_blocked_sections, "\n");
         return 0;
     }
@@ -2411,7 +2411,7 @@ function run_deferred_subscription_bootstrap(deferred_sections) {
     if (deferred_sections == "")
         return;
 
-    log_message("Waiting for sing-box service proxy before retrying deferred subscription rule(s): " + deferred_sections, "info");
+    log_message("Waiting for Xrust service proxy before retrying deferred subscription rule(s): " + deferred_sections, "info");
     let ready = false;
     for (let attempt = 1; attempt <= 10; attempt++) {
         if (sing_box_service_running()) {
@@ -2422,7 +2422,7 @@ function run_deferred_subscription_bootstrap(deferred_sections) {
     }
 
     if (!ready) {
-        log_message("sing-box service proxy did not become ready in time; deferred subscription rule(s) will remain disabled until the next successful subscription update", "warn");
+        log_message("Xrust service proxy did not become ready in time; deferred subscription rule(s) will remain disabled until the next successful subscription update", "warn");
         start_deferred_subscription_bootstrap_retry_worker(deferred_sections);
         return;
     }
@@ -2445,7 +2445,7 @@ function deferred_subscription_bootstrap_retry_worker(remaining_sections) {
     while (remaining_sections != "") {
         system("sleep 30");
         if (!sing_box_service_running()) {
-            log_message("Stopping subscription bootstrap retry worker because sing-box is not running", "warn");
+            log_message("Stopping subscription bootstrap retry worker because Xrust is not running", "warn");
             break;
         }
 

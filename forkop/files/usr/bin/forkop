@@ -145,6 +145,10 @@ function show_help() {
     print("    component_action_async  Start a component action in the background\n");
     print("    component_action_status Get background component action status\n");
     print("    forkop_releases         List mirrored releases available for GUI installation\n");
+    print("    config_backup_export FILE   Export committed Forkop settings to a private file\n");
+    print("    config_backup_inspect FILE  Validate a configuration backup\n");
+    print("    config_backup_import FILE   Replace Forkop settings with a configuration backup\n");
+    print("    config_backup_recover       Recover an interrupted Forkop configuration import\n");
 
     print("    component_updates_if_due Check installed components for updates when due\n");
     print("    component_update_check_cache Get cached component update check results\n");
@@ -157,9 +161,9 @@ function command_spec(command) {
     let commands = {
         editor_preview: [ "subscription/editor.uc", "preview", 1 ],
         editor_removed_subscription_sources: [ "subscription/editor.uc", "removed-sources", 2 ],
-        start: [ "service/lifecycle.uc", "start", 0 ],
+        start: [ "service/initd.uc", "start-service", 0 ],
         post_start_latency: [ "service/lifecycle.uc", "post-start-latency", 0 ],
-        stop: [ "service/lifecycle.uc", "stop", 0 ],
+        stop: [ "service/initd.uc", "stop-service", 0 ],
         reload: [ "service/initd.uc", "reload-service", 1 ],
         dns_failover_apply: [ "service/lifecycle.uc", "dns-failover-apply", 1 ],
         provider_dns: [ "xrust/provider_dns.uc", "show", 0 ],
@@ -172,7 +176,7 @@ function command_spec(command) {
         full_uninstall: [ "components/uninstall.uc", "start", 0 ],
         dnsmasq_restore: [ "service/lifecycle.uc", "dnsmasq-restore", 0 ],
         restore_dnsmasq: [ "service/lifecycle.uc", "dnsmasq-restore", 0 ],
-        main: [ "service/lifecycle.uc", "main", 0 ],
+        main: [ "service/initd.uc", "main-service", 0 ],
         list_update: [ "components/updates.uc", "list-update", 0 ],
         list_update_if_due: [ "components/updates.uc", "list-update-if-due", 0 ],
         subscription_update: [ "components/updates.uc", "subscription-update", 2 ],
@@ -209,6 +213,10 @@ function command_spec(command) {
         component_action: [ "components/action.uc", "component-action", 3 ],
         component_action_async: [ "components/updates.uc", "component-action-async", 3 ],
         forkop_releases: [ "components/action.uc", "forkop-releases", 0 ],
+        config_backup_export: [ "config/backup.uc", "export", 1 ],
+        config_backup_inspect: [ "config/backup.uc", "inspect", 1 ],
+        config_backup_import: [ "config/backup.uc", "import", 1 ],
+        config_backup_recover: [ "config/backup.uc", "recover", 0 ],
 
         component_action_status: [ "components/updates.uc", "component-action-status", 1 ],
         component_updates_if_due: [ "components/updates.uc", "component-updates-if-due", 0 ],
@@ -258,7 +266,8 @@ function main() {
     if (fs.stat("/tmp/forkop-full-uninstall.lock") != null &&
         index([ "start", "main", "restart", "reload", "enable", "service_action_async",
             "component_action", "component_action_async", "subscription_update",
-            "subscription_update_async", "subscription_update_if_due", "list_update", "list_update_if_due" ], command) >= 0) {
+            "subscription_update_async", "subscription_update_if_due", "list_update", "list_update_if_due",
+            "config_backup_import" ], command) >= 0) {
         warn("Forkop full removal is in progress\n");
         return 1;
     }

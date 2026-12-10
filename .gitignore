@@ -107,6 +107,8 @@ ops/deployed-nginx/
 !/tests/repository_package_stage_vm.sh
 !/tests/install_i18n_default.sh
 !/tests/installer_configuration_backup.sh
+!/tests/config_backup_vm.sh
+!/tests/config_backup_ui_worker.sh
 !/tests/installer_update_rollback.sh
 !/tests/installer_package_upgrade_vm.sh
 !/tests/forkop_update_vm.sh

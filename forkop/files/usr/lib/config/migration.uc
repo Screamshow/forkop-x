@@ -1731,6 +1731,20 @@ function migrate_runtime(source) {
     return true;
 }
 
+function migrate_staged() {
+    let config_dir = getenv("FORKOP_UCI_CONFIG_DIR");
+    let save_dir = getenv("FORKOP_UCI_SAVE_DIR");
+    if (!config_dir || config_dir == "/etc/config" || !save_dir || save_dir == "/tmp/.uci")
+        return false;
+
+    let cursor = runtime_cursor();
+    if (!cursor.load(CONFIG_NAME))
+        return false;
+
+    let ctx = migrate_model(model_from_uci(cursor), "forkop");
+    return !ctx.changed || (apply_operations(cursor, ctx.operations) && cursor.commit(CONFIG_NAME));
+}
+
 function commit_runtime() {
     let cursor = runtime_cursor();
     cursor.load(CONFIG_NAME);
@@ -1755,6 +1769,8 @@ function main(argv) {
         return migrate_runtime("forkop") ? 0 : 1;
     if (mode == "migrate-podkop")
         return migrate_runtime("podkop") ? 0 : 1;
+    if (mode == "migrate-staged")
+        return migrate_staged() ? 0 : 1;
     if (mode == "commit")
         return commit_runtime() ? 0 : 1;
     if (mode == "migrate-fixture") {

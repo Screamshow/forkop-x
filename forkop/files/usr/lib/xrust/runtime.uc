@@ -461,7 +461,7 @@ function validate_config_stage(stage_path) {
 function prepare_subscription_caches(prepared, no_refresh) {
     let result = subscription_cache_capture([ "prepare-caches", "runtime", prepared ? "1" : "0", no_refresh ? "1" : "0" ]);
     if (result.status != 0) {
-        log_message("Subscription caches are not ready for sing-box config generation. Aborted.", "fatal");
+        log_message("Subscription caches are not ready for Xrust config generation. Aborted.", "fatal");
         log_lines(result.output, "debug", "subscription cache: ");
         return null;
     }
@@ -722,16 +722,16 @@ function init_config(populate_nft, caches_prepared, no_refresh, prepared_deferre
     let settings = uci_settings();
     let config_path = applied_path || option(settings, "config_path", "");
     if (config_path == "") {
-        log_message("sing-box config path is empty. Aborted.", "fatal");
+        log_message("Xrust config path is empty. Aborted.", "fatal");
         exit(1);
     }
 
     let mwan3_active = module_success([ LIB_DIR + "/config/validator.uc", "mwan3-is-active" ]);
     let output_interface = option(settings, "output_network_interface", "");
     if (mwan3_active && output_interface != "")
-        log_message("mwan3 is active and Output Network Interface is set to '" + output_interface + "'; sing-box egress is pinned to this interface", "warn");
+        log_message("mwan3 is active and Output Network Interface is set to '" + output_interface + "'; Xrust egress is pinned to this interface", "warn");
     else if (mwan3_active)
-        log_message("mwan3 is active; disabling sing-box auto_detect_interface so mwan3 can control egress routing", "warn");
+        log_message("mwan3 is active; disabling Xrust auto_detect_interface so mwan3 can control egress routing", "warn");
 
     let deferred_sections = trim(as_string(prepared_deferred_sections));
     if (deferred_sections == "") {
@@ -785,7 +785,7 @@ function init_config(populate_nft, caches_prepared, no_refresh, prepared_deferre
         remove_file(runtime_log);
         exit(retryable ? generate_status : 1);
     }
-    log_file_lines(runtime_log, "warn", "sing-box config generator: ");
+    log_file_lines(runtime_log, "warn", "Xrust config generator: ");
 
     // Cold start can bootstrap missing remote lists in its background worker.
     // A live transition must resolve every newly declared list before ACK:
@@ -867,7 +867,7 @@ function init_config(populate_nft, caches_prepared, no_refresh, prepared_deferre
         exit(1);
     }
     if (!publish_section_cache(temp_config)) {
-        log_message("Failed to publish sing-box dashboard cache", "error");
+        log_message("Failed to publish Xrust dashboard cache", "error");
         remove_file(runtime_log);
         exit(1);
     }

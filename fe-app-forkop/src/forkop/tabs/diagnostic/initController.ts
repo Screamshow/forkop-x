@@ -559,7 +559,9 @@ async function handleShowGlobalCheck() {
     const globalCheck = await ForkopShellMethods.globalCheck();
 
     if (globalCheck.success) {
-      const maskedText = maskGlobalCheckText((globalCheck.data as string) ?? '');
+      const maskedText = maskGlobalCheckText(
+        (globalCheck.data as string) ?? '',
+      );
 
       ui.showModal(
         _('Global check'),

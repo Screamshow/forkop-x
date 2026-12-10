@@ -268,7 +268,8 @@ function cursor() {
         return runtime_cursor;
 
     try {
-        runtime_cursor = require("uci").cursor(UCI_CONFIG_DIR, getenv("FORKOP_UCI_SAVE_DIR"));
+        runtime_cursor = require("uci").cursor(UCI_CONFIG_DIR, getenv("FORKOP_UCI_SAVE_DIR"),
+            getenv("FORKOP_UCI_CONFIG_DIR2"));
     }
     catch (e) {
         runtime_cursor = null;
@@ -581,6 +582,19 @@ function commit(package_name, require_success) {
     }
 }
 
+function committed_config_fingerprint(path) {
+    let data = fs.readfile(path);
+    if (data == null)
+        return null;
+
+    // Lifecycle updates this bookkeeping option independently of user settings.
+    let lines = [];
+    for (let line in split(data, "\n"))
+        if (match(line, /^[ \t]*option[ \t]+shutdown_correctly([ \t]|$)/) == null)
+            push(lines, line);
+    return join("\n", lines);
+}
+
 function section_name(section) {
     if (type(section) == "object")
         return as_string(section[".name"] || "");
@@ -653,6 +667,7 @@ return {
     add_list,
     del_list,
     commit,
+    committed_config_fingerprint,
     sections,
     section_objects
 };

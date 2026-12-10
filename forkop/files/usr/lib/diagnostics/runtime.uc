@@ -2049,7 +2049,7 @@ function support_report() {
     support_report_file("/etc/config/network", "/etc/config/network");
     support_report_file("/etc/config/firewall", "/etc/config/firewall");
     support_report_command("Forkop runtime files", [ "ls", "-laR", RUNTIME_STATE_DIR ]);
-    support_report_command("Sing-box runtime files", [ "ls", "-laR", TMP_SING_BOX_FOLDER ]);
+    support_report_command("Xrust runtime files", [ "ls", "-laR", TMP_SING_BOX_FOLDER ]);
     support_report_command("Recent system log", [ "logread", "-l", "500" ]);
     support_report_command("Kernel log", [ "dmesg" ]);
     return 0;
