@@ -202,7 +202,7 @@ UCODE
 ucode -L "$FORKOP_LIB" "$WORK_DIR/local-matchers.uc" "$WORK_DIR/local-ruleset.json" ||
   fail "local ruleset matcher classification changed"
 
-printf 'local.fixture.test\r\n192.0.2.0/24\n2001:db8:149::/48\n' >"$WORK_DIR/local-list.txt"
+printf 'local.fixture.test\r\n192.0.2.0/24\n203.0.113.7 # single IPv4\n2001:db8:149::/48\n' >"$WORK_DIR/local-list.txt"
 cat >"$WORK_DIR/combined.json" <<JSON
 {
   "settings": { ".name": "settings", ".type": "settings", "dns_server": "1.1.1.1" },
@@ -230,8 +230,10 @@ let config = json(fs.readfile(ARGV[0]));
 assert(length(filter(config.route.rule_set, item => item.tag == "combined-lists-ruleset")) == 1,
     "the complete mixed ruleset must participate in routing");
 let local = json(fs.readfile(ARGV[0] + ".rulesets/local_only-lists-ruleset.json"));
-assert(local.rules[0].domain_suffix[0] == "local.fixture.test", "local CRLF domain missing");
-assert(length(local.rules[1].ip_cidr) == 2, "local IPv4 and IPv6 networks missing");
+assert(sprintf("%J", local.rules[0].domain_suffix) == sprintf("%J", ["local.fixture.test"]),
+    "local domain matcher contains unexpected values");
+assert(length(local.rules[1].ip_cidr) == 3 && index(local.rules[1].ip_cidr, "203.0.113.7") >= 0,
+    "local IPv4 host or IPv4/IPv6 networks missing");
 ' "$COMBINED_OUTPUT"
 
 LOCAL_RULESET="$COMBINED_OUTPUT.rulesets/local_only-lists-ruleset.json"
@@ -255,5 +257,39 @@ generate "$WORK_DIR/combined.json" "$ABSENT_OUTPUT"
   fail "generator published incomplete mixed list without an updater generation"
 [ -s "$ABSENT_OUTPUT.rulesets/local_only-lists-ruleset.json" ] ||
   fail "missing mixed generation suppressed an independent local list"
+
+# An unavailable list must not turn a restricted block into a port-only rule.
+BLOCK_OUTPUT="$WORK_DIR/block.generated.json"
+cat >"$WORK_DIR/block.json" <<JSON
+{
+  "settings": { "dns_server": "1.1.1.1" },
+  "section": [
+    { ".name": "list_block", "enabled": "1", "action": "block", "ports": ["443"],
+      "domain_ip_lists": ["$WORK_DIR/block.lst"] },
+    { ".name": "port_block", "enabled": "1", "action": "block", "ports": ["8443"] }
+  ]
+}
+JSON
+printf 'restricted.fixture.test\n' >"$WORK_DIR/block.lst"
+generate "$WORK_DIR/block.json" "$BLOCK_OUTPUT"
+cp "$BLOCK_OUTPUT.rulesets/list_block-lists-ruleset.json" "$WORK_DIR/block.before"
+rm "$WORK_DIR/block.lst"
+if generate "$WORK_DIR/block.json" "$BLOCK_OUTPUT" 2>"$WORK_DIR/block.stderr"; then
+  fail 'a missing local list was accepted by the generator'
+fi
+grep -Fq "local domain/IP list for 'list_block' is missing or unreadable" "$WORK_DIR/block.stderr" ||
+  fail 'missing local list did not report the affected rule'
+cmp "$WORK_DIR/block.before" "$BLOCK_OUTPUT.rulesets/list_block-lists-ruleset.json" ||
+  fail 'missing local list replaced the previous matcher'
+: >"$WORK_DIR/block.lst"
+generate "$WORK_DIR/block.json" "$BLOCK_OUTPUT"
+ucode -e '
+let config = json(require("fs").readfile(ARGV[0]));
+let port_blocks = filter(config.route.rules, rule => rule.action == "reject" && rule.port != null);
+assert(!length(filter(port_blocks, rule => index(rule.port, 443) >= 0)),
+    "empty list expanded into a port-only block");
+assert(length(filter(port_blocks, rule => index(rule.port, 8443) >= 0)) > 0,
+    "explicit port-only block was removed");
+' "$BLOCK_OUTPUT"
 
 printf 'Remote list routing checks passed\n'

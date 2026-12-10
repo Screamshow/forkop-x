@@ -2076,8 +2076,12 @@ rollback_package_mirror() {
     [ -n "$MIRROR_BACKUP_MANIFEST" ] && [ -f "$MIRROR_BACKUP_MANIFEST" ] || return 0
 
     while IFS='|' read -r repository_file backup_file; do
-        [ -n "$repository_file" ] && [ -f "$backup_file" ] || continue
-        cp "$backup_file" "$repository_file" 2>/dev/null || true
+        [ -n "$repository_file" ] || continue
+        if [ -z "$backup_file" ]; then
+            rm -f "$repository_file" 2>/dev/null || true
+        elif [ -f "$backup_file" ]; then
+            cp "$backup_file" "$repository_file" 2>/dev/null || true
+        fi
     done < "$MIRROR_BACKUP_MANIFEST"
     MIRROR_TRANSACTION_ACTIVE=0
     [ "${1:-}" = quiet ] || warn "Package feed configuration was restored after an installation error"
@@ -2085,7 +2089,7 @@ rollback_package_mirror() {
 
 begin_package_mirror_transaction() {
     MIRROR_BACKUP_MANIFEST="$TMP_DIR/package-mirror-backups"
-    : > "$MIRROR_BACKUP_MANIFEST"
+    : > "$MIRROR_BACKUP_MANIFEST" || fail "Failed to create the package feed recovery journal"
     MIRROR_BACKUP_COUNT=0
     MIRROR_TRANSACTION_ACTIVE=1
 }
@@ -2110,10 +2114,27 @@ rewrite_package_repository_file() {
 
     backup_file="$TMP_DIR/repository.$MIRROR_BACKUP_COUNT.original"
     cp "$repository_file" "$backup_file" || fail "Failed to back up $repository_file"
-    printf '%s|%s\n' "$repository_file" "$backup_file" >> "$MIRROR_BACKUP_MANIFEST"
+    printf '%s|%s\n' "$repository_file" "$backup_file" >> "$MIRROR_BACKUP_MANIFEST" ||
+        fail "Failed to record the recovery copy of $repository_file"
     persistent_backup="${repository_file}.pre-forkop-mirror"
-    [ -e "$persistent_backup" ] || cp "$repository_file" "$persistent_backup" ||
-        fail "Failed to preserve the original $repository_file"
+    # A firmware update may have installed a fresh native feed file. Save that
+    # exact input, but preserve the earlier original for already mirrored feeds.
+    if [ ! -e "$persistent_backup" ] || {
+        ! grep -Fq "$MIRROR_BASE_URL/openwrt/releases/" "$backup_file" &&
+        ! grep -Fq 'https://mirror.51343.ru/openwrt/releases/' "$backup_file";
+    }; then
+        prior_backup=""
+        if [ -e "$persistent_backup" ]; then
+            prior_backup="$TMP_DIR/repository.$MIRROR_BACKUP_COUNT.prior-original"
+            cp "$persistent_backup" "$prior_backup" || fail "Failed to back up $persistent_backup"
+        fi
+        printf '%s|%s\n' "$persistent_backup" "$prior_backup" >> "$MIRROR_BACKUP_MANIFEST" ||
+            fail "Failed to record the recovery copy of $persistent_backup"
+        cp "$backup_file" "$persistent_backup.new" && mv -f "$persistent_backup.new" "$persistent_backup" || {
+            rm -f "$persistent_backup.new"
+            fail "Failed to preserve the original $repository_file"
+        }
+    fi
     cp "$rewritten" "$repository_file" || fail "Failed to update $repository_file"
     MIRROR_BACKUP_COUNT=$((MIRROR_BACKUP_COUNT + 1))
 }

@@ -39,6 +39,22 @@ node.tls.certificate_sha256 = expected;
 expect(normalize(links.serialize_outbound_link(node)).tls.certificate_sha256[0] == expected, "native scalar pin export");
 expect(normalize(uri + encode(hex + "," + replace(hex, /^01/, "02"))).tls.xray_pinned_peer_cert_sha256[1] != expected, "multiple pins");
 expect(normalize(replace(uri, /&pcs=$/, "")).tls.xray_pinned_peer_cert_sha256 == null, "absent pin");
+let good_link = uri + hex + "#good";
+let bad_links = [
+    uri + "bad#bad-xray-pin",
+    replace(uri, /pcs=$/, "pinSHA256=") + hex + ",bad#bad-native-pin",
+    replace(uri, /security=tls&sni=localhost&/, "") + "bad#bad-implicit-pin",
+    "hy2://password@127.0.0.1:443?pinSHA256=bad#bad-hy2-pin"
+];
+let mixed = join("\n", [bad_links[0], good_link, ...slice(bad_links, 1)]);
+expect(normalize(mixed).tls.xray_pinned_peer_cert_sha256[0] == expected, "valid node lost in mixed subscription");
+let mixed_result = json(fs.readfile(work + "/output"));
+expect(length(mixed_result.outbounds) == 1 && mixed_result.skipped == length(bad_links),
+    "malformed pins must reject their nodes without rejecting the subscription");
+expect(normalize(b64enc(mixed)).tag == "good", "valid node lost in base64 subscription");
+fs.writefile(work + "/input", join("\n", bad_links));
+expect(!parser.normalize_content_validated(work + "/input", work + "/output"),
+    "all-invalid subscription must fail");
 let empty = {};
 parser.add_certificate_pins(empty, []);
 expect(empty.certificate_sha256 == null, "empty pin array must remain absent");

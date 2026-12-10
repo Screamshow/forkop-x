@@ -7,7 +7,6 @@ let constants = require("core.constants");
 let core_ip = require("core.ip");
 let uci_core = require("core.uci");
 let rule_config = require("config.rule");
-let domain_config = require("config.domain");
 let connections = require("config.connections");
 let routing_rulesets = require("routing.rulesets");
 let policy = require("nft.policy");
@@ -45,6 +44,7 @@ const IPV6_TPROXY_ENABLED = core_ip.ipv6_tproxy_enabled();
 let common_read_json_file = common.read_json_file;
 let list_option = common.list_option;
 let bool_option = common.bool_option;
+let strip_list_comment = routing_rulesets.strip_list_comment;
 
 function as_string(value) {
     return value == null ? "" : "" + value;
@@ -201,11 +201,6 @@ function log_fatal(message) {
     run_args([ "logger", "-t", "forkop", "[fatal] " + as_string(message) ]);
 }
 
-function strip_list_comment(line) {
-    line = replace(as_string(line), /[[:space:]]*\/\/.*$/, "");
-    return replace(line, /[[:space:]]*#.*$/, "");
-}
-
 function print_csv(values) {
     for (let i = 0; i < length(values); i++) {
         if (i > 0)
@@ -254,47 +249,15 @@ function nft_ip_or_cidr(value) {
     return core_ip.nft_ip_or_cidr(value);
 }
 
-function domain_subnet_line_values(data) {
-    let result = [];
-
-    for (let line in split(as_string(data), "\n")) {
-        line = trim(replace(strip_list_comment(line), /\r/g, ""));
-        if (line != "")
-            push(result, line);
-    }
-
-    return result;
-}
-
-function normalize_domain_subnet_value(value, kind) {
-    kind = as_string(kind);
-    if (kind == "domains")
-        return domain_config.suffix_to_ascii(value);
-    if (kind == "subnets")
-        return core_ip.valid_ip_or_cidr(value) ? value : null;
-
-    exit(1);
-}
-
 function split_domain_subnet_file(path, domains_path, subnets_path) {
-    let data = fs.readfile(path);
+    let data = fs.stat(path)?.type == "file" ? fs.readfile(path) : null;
     if (data == null)
         exit(1);
 
-    let domains = [];
-    let subnets = [];
-
-    for (let value in domain_subnet_line_values(data)) {
-        let domain = normalize_domain_subnet_value(value, "domains");
-        if (domain != null)
-            push(domains, domain);
-        else if (core_ip.valid_ip_or_cidr(value))
-            push(subnets, value);
-    }
-
-    if (!write_text_file(domains_path, length(domains) > 0 ? join("\n", domains) + "\n" : ""))
+    let entries = routing_rulesets.split_domain_subnet_content(data);
+    if (!write_text_file(domains_path, length(entries.domains) > 0 ? join("\n", entries.domains) + "\n" : ""))
         exit(1);
-    if (!write_text_file(subnets_path, length(subnets) > 0 ? join("\n", subnets) + "\n" : ""))
+    if (!write_text_file(subnets_path, length(entries.subnets) > 0 ? join("\n", entries.subnets) + "\n" : ""))
         exit(1);
 }
 

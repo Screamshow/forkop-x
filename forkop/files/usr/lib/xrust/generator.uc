@@ -706,6 +706,8 @@ function unsupported_xray_client_option(outbound) {
     reason = unsupported_tcp_finalmask(outbound);
     if (reason != "")
         return reason;
+    if (lc(as_string(transport.type)) == "kcp")
+        return "requires mKCP transport";
     if (transport.type == "xhttp" && xhttp_needs_http3(outbound.tls))
         return "requires XHTTP over HTTP/3";
     if (transport.type == "xhttp") {
@@ -2254,6 +2256,12 @@ function apply_link_tls(outbound, scheme, query) {
     // subscription parser and in the links Forkop writes itself.
     if (security == "" && (scheme == "hysteria2" || scheme == "hy2" || scheme == "trojan"))
         security = "tls";
+    if (security == "" && scheme == "vless") {
+        if (as_string(query.pbk) != "")
+            security = "reality";
+        else if (as_string(query.sni || query.peer || query.alpn || query.fp || query.pcs || query.pinSHA256) != "")
+            security = "tls";
+    }
 
     if (security == "" || security == "none")
         return;
@@ -2266,7 +2274,7 @@ function apply_link_tls(outbound, scheme, query) {
     // Hysteria2 links carry the whole-certificate pin as pinSHA256.
     subscription_parser.add_xray_tls_verification(tls, query.pcs, query.vcn);
     subscription_parser.add_certificate_pins(tls, query.pinSHA256);
-    let server_name = as_string(query.sni || (scheme == "trojan" ? query.peer : "") || "");
+    let server_name = as_string(query.sni || (scheme == "trojan" || scheme == "vless" ? query.peer : "") || "");
     if (server_name != "")
         tls.server_name = server_name;
     if (bool_query(query.allowInsecure || query.insecure || ""))
@@ -2276,10 +2284,11 @@ function apply_link_tls(outbound, scheme, query) {
     if (length(alpn) > 0)
         tls.alpn = alpn;
 
-    if (scheme != "hysteria2" && scheme != "hy2" && as_string(query.fp || "") != "") {
+    let fingerprint = as_string(query.fp || (security == "reality" ? "chrome" : ""));
+    if (scheme != "hysteria2" && scheme != "hy2" && fingerprint != "") {
         tls.utls = {
             enabled: true,
-            fingerprint: as_string(query.fp)
+            fingerprint
         };
     }
     if (security == "reality") {
@@ -2369,7 +2378,7 @@ function apply_link_transport(outbound, query) {
         optional_query_string(result, "host", as_string(query.host || "") != "" ? query.host : query.sni);
         subscription_parser.xhttp_apply_query_settings(result, query);
     }
-    else {
+    else if (transport != "kcp") {
         warn("unknown manual proxy link transport '", transport, "' ignored\n");
         return;
     }
@@ -2385,7 +2394,7 @@ function manual_socks_outbound(link, tag_name) {
 }
 
 function manual_shadowsocks_outbound(link, tag_name) {
-    let raw = url_strip_fragment_value(url_decode(link));
+    let raw = url_strip_fragment_value(link);
     let body = substr(raw, 5);
     let question = index(body, "?");
     let query_string = "";
@@ -2398,11 +2407,11 @@ function manual_shadowsocks_outbound(link, tag_name) {
     let userinfo = "";
     let hostport = "";
     if (at >= 0) {
-        userinfo = substr(body, 0, at);
+        userinfo = url_decode(substr(body, 0, at), true);
         hostport = substr(body, at + 1);
     }
     else {
-        let decoded = base64_decode_value(body);
+        let decoded = base64_decode_value(url_decode(body, true));
         if (decoded == null)
             runtime_generate_unsupported("manual Shadowsocks proxy link is invalid");
         at = rindex(decoded, "@");
@@ -2412,7 +2421,6 @@ function manual_shadowsocks_outbound(link, tag_name) {
         hostport = substr(decoded, at + 1);
     }
 
-    userinfo = url_decode(userinfo);
     if (!shadowsocks_userinfo_valid(userinfo)) {
         let decoded = base64_decode_value(userinfo);
         if (decoded == null)
@@ -2611,14 +2619,14 @@ function manual_link_outbound(link, tag_name) {
         return manual_vmess_outbound(link, tag_name);
     if (scheme == "socks4" || scheme == "socks4a" || scheme == "socks5")
         return manual_socks_outbound(link, tag_name);
+    if (scheme == "ss")
+        return manual_shadowsocks_outbound(link, tag_name);
 
     // Split the URI before decoding the credentials and query values.
     if (scheme != "vless" && scheme != "trojan" && scheme != "hy2" && scheme != "hysteria2")
         link = url_decode(link);
     link = url_strip_fragment_value(link);
     scheme = url_scheme(link);
-    if (scheme == "ss")
-        return manual_shadowsocks_outbound(link, tag_name);
     if (scheme == "vless")
         return manual_vless_outbound(link, tag_name);
     if (scheme == "trojan")
@@ -3043,15 +3051,16 @@ function rebuild_local_domain_ip_list_ruleset(section_name, references, domains_
 
     for (let reference in references) {
         reference = as_string(reference);
-        let data = fs.readfile(reference);
+        let data = fs.stat(reference)?.type == "file" ? fs.readfile(reference) : null;
         if (data == null) {
-            warn("local domain/IP list not found: ", reference, "\n");
-            continue;
+            fs.unlink(candidate);
+            runtime_generate_unsupported("local domain/IP list for '" + section_name + "' is missing or unreadable: " + reference);
         }
 
-        source_rulesets.import_plain_list_content(data, candidate, "domain_suffix", "domains", "5000");
+        let entries = source_rulesets.split_domain_subnet_content(data);
+        source_rulesets.import_plain_list_content(join("\n", entries.domains), candidate, "domain_suffix", "domains", "5000");
         if (!domains_only)
-            source_rulesets.import_plain_list_content(data, candidate, "ip_cidr", "subnets", "5000");
+            source_rulesets.import_plain_list_content(join("\n", entries.subnets), candidate, "ip_cidr", "subnets", "5000");
     }
 
     // Keep the live inode on byte-identical regeneration so Xrust can
@@ -3618,6 +3627,7 @@ function add_combined_route_for_section(config, section) {
     let dns_query_rule_set_tags = [];
     let dns_response_rule_set_tags = [];
     let section_name = section[".name"];
+    let domain_ip_lists = list_option(section, "domain_ip_lists");
 
     add_fully_routed_ips_rules(config, section);
 
@@ -3685,7 +3695,7 @@ function add_combined_route_for_section(config, section) {
         rule_set_tags,
         dns_query_rule_set_tags,
         dns_response_rule_set_tags,
-        list_option(section, "domain_ip_lists"),
+        domain_ip_lists,
         false
     );
 
@@ -3709,7 +3719,7 @@ function add_combined_route_for_section(config, section) {
     add_port_matchers(route_rule, section);
     let has_route_matchers = route_rule.domain != null || route_rule.domain_suffix != null ||
         route_rule.domain_keyword != null || route_rule.domain_regex != null ||
-        route_rule.ip_cidr != null || (length(rule_set_tags) == 0 &&
+        route_rule.ip_cidr != null || (length(rule_set_tags) == 0 && length(domain_ip_lists) == 0 &&
         (route_rule.port != null || route_rule.port_range != null));
     if (has_route_matchers)
         push_section_route_rule(config, section, route_rule);

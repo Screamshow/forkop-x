@@ -181,29 +181,31 @@ function wan_config_masked(path) {
             continue;
 
         let fields = split(trim(as_string(line)), /[ \t\r\n]+/);
+        let name = replace(fields[1] || "", /['"\\]/g, "");
+        let value = replace(fields[2] || "", /['"\\]/g, "");
         if (length(fields) > 0 && fields[0] == "config") {
-            in_wan = length(fields) >= 3 && fields[1] == "interface" && fields[2] == "'wan'";
+            in_wan = name == "interface" && value == "wan";
             proto = "";
         }
 
         if (!in_wan)
             continue;
 
-        if (length(fields) >= 3 && fields[0] == "option" && fields[1] == "proto") {
-            proto = fields[2];
+        if (length(fields) >= 3 && fields[0] == "option" && name == "proto") {
+            proto = value;
             print(line, "\n");
         }
-        else if (proto == "'static'" && length(fields) >= 2 && fields[0] == "option" &&
-            (fields[1] == "ipaddr" || fields[1] == "netmask" || fields[1] == "gateway")) {
-            print("        option ", fields[1], " '******'\n");
+        else if (proto == "static" && fields[0] == "option" &&
+            (name == "ipaddr" || name == "netmask" || name == "gateway")) {
+            print("        option ", name, " '******'\n");
         }
-        else if (proto == "'pppoe'" && length(fields) >= 2 && fields[0] == "option" &&
-            (fields[1] == "username" || fields[1] == "password")) {
-            print("        option ", fields[1], " '******'\n");
+        else if (proto == "pppoe" && fields[0] == "option" &&
+            (name == "username" || name == "password")) {
+            print("        option ", name, " '******'\n");
         }
-        else if (proto == "'wireguard'" && length(fields) >= 2 && fields[0] == "option" &&
-            fields[1] == "private_key") {
-            print("        option private_key '******'\n");
+        else if (fields[0] == "option" &&
+            (name == "private_key" || name == "preshared_key" || name == "pre_shared_key")) {
+            print("        option ", name, " '******'\n");
         }
         else {
             print(line, "\n");
@@ -803,6 +805,7 @@ let masked_sing_box_keys = {
     password: true,
     private_key: true,
     pre_shared_key: true,
+    preshared_key: true,
     header_protection_key: true,
     public_key: true,
     short_id: true,

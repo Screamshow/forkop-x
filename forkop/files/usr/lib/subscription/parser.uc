@@ -445,7 +445,7 @@ function apply_xray_tcp_finalmask(endpoint, value, network) {
         return;
     endpoint.finalmask = { tcp: finalmask.tcp };
     network = lc(as_string(network));
-    if (endpoint.transport == null && network != "" && network != "tcp" && network != "raw")
+    if ((endpoint.transport == null || network == "kcp") && network != "" && network != "tcp" && network != "raw")
         endpoint.__forkop_tcp_finalmask_error = "requires unsupported FinalMask transport '" + network + "'";
 }
 
@@ -779,6 +779,8 @@ function normalize_utls_fingerprint(value) {
     return allowed[value] ? value : "firefox";
 }
 
+const INVALID_CERTIFICATE_PIN = "Invalid TLS certificate SHA-256 pin";
+
 function add_certificate_pins(tls, value, field) {
     if (value == null || value == "" || (type(value) == "array" && length(value) == 0))
         return;
@@ -798,14 +800,12 @@ function add_certificate_pins(tls, value, field) {
         else if (match(item, /^[A-Za-z0-9+\/]{43}=$/) && length(b64dec(item)) == 32)
             pin = item;
         if (pin == "")
-            die("Invalid TLS certificate SHA-256 pin\n");
+            die(INVALID_CERTIFICATE_PIN);
         if (!seen[pin]) {
             push(pins, pin);
             seen[pin] = true;
         }
     }
-    if (length(pins) == 0)
-        die("Empty TLS certificate SHA-256 pin list\n");
     tls[field || "certificate_sha256"] = pins;
 }
 
@@ -843,7 +843,8 @@ function add_tls(url, security, default_tls) {
     if (security == "tls" || security == "xtls" || security == "reality")
         tls_enabled = true;
     else if (security == null || security == "")
-        tls_enabled = default_tls || sni != "" || length(advertised_alpn) > 0 || fingerprint != "" || public_key != "";
+        tls_enabled = default_tls || sni != "" || length(advertised_alpn) > 0 || fingerprint != "" ||
+            public_key != "" || as_string(query.pcs) != "" || as_string(query.pinSHA256) != "";
 
     if (!tls_enabled)
         return [null, true];
@@ -887,6 +888,8 @@ function add_transport(url) {
     let transport = query.type || "";
     if (transport == "" || transport == "tcp")
         return null;
+    if (lc(transport) == "kcp")
+        return { type: "kcp" };
 
     let path = query.path || "";
     let host = query.host || "";
@@ -1400,12 +1403,19 @@ function parse_share_link(line) {
     if (!url)
         return null;
 
-    if (url.scheme == "vless")
-        return process_vless(line, url);
-    if (url.scheme == "trojan")
-        return process_trojan(line, url);
-    if (url.scheme == "hysteria2" || url.scheme == "hy2")
-        return process_hysteria2(line, url);
+    try {
+        if (url.scheme == "vless")
+            return process_vless(line, url);
+        if (url.scheme == "trojan")
+            return process_trojan(line, url);
+        if (url.scheme == "hysteria2" || url.scheme == "hy2")
+            return process_hysteria2(line, url);
+    } catch (e) {
+        if (as_string(e) != INVALID_CERTIFICATE_PIN)
+            die(e);
+        warn(e, "\n");
+        return null;
+    }
     if (match(url.scheme, /^socks/))
         return process_socks(line, url);
     return null;
@@ -2916,7 +2926,7 @@ function convert_xray_outbound(outbound, tag, index) {
                     return result;
                 error = "invalid REALITY settings";
             } catch (e) {
-                error = "invalid stream transport settings";
+                error = as_string(e) == INVALID_CERTIFICATE_PIN ? INVALID_CERTIFICATE_PIN : "invalid stream transport settings";
             }
         }
         warn("Skipping Xray outbound #", index, ": ", error, "\n");
@@ -2924,8 +2934,15 @@ function convert_xray_outbound(outbound, tag, index) {
     }
     if (protocol == "socks")
         return convert_xray_socks(outbound, tag);
-    if (protocol == "hysteria")
-        return convert_xray_hysteria2(outbound, tag);
+    if (protocol == "hysteria") {
+        try {
+            return convert_xray_hysteria2(outbound, tag);
+        } catch (e) {
+            if (as_string(e) != INVALID_CERTIFICATE_PIN)
+                die(e);
+            warn("Skipping Xray outbound #", index, ": ", e, "\n");
+        }
+    }
     return null;
 }
 
@@ -3480,6 +3497,8 @@ function repair_cached_outbounds(outbounds) {
         let parsed = parse_share_link(link);
         if (!same_link_endpoint(parsed, outbound))
             continue;
+        if (parsed.transport?.type == "kcp")
+            outbound.transport = parsed.transport;
         if (parsed.password != outbound.password) {
             // Repair only the value produced by the old form-style decoder.
             if ((outbound.type != "hysteria2" && outbound.type != "trojan") ||

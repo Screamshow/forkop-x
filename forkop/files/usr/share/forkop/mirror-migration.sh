@@ -116,7 +116,17 @@ rewrite_repository_file() {
     fi
 
     backup="${repository_file}.pre-forkop-mirror"
-    [ -e "$backup" ] || cp "$repository_file" "$backup"
+    # Use the current native feeds after a firmware refresh. Inputs already
+    # redirected to Forkop cannot replace their original recovery copy.
+    if [ ! -e "$backup" ] || {
+        ! grep -Fq "$MIRROR_BASE_URL/openwrt/releases/" "$repository_file" &&
+        ! grep -Fq 'https://mirror.51343.ru/openwrt/releases/' "$repository_file";
+    }; then
+        cp "$repository_file" "$backup.new" && mv -f "$backup.new" "$backup" || {
+            rm -f "$backup.new" "$temporary"
+            return 1
+        }
+    fi
     mv "$temporary" "$repository_file"
 }
 

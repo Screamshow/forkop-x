@@ -316,3 +316,18 @@ printf '%s\n' '{"route":{"rule_set":[{"type":"remote","url":"https://fixture.tes
 ucode -L "$LIB" "$LIB/diagnostics/status.uc" mask-sing-box-config "$fixture" | grep -q '"MASKED"'
 masked=$(printf '%s\n' '2001:db8::42' 'upstream detail' | ucode -L "$LIB" "$LIB/diagnostics/status.uc" proxy-response-ip-mask)
 [ "$masked" = '2001:db8:0:XXXX:XXXX:XXXX' ] || fail 'diagnostics exposed IPv6 or an upstream response'
+
+cat >"$fixture" <<'UCI'
+config "interface" wan
+    option 'private_key' 'fixture-private-key'
+    option proto 'wireguard'
+    option "preshared_key" 'fixture-wan-psk'
+config wireguard_wan 'peer'
+    option preshared_key 'fixture-peer-psk'
+UCI
+masked=$(ucode -L "$LIB" "$LIB/diagnostics/status.uc" wan-config-masked "$fixture")
+if printf '%s\n' "$masked" | grep -q 'fixture-'; then
+  fail 'masked WAN diagnostics exposed a WireGuard key'
+fi
+printf '%s\n' "$masked" | grep -Fq "option proto 'wireguard'"
+printf '%s\n' "$masked" | grep -Fq "option preshared_key '******'"

@@ -11,18 +11,22 @@ trap 'rm -rf "$WORK"' EXIT
 const GRACE_SECONDS = 0, FAILURE_SECONDS = 2, INTERVAL_SECONDS = 1, UPDATE_CHECK_INTERVAL_SECONDS = 60;
 const BIN_PATH = "forkop";
 const CONFIG_NAME = "forkop";
+const TRANSPORT_UC = "proxy_transport.uc", TRANSPORT_UPGRADE_LOCK = "upgrade", TRANSPORT_RETRY_SECONDS = 2;
 let uci = { reload: () => true };
 let service_bypass = { selected: () => [], reconcile: () => true };
 let now = 0, kind, guarded, recoveries, commands;
+let transport_marker, transitioning_now, transport_warnings;
+let constants = {};
+let fs = { stat: (path) => path == TRANSPORT_UPGRADE_LOCK && transport_marker ? {} : null };
 function clock(monotonic) { return [now, 0]; }
 function active() { return true; }
-function transitioning() { return false; }
+function transitioning() { return transitioning_now; }
 function xrust_runtime_kind() { return kind; }
 function transition_guard_present() { return guarded; }
 function recover_runtime() { recoveries++; guarded = false; return 0; }
-function log() {}
+function log(message) { if (index(message, "Zapret transport hold") >= 0) transport_warnings++; }
 function quote(value) { return value; }
-function system(command) { push(commands, command); return 0; }
+function system(command) { push(commands, command); return 1; }
 function resume_due_latency_test() {}
 function sleep(milliseconds) { assert(milliseconds == 1000); now++; if (now > 4) die("fixture complete"); }
 UC
@@ -31,16 +35,27 @@ UC
 for (let fixture in [
     { kind: "ambiguous", guarded: false, expected: 0 },
     { kind: "absent", guarded: false, expected: 1 },
-    { kind: "current", guarded: true, expected: 1 }
+    { kind: "current", guarded: true, expected: 1 },
+    { kind: "current", transport_marker: true, expected: 0, transport_retries: 3 },
+    { kind: "current", transport_marker: true, transitioning: true, expected: 0 },
+    { kind: "current", transport_marker: true, lite: true, expected: 0 }
 ]) {
     now = 0;
     kind = fixture.kind;
     guarded = fixture.guarded;
     recoveries = 0;
     commands = [];
+    transport_marker = fixture.transport_marker;
+    transitioning_now = fixture.transitioning;
+    constants.FORKOP_LITE = fixture.lite;
+    transport_warnings = 0;
     try { main(); } catch (e) { assert(e.message == "fixture complete", e.message); }
     assert(recoveries == fixture.expected, "incorrect recovery for " + kind);
-    assert(length(commands) == 0, "watchdog invoked an operator command during automatic recovery");
+    let retries = fixture.transport_retries || 0;
+    assert(length(commands) == retries, "unexpected guarded transport recovery attempts");
+    for (let command in commands)
+        assert(command == "ucode proxy_transport.uc recover >/dev/null 2>&1", "watchdog invoked an operator command");
+    assert(transport_warnings == (retries ? 1 : 0), "recovery failure should be logged once");
 }
 UC
 } >"$WORK/watchdog.uc"
@@ -212,4 +227,4 @@ assert(watchdog_recover() == 2 && index(calls, "stop-owned-runtime") < 0, "owner
 UC
 } >"$WORK/lifecycle.uc"
 ucode -L "$LIB" "$WORK/lifecycle.uc" "$WORK"
-echo 'Watchdog ownership, service exclusion retry, interrupted guard rollback, and DNS retry checks passed'
+echo 'Watchdog ownership, service exclusion retry, interrupted guard rollback, transport hold recovery and DNS retry checks passed'

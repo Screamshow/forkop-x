@@ -3125,9 +3125,6 @@ function add_json_ruleset_subnets_to_nft_for_section(section, json_file, label) 
 }
 
 function import_domain_ip_list_file_into_rulesets(filepath, section) {
-    if (!file_exists_value(filepath))
-        return true;
-
     let domains_tmpfile = temp_path();
     let subnets_tmpfile = temp_path();
     if (domains_tmpfile == "" || subnets_tmpfile == "") {
@@ -3137,6 +3134,8 @@ function import_domain_ip_list_file_into_rulesets(filepath, section) {
 
     let ruleset_filepath = domain_ip_list_ruleset_path(section);
     let ok = nft_module_success([ "split-domain-subnet-file", filepath, domains_tmpfile, subnets_tmpfile ]);
+    if (!ok)
+        log_message("Could not read or split mixed domain/IP list for '" + section_name(section) + "'", "error");
     let domains_only = option(section, "action", "") == "dns";
     if (ok)
         ok = ruleset_module_success([ "import-plain-list", domains_tmpfile, ruleset_filepath, "domain_suffix", "domains", "5000" ]);

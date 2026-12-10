@@ -59,6 +59,8 @@ grep -Fxq 'src/gz openwrt_luci https://mirror.51343.ru/openwrt/releases/24.10.2/
 rollback_package_mirror
 cmp -s "$WORK_DIR/original" "$distfeeds" ||
   fail_test "transaction rollback did not restore original feeds"
+[ ! -e "$distfeeds.pre-forkop-mirror" ] ||
+  fail_test "transaction rollback retained a recovery copy for an unapplied rewrite"
 
 begin_package_mirror_transaction
 rewrite_package_repository_file "$distfeeds"
@@ -67,6 +69,34 @@ cleanup
 mkdir -p "$TMP_DIR"
 grep -Fq 'https://mirror.51343.ru/openwrt/releases/24.10.7/' "$distfeeds" ||
   fail_test "committed transaction was unexpectedly rolled back"
+
+# Firmware replaced the previous mirror rewrite with a new native feed file.
+printf '%s\n' 'src/gz openwrt_base https://downloads.openwrt.org/releases/24.10.8/packages/aarch64_cortex-a53/base' > "$distfeeds"
+cp "$distfeeds" "$WORK_DIR/new-native"
+begin_package_mirror_transaction
+rewrite_package_repository_file "$distfeeds"
+rollback_package_mirror quiet
+cmp "$distfeeds" "$WORK_DIR/new-native"
+cmp "$distfeeds.pre-forkop-mirror" "$WORK_DIR/original"
+begin_package_mirror_transaction
+rewrite_package_repository_file "$distfeeds"
+commit_package_mirror_transaction
+cmp "$distfeeds.pre-forkop-mirror" "$WORK_DIR/new-native"
+restore_native_repository_file "$distfeeds"
+cmp "$distfeeds" "$WORK_DIR/new-native"
+
+# Keep the first original even if one of its feeds already used the mirror.
+cat > "$distfeeds" <<'EOF'
+src/gz openwrt_base https://mirror.51343.ru/openwrt/releases/24.10.8/packages/aarch64_cortex-a53/base
+src/gz openwrt_luci https://downloads.openwrt.org/releases/24.10.8/packages/aarch64_cortex-a53/luci
+EOF
+cp "$distfeeds" "$WORK_DIR/mixed-original"
+begin_package_mirror_transaction
+rewrite_package_repository_file "$distfeeds"
+commit_package_mirror_transaction
+cmp "$distfeeds.pre-forkop-mirror" "$WORK_DIR/mixed-original"
+restore_native_repository_file "$distfeeds"
+cmp "$distfeeds" "$WORK_DIR/mixed-original"
 
 # An unknown feed layout is never half redirected: the file stays as it is
 # and the opkg setup falls back to the native feeds.

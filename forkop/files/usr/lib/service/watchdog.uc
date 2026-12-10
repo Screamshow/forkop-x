@@ -17,6 +17,10 @@ const UI_UC = LIB_DIR + "/service/ui.uc";
 const DIAGNOSTICS_UC = LIB_DIR + "/diagnostics/runtime.uc";
 const LIFECYCLE_UC = LIB_DIR + "/service/lifecycle.uc";
 const NFT_UC = LIB_DIR + "/nft/apply.uc";
+const TRANSPORT_UC = LIB_DIR + "/service/proxy_transport.uc";
+const TRANSPORT_UPGRADE_LOCK = (getenv("FORKOP_PROXY_TRANSPORT_RUN_DIR") || "/var/run") +
+    "/forkop-proxy-transport-upgrade";
+const TRANSPORT_RETRY_SECONDS = 15;
 const RUNTIME_STATE_DIR = getenv("FORKOP_RUNTIME_STATE_DIR") || "/var/run/forkop";
 const RELOAD_LOCK_DIR = getenv("FORKOP_RELOAD_LOCK_DIR") || "/var/run/forkop.reload.lock";
 const INTERVAL_SECONDS = int(getenv("FORKOP_WATCHDOG_INTERVAL_SECONDS") || "5");
@@ -99,6 +103,8 @@ function main() {
     let next_update_check = started + update_check_interval;
     let failed_since = null;
     let guard_retry_at = 0;
+    let transport_retry_at = 0;
+    let transport_failure_reported = false;
     let ambiguity_reported = false;
     let replacement_attempted = false;
     let bypass_sync_needed = true;
@@ -148,6 +154,19 @@ function main() {
             failed_since = null;
             ambiguity_reported = false;
             replacement_attempted = false;
+            if (!constants.FORKOP_LITE && fs.stat(TRANSPORT_UPGRADE_LOCK) != null) {
+                if (now >= transport_retry_at) {
+                    transport_retry_at = now + TRANSPORT_RETRY_SECONDS;
+                    let status = system("ucode " + quote(TRANSPORT_UC) + " recover >/dev/null 2>&1");
+                    if (status != 0 && status != 75 && !transport_failure_reported) {
+                        log("Could not recover the cancelled Zapret transport hold; retrying", "warn");
+                        transport_failure_reported = true;
+                    }
+                }
+            } else {
+                transport_retry_at = 0;
+                transport_failure_reported = false;
+            }
             resume_due_latency_test(int(clock()[0]));
             if (now >= next_update_check) {
                 next_update_check = now + update_check_interval;

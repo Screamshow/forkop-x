@@ -10,10 +10,10 @@ trap 'rm -rf "$WORK"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
 sh "$INSTALLER" --help | grep -Fq -- '--channel stable|canary' || fail 'installer channel option missing'
-grep -Fq 'updates/${FORKOP_CHANNEL}.json' "$INSTALLER" || fail 'installer channel manifest missing'
+grep -Fq '$FORKOP_RELEASE_PATH/${FORKOP_CHANNEL}.json' "$INSTALLER" || fail 'installer channel manifest missing'
 grep -Fq 'MIRROR_SUPPORTED=1' "$INSTALLER" || fail 'mirror supported discriminator missing'
 grep -Fq 'keeping native OpenWrt feeds' "$INSTALLER" || fail 'native fallback missing'
-grep -Fq '/forkop/updates/" + forkop_update_channel() + ".json' "$REPO/forkop/files/usr/lib/components/action.uc" || fail 'runtime channel lookup missing'
+grep -Fq 'constants.FORKOP_RELEASE_PATH + "/" + channel + ".json"' "$REPO/forkop/files/usr/lib/components/action.uc" || fail 'runtime channel lookup missing'
 
 make_root() {
   root="$1"
@@ -64,5 +64,12 @@ make_root "$supported" mediatek/filogic aarch64_cortex-a53
 printf 'src/gz base https://downloads.openwrt.org/releases/24.10.8/packages/aarch64_cortex-a53/base\n' >"$supported/etc/opkg/distfeeds.conf"
 PATH="$supported/bin:$PATH" FORKOP_MIGRATION_APK_BIN="$supported/bin/missing-apk" FORKOP_MIGRATION_ROOT="$supported" sh "$MIGRATION"
 grep -Fq 'https://mirror.51343.ru/openwrt/releases/' "$supported/etc/opkg/distfeeds.conf" || fail 'supported target lost mirror path'
+printf '%s\n' 'src/gz base https://downloads.openwrt.org/releases/24.10.9/packages/aarch64_cortex-a53/base' >"$supported/etc/opkg/distfeeds.conf"
+cp "$supported/etc/opkg/distfeeds.conf" "$supported/new-native"
+PATH="$supported/bin:$PATH" FORKOP_MIGRATION_APK_BIN="$supported/bin/missing-apk" FORKOP_MIGRATION_ROOT="$supported" sh "$MIGRATION"
+cmp "$supported/new-native" "$supported/etc/opkg/distfeeds.conf.pre-forkop-mirror" || fail 'migration retained the previous firmware feeds'
+printf "DISTRIB_TARGET='x86/64'\n" >"$supported/etc/openwrt_release"
+PATH="$supported/bin:$PATH" FORKOP_MIGRATION_APK_BIN="$supported/bin/missing-apk" FORKOP_MIGRATION_ROOT="$supported" sh "$MIGRATION"
+cmp "$supported/new-native" "$supported/etc/opkg/distfeeds.conf" || fail 'migration did not restore the new native feeds'
 
 echo 'channel architecture tests passed'

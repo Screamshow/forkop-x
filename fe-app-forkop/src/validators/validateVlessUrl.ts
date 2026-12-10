@@ -21,7 +21,7 @@ export function validateVlessUrl(url: string): ValidationResult {
 
     const [mainPart] = body.split('#');
 
-    const [userHostPort, queryString] = mainPart.split('?');
+    const [userHostPort, queryString = ''] = mainPart.split('?');
 
     if (!userHostPort)
       return {
@@ -58,12 +58,6 @@ export function validateVlessUrl(url: string): ValidationResult {
         message: 'Invalid VLESS URL: invalid port number',
       };
 
-    if (!queryString)
-      return {
-        valid: false,
-        message: 'Invalid VLESS URL: missing query parameters',
-      };
-
     const params = parseQueryString(queryString);
 
     const validTypes = [
@@ -75,7 +69,6 @@ export function validateVlessUrl(url: string): ValidationResult {
       'httpupgrade',
       'xhttp',
       'ws',
-      'kcp',
     ];
     const validSecurities = ['tls', 'reality', 'none'];
     const transportType = params.type || 'tcp';
@@ -86,16 +79,16 @@ export function validateVlessUrl(url: string): ValidationResult {
         message: 'Invalid VLESS URL: unsupported or missing type',
       };
 
-    if (!params.security || !validSecurities.includes(params.security))
+    if (params.security && !validSecurities.includes(params.security))
       return {
         valid: false,
-        message: 'Invalid VLESS URL: unsupported or missing security',
+        message: 'Invalid VLESS URL: unsupported security',
       };
 
     if (
       IS_FORKOP_LITE &&
       transportType === 'xhttp' &&
-      params.security === 'tls' &&
+      (!params.security || params.security === 'tls') &&
       !params.pbk &&
       params.alpn?.trim() === 'h3'
     ) {
@@ -105,18 +98,11 @@ export function validateVlessUrl(url: string): ValidationResult {
       };
     }
 
-    if (params.security === 'reality') {
-      if (!params.pbk)
-        return {
-          valid: false,
-          message: 'Invalid VLESS URL: missing pbk for reality',
-        };
-      if (!params.fp)
-        return {
-          valid: false,
-          message: 'Invalid VLESS URL: missing fp for reality',
-        };
-    }
+    if (params.security === 'reality' && !params.pbk)
+      return {
+        valid: false,
+        message: 'Invalid VLESS URL: missing pbk for reality',
+      };
 
     if (params.flow === 'xtls-rprx-vision-udp443') {
       return {

@@ -19,10 +19,17 @@ const validUrls = [
     'tcp + tls',
     'vless://2e9e8288-060e-4da2-8b9f-a1c81826feb7@127.0.0.1:19316?type=tcp&encryption=none&security=tls&fp=chrome&alpn=h2%2Chttp%2F1.1&sni=google.com#vless-tcp-tls',
   ],
-  // mKCP
   [
-    'mKCP + none',
-    'vless://72e201d7-7841-4a32-b266-4aa3eb776d51@127.0.0.1:17270?type=kcp&encryption=none&headerType=none&seed=AirziWi4ng&security=none#vless-mKCP',
+    'exported TCP without security',
+    'vless://94792286-7bbe-4f33-8b36-18d1bbf70723@127.0.0.1:34520?type=tcp',
+  ],
+  [
+    'plain TCP without query parameters',
+    'vless://94792286-7bbe-4f33-8b36-18d1bbf70723@127.0.0.1:34520',
+  ],
+  [
+    'REALITY with default fingerprint',
+    'vless://e95163dc-905e-480a-afe5-20b146288679@127.0.0.1:16399?security=reality&pbk=tqhSkeDR6jsqC-BYCnZWBrdL33g705ba8tV5-ZboWTM',
   ],
   // WebSocket
   [
@@ -74,14 +81,11 @@ const invalidUrls = [
     'vless://uuid@2001:db8::1:443?type=tcp&security=tls',
   ],
   ['Unsupported type', 'vless://uuid@127.0.0.1:443?type=quic&security=tls'],
-  ['Missing security', 'vless://uuid@127.0.0.1:443?type=tcp'],
+  ['Unsupported security', 'vless://uuid@127.0.0.1:443?security=quic'],
+  ['Unsupported mKCP', 'vless://uuid@127.0.0.1:443?type=kcp&security=none'],
   [
     'reality without pbk',
     'vless://uuid@127.0.0.1:443?type=tcp&security=reality&fp=chrome',
-  ],
-  [
-    'reality without fp',
-    'vless://uuid@127.0.0.1:443?type=tcp&security=reality&pbk=abc',
   ],
   [
     'tcp + reality + unexpected spaces',

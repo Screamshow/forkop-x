@@ -13,7 +13,7 @@ cp /bin/busybox "$box/bin/"
 cp -L /lib/libc.so "$box/lib/libc.so"
 cp -L /lib/libgcc_s.so.1 "$box/lib/"
 for loader in /lib/ld-musl-*.so.1; do cp -L "$loader" "$box/lib/"; done
-for applet in sh cat grep sed head mktemp chmod rm tar cp mkdir sleep; do ln -s busybox "$box/bin/$applet"; done
+for applet in sh awk cat grep sed head mktemp chmod rm tar cp mkdir sleep; do ln -s busybox "$box/bin/$applet"; done
 cp /usr/bin/ucode "$box/usr/bin/"
 cp -L /usr/lib/libucode.so.* /usr/lib/libjson-c.so.* "$box/usr/lib/"
 cp /usr/lib/ucode/fs.so "$box/usr/lib/ucode/"
@@ -32,11 +32,22 @@ cat > "$box/usr/bin/ubus" <<'EOF'
 echo '{"dots":{}}'
 EOF
 chmod 0755 "$box/usr/bin/"*
-for svc in rpcd uhttpd cron; do printf '#!/bin/sh\nexit 0\n' > "$box/etc/init.d/$svc"; chmod 0755 "$box/etc/init.d/$svc"; done
+for svc in rpcd uhttpd cron; do
+    printf '#!/bin/sh\n[ "$1" = running ] || echo "%s $1" >> /service-mutations\n' "$svc" > "$box/etc/init.d/$svc"
+    chmod 0755 "$box/etc/init.d/$svc"
+done
 cat > "$box/fixture" <<'EOF'
 #!/bin/sh
 # Version: 4.71.7
 # Forkop-Manager-Contract: five-section-v1
+# Emulate shared changes made by the ongoing job before the installer exits.
+if [ "$TEST_SCENARIO" = busy ]; then
+    echo concurrent-update >> /etc/hosts
+    exit 1
+fi
+# Match the contracted installer boundary between preflight and mutation.
+rm -rf \
+    /tmp/zapret-manager-luci*
 mkdir -p /opt/zapret-manager-luci /usr/libexec/rpcd /www/luci-static/resources/view/zapret-manager /www/zm /usr/share/luci/menu.d /usr/share/rpcd/acl.d
 cat > /opt/zapret-manager-luci/backend.sh <<'BACKEND'
 #!/bin/sh
@@ -98,7 +109,14 @@ for name in zms zmsA zmw; do sed -i 's/StressOzz/Screamshow/g' "$box/usr/bin/$na
 assert_external_preserved
 rm "$backend"
 printf '#!/bin/sh\n' > "$box/usr/libexec/rpcd/zapret-manager"
-assert_external_preserved
+for mode in migrate install; do
+    if run normal "$mode" > "$work/partial.output" 2>&1; then
+        echo "RPC-only installation incorrectly reported success in $mode mode" >&2
+        exit 1
+    fi
+    grep -qx 'FORKOP_ZM_ERROR=incomplete' "$work/partial.output"
+    [ ! -e "$box/downloads" ]
+done
 
 # A fresh explicit installation still uses the fork and supports mirror fallback.
 rm "$box/usr/libexec/rpcd/zapret-manager" "$box/usr/bin/zms" "$box/usr/bin/zmsA" "$box/usr/bin/zmw"
@@ -135,6 +153,13 @@ for mode in migrate install; do
     snapshot_content > "$work/content.after"
     cmp "$work/content.before" "$work/content.after"
 done
+printf 'ZM_VERSION="4.71"\nZM_SCRIPT_URL="https://raw.githubusercontent.com/Screamshow/Zapret-Manager/main/ZapretManager_LuCI.sh"\n' > "$backend"
+cp "$box/etc/hosts" "$work/hosts.before"
+cp "$box/service-mutations" "$work/services.before"
+if run busy migrate; then echo 'Busy installer unexpectedly succeeded'; exit 1; fi
+grep -qx 'concurrent-update' "$box/etc/hosts"
+cmp "$work/services.before" "$box/service-mutations"
+cp "$work/hosts.before" "$box/etc/hosts"
 # Partial fork panel, exact rollback of files, launchers, modes and settings.
 archive_managed_paths() {
     tar -cpf "$1" -C "$box" opt/zapret-manager-luci usr/bin/zms usr/bin/zmsA usr/bin/zmw \

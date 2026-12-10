@@ -245,6 +245,11 @@ export function renderModal(
       return;
     }
 
+    if (nextValue && options?.getText) {
+      rawText = '';
+      updateText('');
+    }
+
     requestForcedRefresh();
   };
 

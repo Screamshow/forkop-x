@@ -73,6 +73,16 @@ ucode -L "$FORKOP_LIB" "$APPLY" configure force
 ucode -L "$FORKOP_LIB" "$APPLY" restore force
 cmp -s "$WORK_DIR/foreign.before" "$STATE" || fail 'foreign dnsmasq instance was changed'
 
+# Fresh start retains existing zone resolvers, including local-only zones.
+# It still replaces catch-all upstreams and restores the original order.
+printf '%s\n' 'dhcp.@dnsmasq[0].server=9.9.9.9 /corp.example/10.0.0.53 /lab.example/ /*/10.0.0.54 /#/10.0.0.55' >"$STATE"
+ucode -L "$FORKOP_LIB" "$APPLY" configure force
+[ "$(value 'dhcp.@dnsmasq[0].server')" = '127.0.0.42 /corp.example/10.0.0.53 /lab.example/' ] ||
+    fail 'configure failed to retain only the original scoped resolvers'
+ucode -L "$FORKOP_LIB" "$APPLY" restore force
+[ "$(value 'dhcp.@dnsmasq[0].server')" = '9.9.9.9 /corp.example/10.0.0.53 /lab.example/ /*/10.0.0.54 /#/10.0.0.55' ] ||
+    fail 'rollback lost the original resolver sequence'
+
 # A split DNS entry added while Forkop runs survives reconfigure and rollback.
 printf '%s\n' 'dhcp.@dnsmasq[0].server=9.9.9.9' >"$STATE"
 ucode -L "$FORKOP_LIB" "$APPLY" configure force

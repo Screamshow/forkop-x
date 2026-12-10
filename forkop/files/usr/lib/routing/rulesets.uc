@@ -146,6 +146,31 @@ function normalize_plain_ruleset_value(value, kind) {
     return null;
 }
 
+function strip_list_comment(line) {
+    line = replace(as_string(line), /[[:space:]]*\/\/.*$/, "");
+    return replace(line, /[[:space:]]*#.*$/, "");
+}
+
+function split_domain_subnet_content(data) {
+    let domains = [];
+    let subnets = [];
+
+    for (let line in split(as_string(data), "\n")) {
+        let value = trim(replace(strip_list_comment(line), /\r/g, ""));
+        if (value == "")
+            continue;
+        if (ip.valid_ip_or_cidr(value)) {
+            push(subnets, value);
+            continue;
+        }
+        let domain = domain_config.suffix_to_ascii(value);
+        if (domain != null)
+            push(domains, domain);
+    }
+
+    return { domains, subnets };
+}
+
 function write_optional_lines(path, lines) {
     if (path == null || path == "")
         return;
@@ -649,6 +674,8 @@ function module_exports() {
         patch_source_values,
         import_plain_list,
         import_plain_list_content,
+        strip_list_comment,
+        split_domain_subnet_content,
         extract_ip_cidr,
         extract_ip_cidr_nft_elements,
         extract_ip_cidr_nft_protocol_elements,

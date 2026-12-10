@@ -3,8 +3,13 @@
 let fs = require("fs");
 const GUARD = "meta mark & 0x02000000 == 0 ct mark & 0x02000000 == 0";
 const TABLE = "forkop_proxy_transport";
-const UPGRADE_LOCK = "/var/run/forkop-proxy-transport-upgrade";
+const TABLE_OWNER = 'comment "Forkop proxy transport guard v1"';
+const HOLD_OWNER = 'comment "Forkop proxy transport upgrade hold"';
+const COMPONENTS = ["zapret", "zapret2"];
+const UPGRADE_LOCK = (getenv("FORKOP_PROXY_TRANSPORT_RUN_DIR") || "/var/run") +
+    "/forkop-proxy-transport-upgrade";
 const ZAPRET_ROOT = getenv("FORKOP_ZAPRET_ROOT") || "/opt";
+const HOLD_BASELINE = UPGRADE_LOCK + "/baseline.json";
 function quote(s) { return "'" + replace(s, /'/g, "'\\''") + "'"; }
 function capture(args) {
     let p = fs.popen(join(" ", map(args, quote)) + " 2>/dev/null", "r");
@@ -40,6 +45,29 @@ function original_helper(text) {
         text = replace(text, injected_rule(op), "\tnft " + op + " rule inet $ZAPRET_NFT_TABLE $chain $FW_EXTRA_PRE \"$@\"");
     return text;
 }
+function helper_path(component) {
+    let root = ZAPRET_ROOT + "/" + component;
+    let path = root + "/common/nft.sh";
+    for (let part in [root, root + "/common", path])
+        if (fs.readlink(part) != null) return null;
+    return path;
+}
+function binary_path(component) {
+    return ZAPRET_ROOT + "/" + component + (component == "zapret" ? "/nfq/nfqws" : "/nfq2/nfqws2");
+}
+function replace_helper(path, updated) {
+    let original = fs.lstat(path);
+    if (original?.type != "file") die("Cannot stat zapret transport helper\n");
+    let allocated = capture(["mktemp", path + ".forkop-new.XXXXXX"]);
+    if (!allocated.ok) die("Cannot stage zapret transport helper\n");
+    let stage = trim(allocated.output);
+    if (fs.writefile(stage, updated) != length(updated) ||
+        !fs.chown(stage, original.uid, original.gid) || !fs.chmod(stage, original.mode & 0777) ||
+        !fs.rename(stage, path)) {
+        fs.unlink(stage);
+        die("Cannot replace zapret transport helper\n");
+    }
+}
 function managed_manager() {
     let path = ZAPRET_ROOT + "/zapret-manager-luci/backend.sh";
     if (fs.readlink(ZAPRET_ROOT + "/zapret-manager-luci") != null || fs.readlink(path) != null) return false;
@@ -49,11 +77,9 @@ function managed_manager() {
 }
 function managed_core(component) {
     if (!managed_manager()) return false;
-    let root = ZAPRET_ROOT + "/" + component;
-    let binary = root + (component == "zapret" ? "/nfq/nfqws" : "/nfq2/nfqws2");
-    let helper = root + "/common/nft.sh";
-    for (let path in [root, root + "/common", helper, binary])
-        if (fs.readlink(path) != null) return false;
+    let binary = binary_path(component);
+    let helper = helper_path(component);
+    if (helper == null || fs.readlink(fs.dirname(binary)) != null || fs.readlink(binary) != null) return false;
     let binary_hash = file_hash(binary), source = fs.readfile(helper);
     if (binary_hash == "" || source == null) return false;
     let base_hash = text_hash(original_helper(source));
@@ -78,10 +104,26 @@ function managed_core(component) {
     return binary_hash == legacy.binary && base_hash == legacy.helper && installed.ok &&
         index(split(trim(installed.output), "\n"), component + "-" + legacy.version) >= 0;
 }
+function unowned_producer(component) {
+    let binary = binary_path(component), helper = helper_path(component);
+    if (helper == null || fs.readlink(fs.dirname(binary)) != null) return "unproven";
+    let hashes = [];
+    for (let path in [binary, helper]) {
+        let stat = fs.lstat(path);
+        if (stat == null) {
+            push(hashes, "absent");
+            continue;
+        }
+        let hash = stat.type == "file" ? file_hash(path) : "";
+        if (hash == "") return "unproven";
+        push(hashes, join(":", [stat.inode, stat.ctime, hash]));
+    }
+    return hashes[0] == "absent" && hashes[1] == "absent" ? "absent" : "foreign:" + join(":", hashes);
+}
 function guarded_helper(text) {
     if (index(text, "# Forkop proxy transport NFQUEUE guard v1") >= 0) {
         for (let op in ["add", "insert"])
-            if (index(text, "nft " + op + " rule inet $ZAPRET_NFT_TABLE $chain $FORKOP_NFQ_GUARD $FW_EXTRA_PRE \"$@\"") < 0)
+            if (index(text, injected_rule(op)) < 0)
                 die("Incomplete zapret transport guard; refusing unprotected startup\n");
         return text;
     }
@@ -92,91 +134,189 @@ function guarded_helper(text) {
     }
     return text;
 }
-function guarded_rules(text, table) {
+function queue_rule_updates(text, table, remove_guard) {
     let chain = "", commands = "";
     for (let raw in split(text, "\n")) {
         let line = trim(raw), found = match(line, /^chain ([A-Za-z0-9_]+) \{/);
         if (found) { chain = found[1]; continue; }
-        if (!match(line, /(^|[ \t])queue([ \t]|$)/) || index(replace(line, /0x00000000/g, "0"), GUARD) == 0) continue;
+        if (!match(line, /(^|[ \t])queue([ \t]|$)/)) continue;
+        let guard = match(line, /^meta mark & 0x02000000 == (0x00000000|0) ct mark & 0x02000000 == (0x00000000|0) /);
+        if ((guard != null) != remove_guard) continue;
         let handle = match(line, / # handle ([0-9]+)$/);
         if (chain == "" || !handle) die("Cannot guard zapret queue rule\n");
+        let rule = replace(line, / # handle [0-9]+$/, "");
         commands += "replace rule inet " + table + " " + chain + " handle " + handle[1] + " " +
-            GUARD + " " + replace(line, / # handle [0-9]+$/, "") + "\n";
+            (remove_guard ? substr(rule, length(guard[0])) : GUARD + " " + rule) + "\n";
     }
     return commands;
 }
-function prepare() {
+function owner_identity(pid) {
+    if (!match(pid, /^[1-9][0-9]*$/)) return null;
+    let stat = fs.readfile("/proc/" + pid + "/stat");
+    if (stat == null) return null;
+    let fields = split(substr(trim(stat), rindex(stat, ") ") + 2), " ");
+    if (fields[0] == "Z" || fields[0] == "X" || !match(fields[19] || "", /^[0-9]+$/)) return null;
+    return pid + ":" + fields[19];
+}
+function recorded_owner() {
+    return trim(fs.readfile(UPGRADE_LOCK + "/owner") || "");
+}
+function owner_active(owner) {
+    return owner_identity(split(owner, ":")[0]) == owner;
+}
+function clear_owner() {
+    fs.unlink(HOLD_BASELINE);
+    fs.unlink(UPGRADE_LOCK + "/owner");
+    fs.rmdir(UPGRADE_LOCK);
+}
+function list_table(table) {
+    let result = capture(["nft", "-a", "list", "table", "inet", table]);
+    if (result.ok) return result.output;
+    let tables = capture(["nft", "list", "tables"]);
+    if (!tables.ok || index(split(trim(tables.output), "\n"), "table inet " + table) >= 0)
+        die("Cannot inspect " + table + " transport rules\n");
+    return null;
+}
+function owns_table(text) {
+    return index(map(split(text, "\n"), line => trim(line)), TABLE_OWNER) >= 0;
+}
+function has_upgrade_chain(text) {
+    return match(text || "", /(^|\n)[ \t]*chain upgrade \{/) != null;
+}
+function has_upgrade_hold(text) {
+    return index(text || "", HOLD_OWNER) >= 0;
+}
+function read_hold_baseline() {
+    // Older versions only recorded the owner. An unknown baseline cannot
+    // establish that an installed producer predated the interrupted upgrade.
+    let baseline;
+    try { baseline = json(fs.readfile(HOLD_BASELINE)); } catch (e) {}
+    return baseline?.schema == 1 && type(baseline.components) == "object" ? baseline.components : {};
+}
+const REMOVE_HOLD = "flush chain inet " + TABLE + " upgrade\n" +
+    "delete chain inet " + TABLE + " upgrade\n";
+
+function prepare(recover_orphan, releasing) {
     // Patch the supported producer before it can recreate any queue rules.
     // Write atomically; never truncate the script of a concurrently starting service.
-    let managed = [];
-    for (let component in ["zapret", "zapret2"]) {
-        if (!managed_core(component)) continue;
-        push(managed, component);
-        let root = ZAPRET_ROOT + "/" + component;
-        let path = root + "/common/nft.sh", original = fs.readfile(path);
-        if (original == null) continue;
-        let updated = guarded_helper(original);
-        if (updated != original) {
-            let allocated = capture(["mktemp", path + ".forkop-new.XXXXXX"]);
-            if (!allocated.ok) die("Cannot stage zapret transport guard\n");
-            let stage = trim(allocated.output);
-            if (fs.writefile(stage, updated) == null || !fs.chmod(stage, 0755) || !fs.rename(stage, path))
-                die("Cannot install zapret transport guard\n");
-        }
-    }
-    let existing = capture(["nft", "list", "table", "inet", TABLE]);
-    let exists = existing.ok;
-    if (exists && index(existing.output, 'comment "Forkop proxy transport guard v1"') < 0)
+    let owner = recorded_owner();
+    let existing = list_table(TABLE);
+    if (existing != null && !owns_table(existing))
         die("Refusing to overwrite a foreign proxy transport table\n");
-    let commands = (exists ? "" : 'add table inet ' + TABLE + ' { comment "Forkop proxy transport guard v1"; }\n') +
-        (exists ? "flush chain inet " + TABLE + " output\n" :
-            "add chain inet " + TABLE + " output { type filter hook output priority -151; policy accept; }\n") +
+    let orphan = recover_orphan && !owner_active(owner) && (has_upgrade_chain(existing) || fs.stat(UPGRADE_LOCK) != null);
+    let baseline = (releasing || orphan) && has_upgrade_hold(existing) ? read_hold_baseline() : null;
+    let commands = (existing == null ? "add table inet " + TABLE + " { " + TABLE_OWNER + "; }\n" : "") +
+        (existing == null ? "add chain inet " + TABLE + " output { type filter hook output priority -151; policy accept; }\n" :
+            "flush chain inet " + TABLE + " output\n") +
         "add rule inet " + TABLE + " output ct direction original meta mark & 0x08000000 != 0 meta mark & 0x02000000 == 0 ct mark set ct mark & 0xfdffffff\n" +
         "add rule inet " + TABLE + " output meta mark & 0x02000000 != 0 ct mark set ct mark | 0x02000000\n";
-    for (let table in managed) {
-        let result = capture(["nft", "-a", "list", "table", "inet", table]);
-        if (result.ok) commands += guarded_rules(result.output, table);
+
+    for (let component in COMPONENTS) {
+        if (managed_core(component)) {
+            let path = helper_path(component), original = fs.readfile(path);
+            if (original == null) die("Cannot read zapret transport helper\n");
+            let updated = guarded_helper(original);
+            if (updated != original) replace_helper(path, updated);
+            let rules = list_table(component);
+            if (rules != null) commands += queue_rule_updates(rules, component, false);
+        } else if (baseline != null) {
+            let current = unowned_producer(component);
+            if (index(current, "foreign:") == 0 && current == baseline[component]) continue;
+            if (current != "absent")
+                die("Cannot recover zapret upgrade: " + component + " producer ownership is unverified\n");
+            let rules = list_table(component);
+            if (rules != null && queue_rule_updates(rules, component, false) != "")
+                die("Cannot recover zapret upgrade: an unowned queue is unprotected\n");
+        }
     }
+    if (orphan && has_upgrade_chain(existing))
+        commands += REMOVE_HOLD;
     if (!batch(commands)) die("Cannot apply proxy transport protection\n");
-}
-function owner_identity(pid) {
-    if (!match(pid, /^[1-9][0-9]*$/)) die("Invalid upgrade owner\n");
-    let stat = fs.readfile("/proc/" + pid + "/stat");
-    let fields = stat == null ? null : match(stat, /^.*\) (.*)$/);
-    if (!fields) die("Upgrade owner is no longer running\n");
-    return pid + ":" + split(fields[1], " ")[19];
+    if (orphan) clear_owner();
 }
 function hold(pid) {
     let owner = owner_identity(pid);
-    if (!fs.mkdir(UPGRADE_LOCK, 0700)) {
-        let previous = trim(fs.readfile(UPGRADE_LOCK + "/owner") || "");
-        let previous_pid = split(previous, ":")[0];
-        if (previous == "") die("Incomplete zapret upgrade guard state; protection retained\n");
-        if (previous != owner && match(previous_pid, /^[1-9][0-9]*$/) &&
-            fs.stat("/proc/" + previous_pid) != null && owner_identity(previous_pid) == previous)
-            die("Another zapret upgrade holds the transport guard\n");
+    if (owner == null) die("Invalid or inactive upgrade owner\n");
+    let previous = recorded_owner();
+    if (previous != owner && owner_active(previous))
+        die("Another zapret upgrade holds the transport guard\n");
+    if (!fs.mkdir(UPGRADE_LOCK, 0700) && fs.lstat(UPGRADE_LOCK)?.type != "directory")
+        die("Cannot create zapret upgrade guard lock\n");
+    let existing = list_table(TABLE), baseline = {};
+    if (existing != null && !owns_table(existing))
+        die("Refusing to overwrite a foreign proxy transport table\n");
+    if (has_upgrade_hold(existing)) {
+        // A retry can take over the hold, but it must keep the original
+        // baseline, including a conservative unknown one from older Forkop.
+        baseline = read_hold_baseline();
+    } else {
+        for (let component in COMPONENTS)
+            baseline[component] = managed_core(component) ? "managed" : unowned_producer(component);
     }
-    if (fs.writefile(UPGRADE_LOCK + "/owner", owner) == null)
+    let saved = sprintf("%J", { schema: 1, components: baseline });
+    if (fs.writefile(HOLD_BASELINE, saved) != length(saved))
+        die("Cannot record zapret upgrade producer baseline\n");
+    if (fs.writefile(UPGRADE_LOCK + "/owner", owner) != length(owner))
         die("Cannot record zapret upgrade guard owner\n");
-    prepare();
-    let exists = capture(["nft", "list", "chain", "inet", TABLE, "upgrade"]).ok;
+    prepare(false);
+    let exists = has_upgrade_chain(existing);
     let commands = (exists ? "flush chain inet " + TABLE + " upgrade\n" :
         "add chain inet " + TABLE + " upgrade { type filter hook output priority -152; policy accept; }\n") +
-        'add rule inet ' + TABLE + ' upgrade meta mark & 0x02000000 != 0 counter drop comment "Forkop proxy transport upgrade hold"\n';
+        "add rule inet " + TABLE + " upgrade meta mark & 0x02000000 != 0 counter drop " + HOLD_OWNER + "\n";
     if (!batch(commands)) die("Cannot hold protected transport during zapret package replacement\n");
 }
 function release(pid) {
-    if (trim(fs.readfile(UPGRADE_LOCK + "/owner") || "") != owner_identity(pid))
+    let owner = owner_identity(pid);
+    let previous = recorded_owner();
+    let existing = list_table(TABLE);
+    if (owner != null && previous == "" && !has_upgrade_chain(existing)) return;
+    if (previous != owner)
         die("Zapret upgrade guard owner mismatch\n");
     // Repair the producer and its live queues before unblocking transport.
     // A failed upgrade/unknown rule format leaves the hold in place.
-    prepare();
-    if (!batch("flush chain inet " + TABLE + " upgrade\n")) die("Cannot release zapret upgrade guard\n");
-    fs.unlink(UPGRADE_LOCK + "/owner"); fs.rmdir(UPGRADE_LOCK);
+    prepare(false, true);
+    if (has_upgrade_chain(existing) && !batch(REMOVE_HOLD)) die("Cannot release zapret upgrade guard\n");
+    clear_owner();
 }
+function remove_protection() {
+    if (owner_active(recorded_owner()))
+        die("A zapret upgrade holds the transport guard; retry removal after it finishes\n");
+    let existing = list_table(TABLE);
+    let commands = "";
+    for (let component in COMPONENTS) {
+        let path = helper_path(component);
+        if (path == null || fs.lstat(path)?.type != "file") continue;
+        let source = fs.readfile(path);
+        if (source == null) die("Cannot read zapret transport helper\n");
+        let restored = original_helper(source);
+        if (existing != null && owns_table(existing) && managed_core(component)) {
+            let rules = list_table(component);
+            if (rules != null) commands += queue_rule_updates(rules, component, true);
+        }
+        if (source != restored) replace_helper(path, restored);
+    }
+    if (existing != null && owns_table(existing)) commands += "delete table inet " + TABLE + "\n";
+    if (commands != "" && !batch(commands)) die("Cannot remove proxy transport protection\n");
+    clear_owner();
+}
+
 if (ARGV[0] == "guard-helper-fixture") print(guarded_helper(fs.readfile(ARGV[1])));
-else if (ARGV[0] == "guard-rules-fixture") print(guarded_rules(fs.readfile(ARGV[1]), "zapret"));
-else if (ARGV[0] == "prepare") prepare();
-else if (ARGV[0] == "hold") hold(ARGV[1] || "");
-else if (ARGV[0] == "release") release(ARGV[1] || "");
-else die("Expected prepare, hold or release\n");
+else if (ARGV[0] == "guard-rules-fixture") print(queue_rule_updates(fs.readfile(ARGV[1]), "zapret", false));
+else if (ARGV[0] == "locked-operation") {
+    if (ARGV[1] == "prepare") prepare(true);
+    else if (ARGV[1] == "recover") {
+        if (fs.stat(UPGRADE_LOCK) != null && !owner_active(recorded_owner()))
+            prepare(true);
+    }
+    else if (ARGV[1] == "hold") hold(ARGV[2] || "");
+    else if (ARGV[1] == "release") release(ARGV[2] || "");
+    else if (ARGV[1] == "remove") remove_protection();
+    else die("Expected prepare, recover, hold, release or remove\n");
+} else {
+    // Keep a permanent flock inode to serialize owner recovery with new holds.
+    let lock = 'umask 077; exec 9>>"$1.guard" || exit 1\n' +
+        'if command -v flock >/dev/null 2>&1; then set_flock() { flock "$@"; }; else set_flock() { busybox flock "$@"; }; fi\n' +
+        'if [ "$4" = recover ]; then set_flock -nx 9 || exit 75; else set_flock -x 9 || exit 1; fi\n' +
+        'shift; exec ucode "$@"';
+    exit(system(["sh", "-c", lock, "forkop-proxy-transport", UPGRADE_LOCK, sourcepath(0), "locked-operation", ...ARGV]));
+}
