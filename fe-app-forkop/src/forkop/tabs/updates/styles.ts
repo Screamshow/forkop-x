@@ -177,6 +177,10 @@ export const styles = `
     gap: 8px 12px;
 }
 
+.fkp-backup-dialog__file {
+    margin-block-start: 10px;
+}
+
 .fkp-backup-dialog__filename {
     flex: 1 1 14ch;
     min-width: 0;
