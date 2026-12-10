@@ -15,6 +15,7 @@ const XRUST_MASKED_KEYS = new Set([
   'password',
   'private_key',
   'pre_shared_key',
+  'preshared_key',
   'header_protection_key',
   'public_key',
   'short_id',
@@ -94,7 +95,6 @@ const FORKOP_MASK_AFTER_TOKEN_SPACE = [
   'option gateway',
   'option username',
   'option password',
-  'option private_key',
   'option url',
 ];
 
@@ -159,6 +159,16 @@ function maskOptionPath(line: string, token: string) {
 }
 
 function maskGlobalCheckLine(line: string) {
+  const option = line.match(/^[ \t]*option[ \t]+([^ \t]+)[ \t]+/);
+  if (
+    option &&
+    ['private_key', 'preshared_key', 'pre_shared_key'].includes(
+      option[1].replace(/['"\\]/g, ''),
+    )
+  ) {
+    return `${option[0]}'${MASKED_VALUE}'`;
+  }
+
   let maskedLine = line;
 
   for (const token of FORKOP_MASK_AFTER_TOKEN) {

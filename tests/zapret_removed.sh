@@ -4,6 +4,7 @@
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 LIB=${FORKOP_LIB:-$ROOT/forkop/files/usr/lib}
+read -r XRUST_VERSION _ < "$ROOT/forkop/xrust-pin"
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
@@ -23,7 +24,11 @@ if grep -rIin 'zapret\|nfqws\|nfqueue' \
     grep -viE 'zapret[_-]manager|zapretmanager|zapret manager' |
     grep -Ev \
         -e '^'"$ROOT"'/forkop/files/usr/lib/(config/migration|service/proxy_transport)\.uc:' \
+        -e '^'"$ROOT"'/forkop/files/usr/lib/components/action\.uc:[0-9]+:.*"zapret_excl_tick"' \
+        -e '^'"$ROOT"'/forkop/files/usr/lib/full-uninstall\.sh:[0-9]+:.*FORKOP_ZAPRET_ROOT=' \
         -e '^'"$ROOT"'/forkop/files/usr/lib/service/lifecycle\.uc:[0-9]+:.*Cannot protect Connection transport from zapret' \
+        -e '^'"$ROOT"'/forkop/files/usr/lib/service/watchdog\.uc:[0-9]+:.*cancelled Zapret transport hold' \
+        -e '^'"$ROOT"'/forkop/files/usr/lib/xrust/proxy_transport\.uc:[0-9]+:.*include_zapret_guard' \
         -e '^'"$ROOT"'/forkop/files/usr/lib/xrust/generator\.uc:[0-9]+:.*remain eligible for zapret' >"$WORK/hits"; then
     cat "$WORK/hits" >&2
     fail "Zapret provider references remain"
@@ -40,7 +45,7 @@ echo 'No Zapret provider references in runtime, LuCI, frontend or translations'
 # The Zapret Manager component is still installable from the GUI.
 grep -Fq 'component == "zapret_manager" && (action == "install" || action == "migrate")' "$LIB/components/action.uc" ||
   fail "the Zapret Manager component can no longer be installed"
-grep -Fq 'component == "zapret_manager"' "$LIB/components/updates.uc" ||
+sed -n '/^function valid_component_name(/,/^}/p' "$LIB/components/updates.uc" | grep -Fq '"zapret_manager"' ||
   fail "the Zapret Manager component is no longer a valid component name"
 grep -Fq 'zapret_manager_installed' "$LIB/diagnostics/runtime.uc" ||
   fail "system info no longer reports the Zapret Manager component"
@@ -115,7 +120,7 @@ cat >"$WORK/reenabled.json" <<'JSON'
 JSON
 mkdir -p "$WORK/reenabled-out.json.section-cache" "$WORK/reenabled-out.json.rulesets"
 ucode -L "$LIB" "$LIB/xrust/generator.uc" generate-config-fixture \
-    "$WORK/reenabled.json" "$WORK/reenabled-out.json" 127.0.0.1 0 1 '' 1.14.2-x-1.0.4 \
+    "$WORK/reenabled.json" "$WORK/reenabled-out.json" 127.0.0.1 0 1 '' "$XRUST_VERSION" \
     >"$WORK/reenabled.log" 2>&1 ||
   { cat "$WORK/reenabled.log" >&2; fail "a re-enabled rolled-back rule does not generate"; }
 echo 'A re-enabled rolled-back rule generates a configuration'
@@ -128,7 +133,7 @@ cat >"$WORK/mixed.json" <<'JSON'
   "mixed_proxy_enabled":"1","mixed_proxy_port":"4545"}]}
 JSON
 ucode -L "$LIB" "$LIB/xrust/generator.uc" generate-config-fixture \
-    "$WORK/mixed.json" "$WORK/mixed-out.json" 127.0.0.1 0 1 '' 1.14.2-x-1.0.4 \
+    "$WORK/mixed.json" "$WORK/mixed-out.json" 127.0.0.1 0 1 '' "$XRUST_VERSION" '' 0 0 '' 1 \
     >"$WORK/mixed.log" 2>&1 || { cat "$WORK/mixed.log" >&2; fail "mixed proxy generation failed"; }
 ucode -e '
 let c = json(require("fs").readfile(ARGV[0]));

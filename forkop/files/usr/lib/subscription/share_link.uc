@@ -247,6 +247,10 @@ function add_transport_query(params, outbound) {
         else
             add_query(params, "host", transport.host);
     }
+    else if (transport_type == "httpupgrade") {
+        add_query(params, "path", transport.path);
+        add_query(params, "host", transport.host);
+    }
     else if (transport_type == "xhttp") {
         add_query(params, "path", transport.path);
         add_query(params, "host", transport.host);

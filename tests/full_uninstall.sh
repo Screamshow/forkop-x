@@ -25,7 +25,8 @@ fixture() {
         "$ROOT/etc/config/sing-box-opkg" "$ROOT/etc/config/sing-box.opkg-new" \
         "$ROOT/etc/config/sing-box.opkg-old" "$ROOT/etc/config/sing-box.opkg-dist"
     touch "$ROOT/etc/forkop/secret" "$ROOT/usr/lib/forkop/test" \
-        "$ROOT/usr/lib/forkop/service/package.uc" "$ROOT/etc/config/forkop"
+        "$ROOT/usr/lib/forkop/service/package.uc" "$ROOT/usr/lib/forkop/service/proxy_transport.uc" \
+        "$ROOT/etc/config/forkop"
     for file in etc/sing-box/config.json etc/xrust/config.json etc/config/sing-box usr/bin/sing-box usr/bin/xrust \
         tmp/xrust-rulesets/main-remote-domains-ruleset.tsrs tmp/tachyon-rulesets/main-remote-domains-ruleset.tsrs; do
         printf 'independent core data\n' > "$ROOT/$file"
@@ -70,6 +71,12 @@ SH
     ln -s ../init.d/tailscale "$ROOT/etc/rc.d/S80tailscale"
     cat > "$ROOT/usr/bin/ucode" <<'SH'
 #!/bin/sh
+if [ "${2:-}" = remove ]; then
+    test "$FORKOP_ZAPRET_ROOT" = "$FORKOP_UNINSTALL_ROOT/opt" &&
+        test "$FORKOP_PROXY_TRANSPORT_RUN_DIR" = "$FORKOP_UNINSTALL_ROOT/var/run" || exit 2
+    printf 'proxy-transport-cleanup %s\n' "$*" >> "$FORKOP_UNINSTALL_ROOT/service-calls"
+    exit "${FAIL_TRANSPORT_CLEANUP:-0}"
+fi
 printf 'torrserver-direct-cleanup %s\n' "$*" >> "$FORKOP_UNINSTALL_ROOT/service-calls"
 exit "${FAIL_TORRSERVER_CLEANUP:-0}"
 SH
@@ -153,6 +160,7 @@ grep -qx 'support stop' "$ROOT/service-calls"
 [ ! -e "$ROOT/etc/init.d/forkop-support" ]
 grep -qx 'user Tailscale installation' "$ROOT/etc/init.d/tailscale"
 grep -Fxq "torrserver-direct-cleanup -L $ROOT/usr/lib/forkop $ROOT/usr/lib/forkop/service/package.uc retire-torrserver-direct $ROOT/etc/rc.d" "$ROOT/service-calls"
+grep -Fxq "proxy-transport-cleanup $ROOT/usr/lib/forkop/service/proxy_transport.uc remove" "$ROOT/service-calls"
 [ ! -e "$ROOT/etc/init.d/forkop-torrserver-direct" ]
 
 fixture missing_backup
@@ -170,6 +178,13 @@ run_case complete
 # A legacy mirror file without a Forkop-created backup is not guessed back to
 # /rom. Package removal remains safe and the unknown repository is untouched.
 grep -Fq 'mirror.51343.ru' "$ROOT/etc/opkg/distfeeds.conf"
+
+fixture backed_up_mixed_feeds
+printf '%s\n' 'src/gz existing https://mirror.51343.ru/openwrt/releases/24.10.2/packages/x86/luci' >> "$ROOT/etc/opkg/distfeeds.conf.pre-forkop-mirror"
+printf '%s\n' 'src/gz existing https://mirror.51343.ru/openwrt/releases/24.10.2/packages/x86/luci' >> "$ROOT/etc/opkg/distfeeds.conf"
+cp "$ROOT/etc/opkg/distfeeds.conf.pre-forkop-mirror" "$WORK/mixed-feeds-original"
+run_case complete
+cmp "$ROOT/etc/opkg/distfeeds.conf" "$WORK/mixed-feeds-original"
 
 fixture native_vendor
 printf 'src/gz vendor https://packages.vendor.example/custom\n' > "$ROOT/etc/opkg/customfeeds.conf"
@@ -210,6 +225,11 @@ grep -Fq 'Packages were not removed: forkop' "$ROOT"/tmp/forkop-uninstall.*/outp
 fixture failed_dns_restore
 FAIL_DNS_RESTORE=1 run_case failed
 [ -e "$ROOT/packages/forkop" ] && [ -e "$ROOT/usr/lib/forkop/test" ]
+
+fixture failed_transport_cleanup
+FAIL_TRANSPORT_CLEANUP=1 run_case failed
+[ -f "$ROOT/packages/forkop" ] && [ -f "$ROOT/packages/luci-app-forkop" ]
+[ -f "$ROOT/usr/lib/forkop/service/proxy_transport.uc" ]
 
 fixture failed_torrserver_cleanup
 FAIL_TORRSERVER_CLEANUP=1 run_case complete

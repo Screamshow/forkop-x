@@ -64,9 +64,14 @@ let share=links.serialize_outbound_link(mihomo);
 assert(index(share,"insecure=1")<0,"Mihomo pin export enables unpinned insecure fallback");
 let restored=normalize(share);
 assert(restored.tls.xray_pinned_peer_cert_sha256[0]==pin&&restored.tls.verify_server_name[0]=="pinned.example","Mihomo pin export lost its policy");
-let xray=normalize(sprintf("%J",{outbounds:[{protocol:"hysteria",tag:"x",settings:{version:2,address:"127.0.0.1",port:8443},
+let xray_node={protocol:"hysteria",tag:"x",settings:{version:2,address:"127.0.0.1",port:8443},
  streamSettings:{network:"hysteria",security:"tls",hysteriaSettings:{version:2,auth:"pw"},tlsSettings:{serverName:"localhost",pinnedPeerCertSha256:[ARGV[3]]},
- finalmask:{udp:[{type:"salamander",settings:{password:"mask-password"}}]}}}]}));
+ finalmask:{udp:[{type:"salamander",settings:{password:"mask-password"}}]}}};
+let bad_pin={...xray_node,tag:"bad-pin",streamSettings:{...xray_node.streamSettings,
+ tlsSettings:{serverName:"localhost",pinnedPeerCertSha256:["bad"]}}};
+let xray=normalize(sprintf("%J",{outbounds:[bad_pin,xray_node]}));
+let result=json(fs.readfile(work+"/output"));
+assert(length(result.outbounds)==1 && xray.tag=="x","malformed Xray Hysteria2 pin must reject only its node");
 assert(xray.type=="hysteria2" && xray.tls.xray_pinned_peer_cert_sha256 && xray.tls.xray_pinned_peer_cert_sha256[0]==pin,"Xray Hysteria2 pin dropped");
 assert(xray.obfs?.type=="salamander" && xray.obfs.password=="mask-password","Xray Hysteria2 Salamander dropped");
 UC

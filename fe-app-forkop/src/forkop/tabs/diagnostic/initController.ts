@@ -556,16 +556,22 @@ async function handleShowGlobalCheck() {
   setDiagnosticActionLoading('globalCheck', true);
 
   try {
-    const globalCheck = await ForkopShellMethods.globalCheck(false);
+    const globalCheck = await ForkopShellMethods.globalCheck();
 
     if (globalCheck.success) {
-      const rawGlobalCheckText = (globalCheck.data as string) ?? '';
-      const maskedGlobalCheckText = maskGlobalCheckText(rawGlobalCheckText);
+      const maskedText = maskGlobalCheckText((globalCheck.data as string) ?? '');
 
       ui.showModal(
         _('Global check'),
-        renderModal(rawGlobalCheckText, 'global_check', {
-          maskText: () => maskedGlobalCheckText,
+        renderModal(maskedText, 'global_check', {
+          getText: async ({ maskValues }) => {
+            if (maskValues) return maskedText;
+
+            const result = await ForkopShellMethods.globalCheck(false);
+            if (!result.success) throw new Error(result.error);
+
+            return (result.data as string) ?? '';
+          },
           initialAutoRefresh: false,
           showMaskValuesToggle: true,
         }),

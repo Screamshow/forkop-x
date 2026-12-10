@@ -202,6 +202,45 @@ expect(secondary?.server == "127.0.0.2" && secondary.server_port == 9443 && seco
     secondary.transport.headers["X-Download"] == "yes" && secondary.transport.xmux.h_keep_alive_period == -1 &&
     secondary.tls.server_name == "front.example" && secondary.tls.verify_server_name[0] == "cert.example", "XHTTP download settings were lost");
 let link_serializer = require("subscription.share_link");
+let httpupgrade = normalize(sprintf("%J", { outbounds: [{
+    protocol: "vless", tag: "upgrade", settings: { vnext: [{
+        address: "127.0.0.1", port: 8443, users: [{ id: uuid }]
+    }] },
+    streamSettings: { network: "httpupgrade", security: "none",
+        httpupgradeSettings: { host: "upgrade.example", path: "/proxy?mode=1" } }
+}] }))[0];
+let upgrade_link = link_serializer.serialize_outbound_link(httpupgrade);
+let upgrade_roundtrip = normalize(upgrade_link)[0];
+expect(upgrade_roundtrip.transport?.type == "httpupgrade" &&
+    upgrade_roundtrip.transport.host == "upgrade.example" &&
+    upgrade_roundtrip.transport.path == "/proxy?mode=1", "HTTPUpgrade JSON export lost its host or path");
+
+let tcp_link = vless_base + "type=tcp#plain-tcp";
+let reality_link = vless_base + "security=reality&sni=localhost&pbk=" + pbk + "#reality-default";
+manual.section[0].selector_proxy_links = [tcp_link, reality_link, upgrade_link];
+expect(generate(manual, trojan_core, work+"/generated.json", "1") == 0,
+    "manual link defaults fixture failed: " + log_text());
+let defaults = outbounds_of_type(json(fs.readfile(work+"/generated.json")), ["vless"]);
+expect(defaults[0]?.tls == null && defaults[0]?.transport == null, "plain TCP link changed transport");
+expect(defaults[1]?.tls?.utls?.fingerprint == "chrome" && defaults[1]?.tls?.reality?.public_key == pbk,
+    "manual REALITY lost default fingerprint or public key");
+expect(defaults[2]?.transport?.host == "upgrade.example" && defaults[2]?.transport?.path == "/proxy?mode=1",
+    "manual HTTPUpgrade lost host or path");
+
+let kcp_link = vless_base + "type=KcP&security=none#kcp";
+manual.section[0].selector_proxy_links = [kcp_link];
+expect(generate(manual, trojan_core, work+"/kept.json", "1") != 0 &&
+    has_log("requires mKCP transport"), "manual mKCP was not explicitly rejected");
+let cached_kcp = normalize(kcp_link)[0];
+expect(cached_kcp.transport?.type == "kcp", "subscription silently downgraded mKCP to TCP");
+delete cached_kcp.transport;
+let structured_kcp = { ...vless, tag: "structured-kcp", remark: "structured-kcp", transport: { type: "KcP" } };
+write(work+"/cache/probe-subscription-1.json", { outbounds: [cached_kcp, structured_kcp, vless], format: "uri-list" });
+expect(generate(fixture, trojan_core, work+"/generated.json", "1") == 0 &&
+    has_log("kcp (requires mKCP transport") && has_log("structured-kcp (requires mKCP transport") &&
+    length(outbounds_of_type(json(fs.readfile(work+"/generated.json")), ["vless"])) == 1,
+    "old mKCP cache was not filtered beside a compatible VLESS node");
+
 let exported_split = normalize(link_serializer.serialize_outbound_link(split))[0];
 expect(exported_split.transport.download_settings?.server == "127.0.0.2" &&
     exported_split.transport.download_settings.transport.headers["X-Download"] == "yes" &&
@@ -438,7 +477,7 @@ for (let link in [grpc_multi, replace(grpc_multi, "%2Fsvc%2Fmany", "svc")]) {
         index(last_log_line(), "requires gRPC multi mode") >= 0, "old core silently changed gRPC multi to Tun");
 }
 
-manual.section[0].selector_proxy_links=["ss://Y2hhY2hhMjAtaWV0Zi1wb2x5MTMwNTpwdw@127.0.0.1:8388#SS%20Manual"];
+manual.section[0].selector_proxy_links=["ss://chacha20-ietf-poly1305:pw%23more@127.0.0.1:8388#SS%20Manual"];
 expect(generate(manual,trojan_core,work+"/kept.json","1")!=0,"manual Shadowsocks link accepted on Trojan-capable Xrust");
 expect(index(last_log_line(),"which is not included in Xrust; remove it or use a VLESS, Trojan or Hysteria2 connection")>=0,"unclear manual link error: "+last_log_line());
 manual.section[0].selector_proxy_links=["trojan://pw@127.0.0.1:443?security=tls&sni=localhost#Trojan%20Manual"];

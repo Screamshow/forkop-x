@@ -286,6 +286,10 @@ function restore_snapshot_server() {
     let additional = additional_dnsmasq_servers();
     let kind = uci_get(snapshot_path("server_kind"));
     let value = dnsmasq_option_value("forkop_dns_server");
+    // A pre-existing scoped scalar may have stayed active throughout the
+    // transaction. Preserve its original type unless new servers were added.
+    if (kind == "scalar")
+        additional = filter(additional, entry => !list_has(value, entry));
     uci_delete(current_path);
     if (kind == "list" || length(additional)) {
         // In fixture mode UCI list values are serialized as whitespace-separated
@@ -388,8 +392,11 @@ function dnsmasq_configure_default_instance() {
     if (!snapshot_dnsmasq_default_instance())
         return false;
 
-    uci_delete("dhcp.@dnsmasq[0].server");
-    uci_add_list("dhcp.@dnsmasq[0].server", SB_DNS_INBOUND_ADDRESS);
+    let scoped_servers = filter(additional_dnsmasq_servers(), dnsmasq_server_is_scoped);
+    uci_delete(DNSMASQ_DEFAULT + "server");
+    uci_add_list(DNSMASQ_DEFAULT + "server", SB_DNS_INBOUND_ADDRESS);
+    for (let server in scoped_servers)
+        uci_add_list(DNSMASQ_DEFAULT + "server", server);
     uci_set("dhcp.@dnsmasq[0].noresolv", "1");
     uci_set("dhcp.@dnsmasq[0].cachesize", "0");
     return true;

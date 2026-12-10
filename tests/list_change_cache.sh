@@ -330,12 +330,15 @@ forkop.local_only.remote_domain_lists=https://lists.test/core-managed.srs
 EOF
   signature has-nft-list-update-sources || fail 'local-only subnet projection was omitted from nft replay'
   if signature has-list-update-sources; then fail 'local-only data unexpectedly required a downloaded generation'; fi
-  printf '192.0.2.0/24\n2001:db8:148::/48\n' >"$local_input"
+  printf '192.0.2.0/24\n203.0.113.7 # single IPv4\n2001:db8:148::/48\n' >"$local_input"
   FORKOP_NFT_BATCH_FILE="$WORK/cold-start.nft" updates apply-list-cache local-only ||
     fail 'cold start required a downloaded generation for local files and a core-managed SRS'
   grep -Fq '192.0.2.0/24' "$WORK/cold-start.nft" &&
     grep -Fq '2001:db8:148::/48' "$WORK/cold-start.nft" &&
     grep -Fq '192.0.2.0/24' "$local_ruleset" || fail 'cold start omitted local IPv4 or IPv6'
+  grep -Fq '203.0.113.7' "$WORK/cold-start.nft" &&
+    grep -Fq '203.0.113.7' "$local_ruleset" &&
+    ! grep -Fq 'domain_suffix' "$local_ruleset" || fail 'single IPv4 was not projected as a subnet'
   test ! -e "$FORKOP_RUNTIME_LIST_GENERATION_DIR/manifest.json" ||
     fail 'cold start created an unnecessary downloaded generation'
   printf '198.51.100.0/24\n2001:db8:149::/48\n' >"$local_input"
@@ -346,6 +349,11 @@ EOF
   stamp=$(stat -c '%i %z' "$local_ruleset")
   [ "$(updates prepare-cached-list-nft)" = unchanged ] || fail 'identical replay requested an unnecessary core reload'
   [ "$(stat -c '%i %z' "$local_ruleset")" = "$stamp" ] || fail 'identical replay replaced the core matcher file'
+  mv "$local_input" "$local_input.saved"
+  if updates prepare-cached-list-nft; then fail 'missing local list was treated as successful replay'; fi
+  [ ! -e "$FORKOP_PREPARED_LIST_NFT_FILE" ] &&
+    [ "$(stat -c '%i %z' "$local_ruleset")" = "$stamp" ] || fail 'failed replay changed applied list data'
+  mv "$local_input.saved" "$local_input"
 
   # A pending generation can contain a previous list type or no rule-set.
   # Prepare from the current local bytes once, then change the source again

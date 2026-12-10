@@ -240,14 +240,17 @@ awk '
   in_main && /pkg_list_update/ { update = NR }
   in_main && /ensure_bootstrap_ucode_runtime/ { ensure = NR }
   in_main && /resolve_forkop_release/ { resolve = NR }
+  in_main && /install_json_ucode release-xrust-version/ { pin = NR }
   in_main && /install_resolved_forkop_release/ { dispatch = NR }
   in_main && /detect_legacy_installation/ { detect = NR }
   /^install_resolved_forkop_release\(\) \{/ { in_release = 1 }
   in_release && /download_forkop_packages/ { download = NR }
+  in_release && /stage_fresh_pinned_xrust/ { stage_pin = NR }
   in_release && /ensure_flash_space/ { space = NR }
   in_release && /confirm_legacy_migration/ { confirm = NR }
   in_release && /begin_legacy_migration/ { begin = NR }
   in_release && /cleanup_legacy_installation/ { cleanup = NR }
+  in_release && /pkg_install_files "\$XRUST_PACKAGE_FILE"/ { core = NR }
   in_release && /install_backend_package/ && backend == 0 { backend = NR }
   in_release && /migrate_legacy_configuration/ { migration = NR }
   in_release && /validate_installed_configuration/ { validation = NR }
@@ -255,10 +258,11 @@ awk '
   in_release && /install_selected_sing_box/ { sing_box = NR }
   /^\}/ { in_main = in_release = 0 }
   END {
-    if (detect > 0 && i18n > detect && select_sing_box > i18n &&
-        update > select_sing_box && ensure > update && resolve > ensure &&
-        dispatch > resolve && download > 0 && confirm > download && space > confirm &&
-        backend > space && begin > backend && migration > begin && cleanup > space &&
+    if (detect > 0 && i18n > detect && update > i18n && ensure > update &&
+        resolve > ensure && pin > resolve && select_sing_box > pin &&
+        dispatch > select_sing_box && download > 0 && stage_pin > download &&
+        confirm > stage_pin && space > confirm && core > space &&
+        backend > core && begin > backend && migration > begin && cleanup > space &&
         ui > migration && ui > cleanup &&
         sing_box > ui && validation > sing_box)
       exit 0

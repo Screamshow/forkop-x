@@ -1,4 +1,4 @@
-import { withTimeout } from '../helpers';
+import { withTimeout } from '../helpers/withTimeout';
 
 export async function createBaseApiRequest<T>(
   fetchFn: () => Promise<Response>,
@@ -8,18 +8,8 @@ export async function createBaseApiRequest<T>(
     timeoutMessage?: string;
   },
 ): Promise<IBaseApiResponse<T>> {
-  const wrappedFn = () =>
-    options?.timeoutMs && options?.operationName
-      ? withTimeout(
-          fetchFn(),
-          options.timeoutMs,
-          options.operationName,
-          options.timeoutMessage,
-        )
-      : fetchFn();
-
-  try {
-    const response = await wrappedFn();
+  const request = async (): Promise<IBaseApiResponse<T>> => {
+    const response = await fetchFn();
 
     if (!response.ok) {
       return {
@@ -34,6 +24,17 @@ export async function createBaseApiRequest<T>(
       success: true as const,
       data,
     };
+  };
+
+  try {
+    return await (options?.timeoutMs && options.operationName
+      ? withTimeout(
+          request(),
+          options.timeoutMs,
+          options.operationName,
+          options.timeoutMessage,
+        )
+      : request());
   } catch (e) {
     return {
       success: false as const,

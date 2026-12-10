@@ -1044,12 +1044,49 @@ function install_zapret_manager(action) {
     if (FORKOP_MIRROR_BASE_URL == "")
         action_fail(component, action, "Forkop mirror URL is not configured", current_version);
     if (!run_logged("Migrating Zapret Manager with file rollback",
-        command_from_args([ "sh", "/usr/share/forkop/zapret-manager-migrate.sh", action == "migrate" ? "migrate" : "install", FORKOP_MIRROR_BASE_URL ])))
-        action_fail(component, action, "Zapret Manager migration failed; see component log and recovery result", current_version);
+        command_from_args([ "sh", "/usr/share/forkop/zapret-manager-migrate.sh", action == "migrate" ? "migrate" : "install", FORKOP_MIRROR_BASE_URL ]))) {
+        let incomplete = index(split(last_logged_output, "\n"), "FORKOP_ZM_ERROR=incomplete") >= 0;
+        action_fail(component, action, incomplete
+            ? "Incomplete Zapret Manager installation: RPC file exists without the panel backend"
+            : "Zapret Manager migration failed; see component log and recovery result", current_version);
+    }
     let changed = index(last_logged_output, "FORKOP_ZM_CHANGED=1") >= 0 ? 1 : 0;
     clear_version_caches();
     action_success(component, action, changed ? "Zapret Manager backend, RPC and launchers verified" : "Zapret Manager installation preserved",
         current_version, zapret_manager_web_installed_version(), changed, changed ? "latest" : "installed");
+}
+
+function zapret_manager_owns_cron_job(line) {
+    let fields = split(trim(line), /[ \t]+/);
+    if (fields[5] != ZAPRET_MANAGER_WEB_SCRIPT || fields[0]?.[0] == "#") return false;
+    let tag = match(line, /[ \t]#[ \t]+(zm-[a-z-]+)(=[^ \t]+)?[ \t]*$/);
+    return tag != null && (
+        (fields[6] == "zm_watch" && tag[1] == "zm-rpcd-watch") ||
+        (index([ "versions_cron", "versions_cron_sync" ], fields[6]) >= 0 && tag[1] == "zm-versions") ||
+        (fields[6] == "test_action" && fields[7] == "auto_tick" && tag[1] == "zm-autobest") ||
+        (fields[6] == "zapret_excl_tick" && tag[1] == "zm-excl-auto")
+    );
+}
+
+function remove_zapret_manager_cron_jobs() {
+    let path = "/etc/crontabs/root", info = fs.lstat(path);
+    if (info == null) return true;
+    if (info.type != "file") return false;
+    let original = fs.readfile(path);
+    if (original == null) return false;
+    let updated = join("\n", filter(split(original, "\n"), line => !zapret_manager_owns_cron_job(line)));
+    if (updated == original) return true;
+    let stage = trim(command_output_from_args([ "mktemp", path + ".forkop.XXXXXX" ]));
+    if (stage == "") return false;
+    let replaced = fs.writefile(stage, updated) == length(updated) &&
+        fs.chown(stage, info.uid, info.gid) && fs.chmod(stage, info.mode & 0777) &&
+        fs.readfile(path) == original && fs.rename(stage, path);
+    if (!replaced) {
+        remove_file(stage);
+        return false;
+    }
+    return !command_success_from_args([ "/etc/init.d/cron", "running" ]) ||
+        command_success_from_args([ "/etc/init.d/cron", "restart" ]);
 }
 
 // Remove the web version the way the script's "w" command does.
@@ -1089,6 +1126,8 @@ function remove_zapret_manager(action) {
     for (let path in paths)
         if (fs.readlink(path) != null || (file_exists(path) && !zapret_manager_launcher_owned(read_file(path))))
             action_fail(component, action, "Existing " + path + " was not created by Forkop X or Zapret-Manager and was not removed");
+    if (!remove_zapret_manager_cron_jobs())
+        action_fail(component, action, "Failed to remove Zapret Manager scheduled jobs");
     if (!remove_zapret_manager_web())
         action_fail(component, action, "Failed to remove the Zapret-Manager web version");
 

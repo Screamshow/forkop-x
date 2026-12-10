@@ -12,6 +12,7 @@ BIN="$ROOT/usr/bin/forkop"
 TORRSERVER_DIRECT_INIT="$ROOT/etc/init.d/forkop-torrserver-direct"
 UCODE_BIN="$ROOT/usr/bin/ucode"
 PACKAGE_UC="$ROOT/usr/lib/forkop/service/package.uc"
+TRANSPORT_UC="$ROOT/usr/lib/forkop/service/proxy_transport.uc"
 LOCK="$ROOT/tmp/forkop-full-uninstall.lock"
 COMPONENT_LOCK="$ROOT/var/run/forkop/component-action.lock"
 EDITION="${FORKOP_UNINSTALL_EDITION:-full}"
@@ -33,7 +34,7 @@ repository_plan() {
         [ -f "$file" ] || continue
         [ "$file" != "$ROOT/etc/apk/repositories.d/forkop.list" ] || continue
         source="${file}.pre-forkop-mirror"
-        if [ ! -f "$source" ] || has_mirror "$source" || ! has_mirror "$file"; then
+        if [ ! -f "$source" ] || cmp -s "$source" "$file" || ! has_mirror "$file"; then
             continue
         fi
         FORKOP_MIRROR_BASE_URL="$MIRROR" sh "$rewrite" --print-rewrite "$source" | cmp -s "$file" - ||
@@ -152,6 +153,12 @@ run() {
     fi
     if [ -x "$BIN" ] && ! "$BIN" dnsmasq_restore; then
         echo "Could not restore dnsmasq; removal stopped before deleting packages" >&2
+        return 1
+    fi
+    if [ "$EDITION" = full ] && [ -f "$TRANSPORT_UC" ] &&
+        ! FORKOP_ZAPRET_ROOT="$ROOT/opt" FORKOP_PROXY_TRANSPORT_RUN_DIR="$ROOT/var/run" \
+            "$UCODE_BIN" "$TRANSPORT_UC" remove; then
+        echo "Could not remove proxy transport protection; removal stopped before deleting packages" >&2
         return 1
     fi
     # Retry cleanup of a legacy worker if a previous package update was interrupted.

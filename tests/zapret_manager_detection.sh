@@ -9,6 +9,7 @@ RUNTIME="$ROOT_DIR/forkop/files/usr/lib/diagnostics/runtime.uc"
   cat <<'PRELUDE'
 let sources = {};
 let executable = {};
+let constants = { FORKOP_LITE: false };
 let fs = { readfile: function(path) { return sources[path]; } };
 function as_string(value) { return value == null ? "" : "" + value; }
 function file_executable(path) { return executable[path] == true; }
@@ -31,7 +32,8 @@ let cases = [
     { name: "missing both", expected: false },
     { name: "backend only", backend: true, expected: true },
     { name: "web launcher only", web: replace(upstream, "Zapret-Manager.sh", "ZapretManager_LuCI.sh"), expected: true },
-    { name: "non-executable", zms: upstream, auto: upstream_auto, disabled: true, expected: true },
+    { name: "non-executable launcher", zms: upstream, disabled: true, expected: false },
+    { name: "non-executable with working alternate", zms: upstream, auto: upstream_auto, disabled: true, expected: true },
     { name: "unrelated launchers", zms: "#!/bin/sh\necho hello\n", expected: false },
     { name: "wrong repository", zms: replace(upstream, "StressOzz", "other"), expected: false },
     { name: "wrong script", zms: replace(upstream, "Manager.sh", "Manager.sh.backup"), expected: false }
@@ -48,5 +50,8 @@ for (let test in cases) {
         die("FAIL: " + test.name + "\n");
     print("PASS: " + test.name + "\n");
 }
+constants.FORKOP_LITE = true;
+executable["/opt/zapret-manager-luci/backend.sh"] = true;
+assert(!zapret_manager_is_installed(), "Lite cannot offer the manager component");
 UCODE
 } | ucode -

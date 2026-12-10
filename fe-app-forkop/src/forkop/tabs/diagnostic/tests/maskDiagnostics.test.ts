@@ -97,6 +97,9 @@ describe('diagnostic masking', () => {
       "\toption url 'https://user:password@example.com/subscription?token=secret'",
       "config interface 'wireguard_wan'",
       "\toption private_key 'wireguard-private-secret'",
+      "config wireguard_wireguard_wan 'peer'",
+      "\toption preshared_key 'wireguard-peer-secret'",
+      "\toption\t'pre_shared_key' 'quoted-wireguard-peer-secret'",
       '',
     ].join('\n');
 
@@ -110,10 +113,13 @@ describe('diagnostic masking', () => {
     expect(masked).not.toContain('provider-password');
     expect(masked).not.toContain('token=secret');
     expect(masked).not.toContain('wireguard-private-secret');
+    expect(masked).not.toContain('wireguard-peer-secret');
     expect(masked).toContain("option proxy_string 'MASKED'");
     expect(masked).toContain("option ipaddr 'MASKED'");
     expect(masked).toContain("option url 'MASKED'");
     expect(masked).toContain("option private_key 'MASKED'");
+    expect(masked).toContain("option preshared_key 'MASKED'");
+    expect(masked).toContain("option\t'pre_shared_key' 'MASKED'");
   });
 
   it('masks proxy URIs and credential-bearing URLs from support-report logs', () => {
