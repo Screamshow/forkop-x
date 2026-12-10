@@ -1571,16 +1571,20 @@ function urltest_all_candidate_outbounds(urltest_candidate_tags) {
     return unique_string_array(urltest_candidate_tags);
 }
 
-function deduplicate_alias_outbounds(outbounds, metadata) {
-    let aliases = object_or_empty(object_or_empty(metadata).aliases);
+function deduplicate_alias_outbounds(outbounds, metadata, xray_only) {
+    let aliases = object_or_empty(metadata?.aliases);
+    let xray_alias_names = object_or_empty(metadata?.xrayAliasNames);
+    let included = length(xray_alias_names) ? object_keys_set(outbounds) : {};
     let seen = {};
     let result = [];
     for (let tag in array_or_empty(outbounds)) {
-        let identity = as_string(aliases[tag] || tag);
+        let alias = !xray_only || xray_alias_names[tag] ? aliases[tag] : null;
+        let identity = as_string(alias || tag);
         if (seen[identity])
             continue;
         seen[identity] = true;
-        push(result, tag);
+        // Prefer the named profile if it passed the same local filters.
+        push(result, xray_alias_names[tag] && included[identity] ? identity : tag);
     }
     return result;
 }
@@ -1592,11 +1596,15 @@ function urltest_matching_candidate_outbounds(urltest_candidate_tags, names, cou
     country_filter = runtime_urltest.normalized_country_list(country_filter);
 
     let regex_set = regex_match_set(urltest_candidate_tags, names, regexes);
+    let xray_alias_names = object_or_empty(metadata?.xrayAliasNames);
+    let xray_alias_regex_set = regex_match_set(keys(xray_alias_names), xray_alias_names, regexes);
     let base_filter_configured = name_or_country_filter_configured(name_filter, regexes, country_filter);
     let additional_set = object_keys_set(additional_matches);
     let current_names = {};
     for (let candidate in array_or_empty(urltest_candidate_tags))
         current_names[tag_display_name(candidate, names)] = true;
+    for (let _, name in xray_alias_names)
+        current_names[name] = true;
     let bindings = object_or_empty(metadata?.selectionBindings);
     let bound_connections = {};
     let selected_names = {};
@@ -1615,8 +1623,9 @@ function urltest_matching_candidate_outbounds(urltest_candidate_tags, names, cou
     let result = [];
 
     for (let tag in array_or_empty(urltest_candidate_tags)) {
-        let base_matches = regex_set[tag] || bound_connections[subscription_filter_connections[tag]] ||
-            selected_names[tag_display_name(tag, names)] ||
+        let base_matches = regex_set[tag] || xray_alias_regex_set[tag] ||
+            bound_connections[subscription_filter_connections[tag]] ||
+            selected_names[tag_display_name(tag, names)] || selected_names[xray_alias_names[tag]] ||
             length(filter(array_or_empty(metadata?.filterNames?.[tag]), name => historical_names[name])) > 0 ||
             tag_country_filter_matches(tag, countries, country_filter);
         let matches = additional_set[tag] || base_matches;
@@ -1795,7 +1804,7 @@ function grouped_selector_outbounds(section, selector_tags, group_outbounds, sta
         for (let tag_name in array_or_empty(group_outbounds[group_name]))
             push(selected, tag_name);
 
-    return unique_string_array(selected);
+    return deduplicate_alias_outbounds(selected, state.outboundMetadata, true);
 }
 
 function priority_levels_with_outbounds(group_id, urltest_candidate_tags, state) {

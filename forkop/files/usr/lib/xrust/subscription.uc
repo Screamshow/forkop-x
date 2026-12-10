@@ -265,7 +265,17 @@ function resolve_urltest_profile_aliases(state, outbounds) {
         for (let member in array_or_empty(object_or_empty(group).outbounds))
             if (match(as_string(member), /^proxy(-[0-9]+)*$/) != null)
                 technical_members[member] = true;
-    if (!length(technical_members))
+    let xray_members = {};
+    for (let outbound in outbounds) {
+        if (outbound.type != "xray_balancer")
+            continue;
+        let source_names = array_or_empty(outbound.outbound_names);
+        for (let i = 0; i < length(source_names); i++) {
+            if (outbound.outbounds?.[i] && match(as_string(source_names[i]), /^proxy(-[0-9]+)*$/) != null)
+                xray_members[outbound.outbounds[i]] = true;
+        }
+    }
+    if (!length(technical_members) && !length(xray_members))
         return;
 
     let profiles = {};
@@ -274,8 +284,8 @@ function resolve_urltest_profile_aliases(state, outbounds) {
         let candidate = as_string(outbound.tag || "");
         if (candidate == "")
             continue;
-        let technical = match(candidate, /^proxy(-[0-9]+)*$/) != null;
-        if (technical && !technical_members[candidate])
+        let technical = xray_members[candidate] || match(candidate, /^proxy(-[0-9]+)*$/) != null;
+        if (technical && !technical_members[candidate] && !xray_members[candidate])
             continue;
         let identity = filter_identity.connection_key(outbound);
         if (identity == "")
@@ -286,11 +296,14 @@ function resolve_urltest_profile_aliases(state, outbounds) {
             profiles[identity] = exists(profiles, identity) ? "" : candidate;
     }
 
+    let xray_alias_names = {};
     for (let member, identity in technical_profiles) {
         let profile_tag = profiles[identity];
         if (!profile_tag)
             continue;
         aliases[member] = profile_tag;
+        if (xray_members[member])
+            xray_alias_names[member] = as_string(names[member] || member);
         names[member] = as_string(names[profile_tag] || profile_tag);
         if (countries[profile_tag] != null)
             countries[member] = countries[profile_tag];
@@ -302,6 +315,8 @@ function resolve_urltest_profile_aliases(state, outbounds) {
     metadata.countries = countries;
     metadata.descriptions = descriptions;
     metadata.aliases = aliases;
+    if (length(xray_alias_names))
+        metadata.xrayAliasNames = xray_alias_names;
     state.outboundMetadata = metadata;
 }
 
