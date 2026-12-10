@@ -43,11 +43,12 @@ const START_RUNTIME_LOCK_WAIT_SECONDS = getenv("FORKOP_START_RUNTIME_LOCK_WAIT_S
 const SERVICE_TRIGGER_SYNC_FILE = getenv("FORKOP_SERVICE_TRIGGER_SYNC_FILE") || RUNTIME_STATE_DIR + "/service-triggers.sync";
 const INTERNAL_CONFIG_TRIGGER_GUARD = getenv("FORKOP_INTERNAL_CONFIG_TRIGGER_GUARD") || "/var/run/forkop.internal-config-change";
 const CONFIG_CHANGE_REASON = getenv("FORKOP_CONFIG_CHANGE_REASON") || "on_config_change";
+const CONFIG_BACKUP_ROOT = getenv("FORKOP_CONFIG_BACKUP_ROOT") || "/etc/forkop/backup-restore";
+const CONFIG_BACKUP_JOURNAL = CONFIG_BACKUP_ROOT + "/pending/state.json";
 
 const DNS_APPLY_UC = LIB_DIR + "/dns/apply.uc";
 const UI_UC = LIB_DIR + "/service/ui.uc";
-// Loaded only by the WAN-up hook, and only to put back the routing of a
-// runtime that is otherwise still there; the status and trigger hooks do not.
+const BACKUP_UC = LIB_DIR + "/config/backup.uc";
 const LIFECYCLE_UC = LIB_DIR + "/service/lifecycle.uc";
 
 function shell_quote(value) {
@@ -102,7 +103,7 @@ function command_status_from_args(args) {
 }
 
 function module_args(module_path, args) {
-    let result = [ "ucode", "-L", LIB_DIR, module_path ];
+    let result = [ "ucode", "-L", LIB_DIR, "--", module_path ];
     for (let arg in (type(args) == "array" ? args : []))
         push(result, arg);
     return result;
@@ -314,6 +315,12 @@ function run_pending_reload_if_requested(path, init_script) {
     }
 
     return true;
+}
+
+function drain_pending_reload() {
+    if (file_exists(CONFIG_BACKUP_JOURNAL) || file_exists(RELOAD_STOPPED_FILE) || locks.held(RELOAD_LOCK_DIR))
+        return true;
+    return run_pending_reload_if_requested(PENDING_RELOAD_FILE, SERVICE_INIT);
 }
 
 function schedule_pending_reload_retry(attempt) {
@@ -618,15 +625,55 @@ function start_plan(reason, owner_pid, settings, bin_ok) {
     shell_assignment("INITD_BIN_OK", plan.bin_ok ? "1" : "0");
 }
 
-function start_service(reason, owner_pid) {
-    print("Start Forkop\n");
-    // The worker can outlive the rc.common shell at boot. The lock must
-    // belong to this live worker, not to its already-exited launcher.
-    let runtime_lock_owner = owner_pid_value();
-    if (!acquire_runtime_dir_lock_wait(RELOAD_LOCK_DIR, runtime_lock_owner, START_RUNTIME_LOCK_WAIT_SECONDS)) {
-        command_success_from_args([ "logger", "-t", SERVICE_NAME, "[warn] Forkop start deferred because a runtime reload did not finish in time" ]);
+function recover_configuration_before_start(owner) {
+    if (!file_exists(CONFIG_BACKUP_JOURNAL))
+        return 0;
+
+    // At boot or a cold manual start, the normal startup below will apply
+    // the recovered settings. Keep the journal for explicit runtime recovery
+    // when an interrupted import may have left a live candidate process.
+    if (trim(module_output(LIB_DIR + "/service/state.uc", [ "sing-box-process-count" ])) != "0") {
+        command_success_from_args([ "logger", "-t", SERVICE_NAME,
+            "[error] Interrupted Forkop configuration import requires recovery before starting or reloading the service" ]);
         return 1;
     }
+
+    let status = module_status(BACKUP_UC, [ "recover", "--runtime-lock-held", owner, "--before-start" ]);
+    if (status != 0)
+        command_success_from_args([ "logger", "-t", SERVICE_NAME,
+            "[error] Failed to recover the previous Forkop configuration; startup was refused" ]);
+    return status;
+}
+
+function recover_configuration_at_boot() {
+    if (!file_exists(CONFIG_BACKUP_JOURNAL))
+        return 0;
+    let owner = owner_pid_value();
+    if (!acquire_runtime_dir_lock_wait(RELOAD_LOCK_DIR, owner, START_RUNTIME_LOCK_WAIT_SECONDS))
+        return 1;
+    let status = recover_configuration_before_start(owner);
+    release_runtime_dir_lock(RELOAD_LOCK_DIR);
+    return status;
+}
+
+function acquire_start_lock() {
+    // The worker can outlive the rc.common shell at boot. The lock must
+    // belong to this live worker, not to its already-exited launcher.
+    let owner = owner_pid_value();
+    if (!acquire_runtime_dir_lock_wait(RELOAD_LOCK_DIR, owner, START_RUNTIME_LOCK_WAIT_SECONDS)) {
+        command_success_from_args([ "logger", "-t", SERVICE_NAME, "[warn] Forkop start deferred because a runtime reload did not finish in time" ]);
+        return false;
+    }
+    if (recover_configuration_before_start(owner) == 0)
+        return true;
+    release_runtime_dir_lock(RELOAD_LOCK_DIR);
+    return false;
+}
+
+function start_service(reason, owner_pid) {
+    print("Start Forkop\n");
+    if (!acquire_start_lock())
+        return 1;
 
     let plan = start_plan_value(reason, owner_pid, uci_settings(), null);
     if (!plan.bin_ok) {
@@ -634,7 +681,16 @@ function start_service(reason, owner_pid) {
         return 1;
     }
 
-    let status = command_status_from_args(bin_args([ BIN_PATH, "start" ]));
+    if (!file_exists(LIFECYCLE_UC)) {
+        restore_dnsmasq_failsafe();
+        finish_external_service_action("start", plan.job_id, 1);
+        release_runtime_dir_lock(RELOAD_LOCK_DIR);
+        return 1;
+    }
+
+    // Both the CLI and init.d enter here. Keep the lock through lifecycle
+    // startup without re-entering the public CLI dispatcher.
+    let status = module_status(LIFECYCLE_UC, [ "start" ]);
     release_runtime_dir_lock(RELOAD_LOCK_DIR);
     if (status == 0) {
         clear_start_retry(START_RETRY_FILE);
@@ -659,8 +715,19 @@ function start_service(reason, owner_pid) {
     return status;
 }
 
+function main_service() {
+    if (!acquire_start_lock())
+        return 1;
+
+    let status = module_status(LIFECYCLE_UC, [ "main" ]);
+    release_runtime_dir_lock(RELOAD_LOCK_DIR);
+    if (status == 0)
+        drain_pending_reload();
+    return status;
+}
+
 function restart_service(owner_pid) {
-    if (!acquire_runtime_dir_lock_wait(RELOAD_LOCK_DIR, owner_pid_value(), START_RUNTIME_LOCK_WAIT_SECONDS))
+    if (!acquire_start_lock())
         return 1;
     clear_start_retry(START_RETRY_FILE);
     cancel_scheduled_start_retry(START_RETRY_PID_FILE);
@@ -689,17 +756,22 @@ function stop_finish(job_id, status) {
 }
 
 function stop_service(owner_pid) {
+    if (!acquire_runtime_dir_lock_wait(RELOAD_LOCK_DIR, owner_pid_value(), START_RUNTIME_LOCK_WAIT_SECONDS))
+        return 1;
     clear_start_retry(START_RETRY_FILE);
     cancel_scheduled_start_retry(START_RETRY_PID_FILE);
     let job_id = begin_external_service_action("stop", "initd", owner_pid);
     if (!file_executable(BIN_PATH)) {
         restore_dnsmasq_failsafe();
         finish_external_service_action("stop", job_id, 1);
+        release_runtime_dir_lock(RELOAD_LOCK_DIR);
         return 1;
     }
 
-    let status = command_status_from_args(bin_args([ BIN_PATH, "stop" ]));
-    return stop_finish(job_id, status);
+    let status = module_status(LIFECYCLE_UC, [ "stop" ]);
+    status = stop_finish(job_id, status);
+    release_runtime_dir_lock(RELOAD_LOCK_DIR);
+    return status;
 }
 
 function reload_begin_value(reason, owner_pid, runtime_running_value, service_enabled_value, active_service_action) {
@@ -732,9 +804,14 @@ function reload_begin_value(reason, owner_pid, runtime_running_value, service_en
             return { action: "skip", job_id: "" };
     }
 
-    if (!acquire_runtime_dir_lock(RELOAD_LOCK_DIR, owner_pid || owner_pid_value())) {
-        if (reason != "pending")
-            mark_pending_reload(PENDING_RELOAD_FILE, reason || "reload_busy");
+    if (!acquire_runtime_dir_lock(RELOAD_LOCK_DIR, owner_pid_value())) {
+        if (reason != "pending") {
+            if (!mark_pending_reload(PENDING_RELOAD_FILE, reason || "reload_busy"))
+                return { action: "error", job_id: "" };
+            // The previous owner may have released the lock before the
+            // marker was published. Recheck so either side can hand it off.
+            drain_pending_reload();
+        }
         return { action: "skip", job_id: "" };
     }
 
@@ -815,6 +892,12 @@ function reload_service(reason, owner_pid) {
         return 0;
     }
 
+    if (file_exists(CONFIG_BACKUP_JOURNAL)) {
+        command_success_from_args([ "logger", "-t", SERVICE_NAME,
+            "[error] Interrupted Forkop configuration import requires recovery before reloading the service" ]);
+        return reload_finish_value(reason, plan.job_id, 1, retry == null ? 0 : int(retry[1])).status;
+    }
+
     // Public CLI reload enters this same lock/queue path. Invoke lifecycle
     // directly here, after acquiring the lock, to avoid re-entering initd.
     let status = command_status(command_from_args([ "env", "FORKOP_LIB=" + LIB_DIR, "FORKOP_UI_ACTION_TRACKED=1",
@@ -825,12 +908,7 @@ function reload_service(reason, owner_pid) {
     return finish.status;
 }
 
-function reload_release() {
-    release_runtime_dir_lock(RELOAD_LOCK_DIR);
-    return 0;
-}
-
-function trigger_plan(settings) {
+function trigger_rows(settings) {
     settings = object_or_empty(settings);
     let badwan_enabled = option(settings, "enable_badwan_interface_monitoring", "") == "1";
     let badwan_interfaces = split(replace(trim(option(settings, "badwan_monitored_interfaces", "")), /[ \t\r\n]+/g, " "), " ");
@@ -838,20 +916,53 @@ function trigger_plan(settings) {
     if (delay == "")
         delay = "2000";
 
-    print("delay\t", delay, "\n");
-    print("config\tconfig.change\t", CONFIG_NAME, "\t", SERVICE_INIT, "\treload\t", CONFIG_CHANGE_REASON, "\n");
-    print("interface\tinterface.*.up\twan\t", SERVICE_INIT, "\thandle_wan_up\t\n");
+    let rows = [
+        [ "delay", delay ],
+        [ "config", "config.change", CONFIG_NAME, SERVICE_INIT, "reload", CONFIG_CHANGE_REASON ],
+        [ "interface", "interface.*.up", "wan", SERVICE_INIT, "handle_wan_up", "" ]
+    ];
     if (!badwan_enabled || index(badwan_interfaces, "lan") < 0)
-        print("interface\tinterface.*\tlan\t", SERVICE_INIT, "\treload\tlan-api-address\n");
+        push(rows, [ "interface", "interface.*", "lan", SERVICE_INIT, "reload", "lan-api-address" ]);
 
     if (badwan_enabled) {
         for (let iface in badwan_interfaces) {
             iface = trim(iface);
             if (iface == "" || iface == "wan")
                 continue;
-            print("interface\tinterface.*.up\t", iface, "\t", SERVICE_INIT, "\thandle_wan_up\t", iface, "\n");
+            push(rows, [ "interface", "interface.*.up", iface, SERVICE_INIT, "handle_wan_up", iface ]);
         }
     }
+    return rows;
+}
+
+function trigger_plan(settings) {
+    for (let row in trigger_rows(settings))
+        print(join("\t", row), "\n");
+}
+
+function sync_backup_service_triggers() {
+    let triggers = [];
+    let delay = 0;
+    for (let row in trigger_rows(uci_settings())) {
+        if (row[0] == "delay") {
+            delay = int(row[1]);
+            continue;
+        }
+        let command = [ "run_script", row[3], row[4] ];
+        if (row[5] != "")
+            push(command, row[5]);
+        let selector = row[0] == "config" ? "package" : "interface";
+        let trigger = [ row[1], [ "if", [ "eq", selector, row[2] ], command ] ];
+        if (delay > 0)
+            push(trigger, delay);
+        push(triggers, trigger);
+    }
+
+    let status = command_status(command_from_args([ "ubus", "call", "service", "set",
+        sprintf("%J", { name: SERVICE_NAME, triggers }) ]) + " >/dev/null 2>&1");
+    if (status == 0)
+        initd_service_trigger_sync_requested(SERVICE_TRIGGER_SYNC_FILE);
+    return status;
 }
 
 let mode = ARGV[0] || "";
@@ -886,6 +997,8 @@ else if (mode == "start-plan")
     start_plan(ARGV[1], ARGV[2], uci_settings(), null);
 else if (mode == "start-service")
     exit(start_service(ARGV[1], ARGV[2]));
+else if (mode == "main-service")
+    exit(main_service());
 else if (mode == "start-plan-fixture") {
     let settings = {
         shutdown_correctly: ARGV[2],
@@ -907,8 +1020,12 @@ else if (mode == "reload-begin-fixture") {
 }
 else if (mode == "reload-service")
     exit(reload_service(ARGV[1], ARGV[2]));
-else if (mode == "reload-release")
-    exit(reload_release());
+else if (mode == "drain-pending-reload")
+    exit(drain_pending_reload() ? 0 : 1);
+else if (mode == "recover-configuration-at-boot")
+    exit(recover_configuration_at_boot());
+else if (mode == "sync-backup-service-triggers")
+    exit(sync_backup_service_triggers());
 else if (mode == "trigger-plan")
     trigger_plan(uci_settings());
 else if (mode == "trigger-plan-fixture")

@@ -134,6 +134,7 @@ let fs = require("fs");
 const PENDING_RELOAD_FILE = getenv("TEST_PENDING_RELOAD_FILE");
 const CLAIMED_RELOAD_FILE = PENDING_RELOAD_FILE + ".applying";
 const RELOAD_STOPPED_FILE = PENDING_RELOAD_FILE + ".stopped";
+const CONFIG_BACKUP_JOURNAL = PENDING_RELOAD_FILE + ".backup-journal";
 const RELOAD_LOCK_DIR = "";
 const CONFIG_CHANGE_REASON = "on_config_change";
 const CONFIG_FILE = "";
@@ -146,13 +147,17 @@ const PENDING_RELOAD_MAX_RETRIES = 3;
 let scheduled = [];
 let handed_off = 0;
 let reloads = 0;
+let lock_available = true;
+let lock_held = false;
+let locks = { held: function() { return lock_held; } };
 function as_string(value) { return "" + value; }
 function bool_text(value) { return value == "1"; }
 function initd_should_skip_internal_config_reload() { return false; }
 function initd_should_queue_config_change_reload() { return false; }
 function initd_should_ignore_config_change_reload() { return false; }
 function active_service_action_value() { return ""; }
-function acquire_runtime_dir_lock() { return true; }
+function acquire_runtime_dir_lock() { return lock_available; }
+function owner_pid_value() { return "456"; }
 function release_runtime_dir_lock() {}
 function file_exists(path) { return fs.stat(path) != null; }
 function unlink_file(path) { if (file_exists(path)) fs.unlink(path); }
@@ -161,7 +166,10 @@ function finish_external_service_action() {}
 function initd_service_trigger_sync_requested(file) { return file_exists(file); }
 function mark_pending_reload(path, reason) { return fs.writefile(path, "reason=" + reason + "\n"); }
 function schedule_pending_reload_retry(attempt) { push(scheduled, attempt); return true; }
-function run_pending_reload_if_requested(path) { handed_off += file_exists(path) ? 1 : 0; }
+function run_pending_reload_if_requested(path) {
+    handed_off += file_exists(path) ? 1 : 0;
+    return true;
+}
 function runtime_is_running() { return false; }
 function module_status() { return 1; }
 function command_from_args(args) { return join(" ", args); }
@@ -174,7 +182,7 @@ function command_success_from_args(args) {
     return args[0] == "logger" || system(args) == 0;
 }
 UCODE
-    sed -n '/^function reload_begin_value(/,/^}/p; /^function reload_finish_value(/,/^}/p; /^function reload_service(/,/^}/p' "$INITD_UC"
+    sed -n '/^function drain_pending_reload(/,/^}/p; /^function reload_begin_value(/,/^}/p; /^function reload_finish_value(/,/^}/p; /^function reload_service(/,/^}/p' "$INITD_UC"
     cat <<'UCODE'
 function claim(reason) {
     let action = reload_begin_value(reason || "pending", "123", "1", "1", "");
@@ -227,8 +235,82 @@ assert(fs.readfile(PENDING_RELOAD_FILE) == original);
 fs.unlink(RELOAD_STOPPED_FILE);
 assert(reload_service("pending-retry-1", "123") == 0 && reloads == 1);
 assert(!file_exists(PENDING_RELOAD_FILE) && !file_exists(CLAIMED_RELOAD_FILE));
+
+lock_available = false;
+lock_held = true;
+assert(reload_begin_value("manual", "123", "1", "1", "").action == "skip");
+assert(fs.readfile(PENDING_RELOAD_FILE) == "reason=manual\n" && handed_off == 0);
+assert(drain_pending_reload() && handed_off == 0);
+
+lock_held = false;
+fs.writefile(CONFIG_BACKUP_JOURNAL, "1\n");
+assert(drain_pending_reload() && handed_off == 0);
+fs.unlink(CONFIG_BACKUP_JOURNAL);
+fs.writefile(RELOAD_STOPPED_FILE, "1\n");
+assert(drain_pending_reload() && handed_off == 0);
+fs.unlink(RELOAD_STOPPED_FILE);
+assert(drain_pending_reload() && handed_off == 1);
+
+// Acquisition failed, but the prior owner released the lock before the
+// marker could be published. The queueing process needs to hand it off.
+fs.unlink(PENDING_RELOAD_FILE);
+assert(reload_begin_value("manual", "123", "1", "1", "").action == "skip");
+assert(fs.readfile(PENDING_RELOAD_FILE) == "reason=manual\n" && handed_off == 2);
 UCODE
 } | TEST_PENDING_RELOAD_FILE="$WORK_DIR/retry.pending" ucode -
+
+(
+  export FORKOP_LIB="$WORK_DIR/cli-lib" FORKOP_BIN=/bin/true
+  export FORKOP_RELOAD_LOCK_DIR="$WORK_DIR/cli-reload.lock"
+  export FORKOP_RUNTIME_STATE_DIR="$WORK_DIR/cli-runtime"
+  export FORKOP_CONFIG_BACKUP_ROOT="$WORK_DIR/cli-backup"
+  export FORKOP_UCI_STATE_FILE="$WORK_DIR/cli-uci.json"
+  export FORKOP_START_RUNTIME_LOCK_WAIT_SECONDS=0
+  cli="$ROOT_DIR/forkop/files/usr/bin/forkop"
+  mkdir -p "$FORKOP_LIB/service" "$FORKOP_LIB/config" "$FORKOP_CONFIG_BACKUP_ROOT/pending"
+  ln -s "$ROOT_DIR/forkop/files/usr/lib/core" "$ROOT_DIR/forkop/files/usr/lib/xrust" "$FORKOP_LIB/"
+  cp "$INITD_UC" "$FORKOP_LIB/service/initd.uc"
+  printf 'print(getenv("TEST_XRUST_PROCESS_COUNT") || "0", "\\n");\n' > "$FORKOP_LIB/service/state.uc"
+  cat > "$FORKOP_LIB/config/backup.uc" <<'UCODE'
+let fs = require("fs");
+let lock = getenv("FORKOP_RELOAD_LOCK_DIR") + "/pid";
+assert(ARGV[0] == "recover" && ARGV[1] == "--runtime-lock-held" && trim(fs.readfile(lock)) == ARGV[2]);
+assert(ARGV[3] == "--before-start");
+print("recover\n");
+fs.unlink(getenv("FORKOP_CONFIG_BACKUP_ROOT") + "/pending/state.json");
+UCODE
+  cat > "$FORKOP_LIB/service/lifecycle.uc" <<'UCODE'
+let fs = require("fs");
+assert(fs.stat(getenv("FORKOP_RELOAD_LOCK_DIR") + "/pid") != null);
+assert(fs.stat(getenv("FORKOP_CONFIG_BACKUP_ROOT") + "/pending/state.json") == null);
+print(ARGV[0], "\n");
+UCODE
+  mkdir "$FORKOP_RELOAD_LOCK_DIR"
+  printf '%s\n' "$$" > "$FORKOP_RELOAD_LOCK_DIR/pid"
+  for action in start stop restart main; do
+    if ucode "$cli" "$action" >/dev/null 2>&1; then
+      fail "public $action must respect runtime lock ownership"
+    fi
+  done
+  [ "$(cat "$FORKOP_RELOAD_LOCK_DIR/pid")" = "$$" ] ||
+    fail "blocked CLI lifecycle calls must leave the current owner's lock alone"
+  rm "$FORKOP_RELOAD_LOCK_DIR/pid"
+  rmdir "$FORKOP_RELOAD_LOCK_DIR"
+  touch "$FORKOP_CONFIG_BACKUP_ROOT/pending/state.json"
+  start_output="$(ucode "$cli" start)" || fail "public start failed during backup recovery"
+  [ "$(grep -E '^(recover|start)$' <<<"$start_output")" = $'recover\nstart' ] ||
+    fail "public start must recover the interrupted backup under the runtime lock before startup"
+  [ "$(ucode "$cli" stop)" = stop ] || fail "public stop must use the locked lifecycle path"
+  touch "$FORKOP_CONFIG_BACKUP_ROOT/pending/state.json"
+  if TEST_XRUST_PROCESS_COUNT=1 ucode "$cli" main >/dev/null 2>&1; then
+    fail "public main must reject startup while an interrupted import has a live runtime"
+  fi
+  [ -f "$FORKOP_CONFIG_BACKUP_ROOT/pending/state.json" ] && [ ! -e "$FORKOP_RELOAD_LOCK_DIR" ] ||
+    fail "public main must keep the recovery journal and release the lock after refusal"
+  main_output="$(ucode "$cli" main)" || fail "public main failed during backup recovery"
+  [ "$main_output" = $'recover\nmain' ] || fail "public main must recover before running the locked main lifecycle path"
+  [ ! -e "$FORKOP_RELOAD_LOCK_DIR" ] || fail "public lifecycle calls must release the runtime lock"
+)
 
 start_retry_file="$WORK_DIR/start.retry"
 if initd_ucode start-retry-pending "$start_retry_file" >/dev/null 2>&1; then

@@ -2389,3 +2389,63 @@ msgstr "Не удалось применить порты Tailscale. Преды�
 
 msgid "Could not apply the Tailscale ports or restore the previous rules."
 msgstr "Не удалось применить порты Tailscale и восстановить предыдущие правила."
+
+msgid "Configuration backup"
+msgstr "Резервная копия"
+
+msgid "Export"
+msgstr "Экспорт"
+
+msgid "Import"
+msgstr "Импорт"
+
+msgid "Import failed. The previous configuration was restored."
+msgstr "Импорт не удался. Прежняя конфигурация восстановлена."
+
+msgid "Import requires recovery. Check the Forkop log."
+msgstr "Требуется восстановление после импорта. Проверьте журнал Forkop."
+
+msgid "Save or discard pending Forkop changes before importing."
+msgstr "Сохраните или отмените незавершённые изменения Forkop перед импортом."
+
+msgid "The backup upload expired. Select the file again."
+msgstr "Срок хранения загруженной копии истёк. Выберите файл заново."
+
+msgid "The backup references a network interface unavailable on this router."
+msgstr "В копии указан сетевой интерфейс, которого нет на этом роутере."
+
+msgid "The configuration references a file outside Forkop’s backup directories."
+msgstr "Конфигурация ссылается на файл вне поддерживаемых каталогов Forkop."
+
+msgid "This backup file is invalid or incompatible with this router."
+msgstr "Резервная копия повреждена или несовместима с этим роутером."
+
+msgid "Backup operation failed."
+msgstr "Не удалось выполнить операцию с резервной копией."
+
+msgid "Importing configuration…"
+msgstr "Импортируем конфигурацию…"
+
+msgid "Could not confirm the import result. Check Forkop status."
+msgstr "Не удалось подтвердить результат импорта. Проверьте состояние Forkop."
+
+msgid "Import configuration"
+msgstr "Импорт конфигурации"
+
+msgid "Import replaces all saved Forkop X settings with the settings from this file."
+msgstr "Импорт полностью заменит сохранённые настройки Forkop X настройками из файла."
+
+msgid "Continue"
+msgstr "Продолжить"
+
+msgid "Select a backup file up to 8 MB."
+msgstr "Выберите резервную копию размером до 8 МБ."
+
+msgid "Checking backup…"
+msgstr "Проверяем резервную копию…"
+
+msgid "Choose file"
+msgstr "Выбрать файл"
+
+msgid "No file selected"
+msgstr "Файл не выбран"

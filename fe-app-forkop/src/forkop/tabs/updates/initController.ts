@@ -47,6 +47,7 @@ import {
   subscribeRuntimeUiState,
 } from '../../services/runtimeUiState.service';
 import { Forkop } from '../../types';
+import { renderConfigurationBackup } from './configurationBackup';
 import { renderFullUninstall } from './fullUninstall';
 import { renderLanguage } from './language';
 import { isReadOnlyForkopView } from '../../methods/shell/readForkopStatus';
@@ -1153,6 +1154,9 @@ function renderUpdatesComponents() {
   );
   if (!isReadOnlyForkopView()) {
     columns[2].push(
+      renderConfigurationBackup(
+        isAnyActionLoading() || isServiceRuntimeActionLoading(),
+      ),
       renderFullUninstall(
         isAnyActionLoading() || isServiceRuntimeActionLoading(),
       ),

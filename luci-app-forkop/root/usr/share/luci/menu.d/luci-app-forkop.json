@@ -105,6 +105,46 @@
     },
     "leaf": true
   },
+  "admin/services/forkop/config-backup": {
+    "action": {
+      "type": "function",
+      "module": "luci.controller.forkop_backup",
+      "function": "action",
+      "post": true
+    },
+    "auth": {
+      "methods": [
+        "cookie:sysauth_https",
+        "cookie:sysauth_http"
+      ],
+      "login": true
+    },
+    "depends": {
+      "acl": [
+        "luci-app-forkop"
+      ]
+    },
+    "leaf": true
+  },
+  "admin/services/forkop/config-backup-upload": {
+    "action": {
+      "type": "function",
+      "module": "luci.controller.forkop_backup",
+      "function": "upload"
+    },
+    "auth": {
+      "methods": [
+        "cookie:sysauth_https",
+        "cookie:sysauth_http"
+      ]
+    },
+    "depends": {
+      "acl": [
+        "luci-app-forkop"
+      ]
+    },
+    "leaf": true
+  },
   "admin/services/forkop/ui-write": {
     "action": {
       "type": "function",

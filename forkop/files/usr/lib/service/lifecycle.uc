@@ -38,6 +38,7 @@ const POST_START_LATENCY_FILE = getenv("FORKOP_POST_START_LATENCY_FILE") || RUNT
 const START_FAILURE_FILE = getenv("FORKOP_START_FAILURE_FILE") || RUNTIME_STATE_DIR + "/start.failure";
 const WATCHDOG_READY_FILE = getenv("FORKOP_WATCHDOG_READY_FILE") || RUNTIME_STATE_DIR + "/watchdog.ready";
 const TRANSITION_RECOVERY_FILE = RUNTIME_STATE_DIR + "/transition-recovery.json";
+const BACKUP_PENDING_DIR = (getenv("FORKOP_CONFIG_BACKUP_ROOT") || "/etc/forkop/backup-restore") + "/pending";
 const RUNTIME_CONFIG_ERROR_FILE = getenv("FORKOP_RUNTIME_CONFIG_ERROR_FILE") || RUNTIME_STATE_DIR + "/config-error";
 const MANAGED_UPGRADE_SING_BOX_MARKER = getenv("FORKOP_MANAGED_UPGRADE_SING_BOX_MARKER") || "/tmp/forkop-managed-upgrade-sing-box";
 const MANAGED_UPGRADE_SING_BOX_WAIT_SECONDS = int(getenv("FORKOP_MANAGED_UPGRADE_SING_BOX_WAIT_SECONDS") || "15");
@@ -115,6 +116,7 @@ const AUTOMATIC_LATENCY_PENDING_FILE = getenv("FORKOP_AUTOMATIC_LATENCY_PENDING_
 const PACKAGES_UC = LIB_DIR + "/core/packages.uc";
 
 let start_subscription_update_lock_held = false;
+let backup_lock_owner = "";
 let subscription_caches_prepared = getenv("FORKOP_SUBSCRIPTION_CACHES_PREPARED") || "0";
 let subscription_runtime_no_refresh = getenv("FORKOP_SUBSCRIPTION_RUNTIME_NO_REFRESH") || "0";
 let subscription_deferred_sections = "";
@@ -188,17 +190,8 @@ function command_success_from_args(args) {
     return command_status(command_from_args(args) + " >/dev/null 2>&1") == 0;
 }
 
-function external_config_fingerprint() {
-    let data = fs.readfile(CONFIG_FILE);
-    if (data == null)
-        return "";
-
-    let lines = [];
-    for (let line in split(as_string(data), "\n"))
-        if (match(as_string(line), /^[ \t]*option[ \t]+shutdown_correctly([ \t]|$)/) == null)
-            push(lines, line);
-
-    return join("\n", lines);
+function external_config_fingerprint(path) {
+    return uci_core.committed_config_fingerprint(path || CONFIG_FILE) ?? "";
 }
 
 function trim(value) {
@@ -644,6 +637,9 @@ function validate_start_config() {
 }
 
 function acquire_start_subscription_update_lock() {
+    if (backup_lock_owner != "")
+        return holds_backup_lock(SUBSCRIPTION_UPDATE_LOCK_DIR, backup_lock_owner);
+
     if (module_success(STATE_UC, [ "acquire-runtime-dir-lock-wait", SUBSCRIPTION_UPDATE_LOCK_DIR, owner_pid(), "300" ])) {
         start_subscription_update_lock_held = true;
         return true;
@@ -1673,7 +1669,7 @@ function stop() {
     // The UI and normal init.d Stop are explicit shutdowns. Package upgrades
     // and internal component transitions must retain the ownership guard.
     let internal_stop = getenv("FORKOP_INTERNAL_SERVICE_STOP") == "1" ||
-        fs.stat(PACKAGE_UPGRADE_QUIESCE_FILE) != null ||
+        module_success(UI_UC, [ "package-upgrade-transition-active" ]) ||
         fs.stat(MANAGED_UPGRADE_SING_BOX_MARKER) != null;
     // Only an operator stop blocks the pending handoff. Failure cleanup uses
     // stop_main() directly so the queued request can recover a stopped core.
@@ -1902,12 +1898,13 @@ function reload_reason_for_generation(reason, pending, generation_current) {
     return reason;
 }
 
-function reload(reason, cold_restart) {
+function reload(reason, cold_restart, backup_rollback) {
     reload_core_transaction = null;
     let recovery_status = recover_guarded_reload();
     if (recovery_status != 0)
         return recovery_status;
     reason = as_string(reason || "");
+    let configuration_import = reason == "config-backup";
     // Retry a completed generation locally only while its source signature
     // matches UCI. Cancelling or replacing a failed edit needs a new generation
     // before the pending runtime apply can continue.
@@ -2028,6 +2025,34 @@ function reload(reason, cold_restart) {
         plan.needs_sing_box_reload = 1;
         plan.needs_nft_rebuild = 1;
         plan.needs_cron_refresh = 1;
+    }
+    if (configuration_import) {
+        // A backup may change the private subscription filter bindings while
+        // preserving the UCI filter names and all other core settings.
+        plan.has_work = 1;
+        plan.needs_sing_box_reload = 1;
+    }
+    if (backup_rollback) {
+        // A failed import may have applied the core and nft policy before DNS
+        // or cron failed. The saved reload signatures can still be the old ones.
+        plan.has_work = 1;
+        plan.changed_service_triggers = 1;
+        plan.needs_sing_box_reload = 1;
+        plan.needs_nft_rebuild = 1;
+        plan.needs_cron_refresh = 1;
+        let dont_touch_dhcp = setting_bool("dont_touch_dhcp", false);
+        plan.needs_dnsmasq_configure = !dont_touch_dhcp ? 1 : 0;
+        plan.needs_dnsmasq_restore = dont_touch_dhcp && dnsmasq_managed_state ? 1 : 0;
+        // The backup journal restored the preceding generation independently
+        // of the current reload-state signatures. Rebuild the old policy from
+        // that local generation even when the rejected import changed sources.
+        let cached_lists = list_update_sources && (
+            module_success(UPDATES_UC, [ "runtime-list-cache-active" ]) ||
+            module_success(UPDATES_UC, [ "list-cache-valid" ]));
+        plan.changed_list = list_update_sources && !cached_lists ? 1 : 0;
+        plan.needs_list_update = plan.changed_list;
+        if (cached_lists)
+            reason = "list-content";
     }
     write_service_trigger_sync_state(plan.changed_service_triggers);
 
@@ -2356,6 +2381,57 @@ function reload_tracked(reason) {
     return status;
 }
 
+function holds_backup_lock(path, owner) {
+    return match(owner, /^[1-9][0-9]*$/) != null &&
+        trim(fs.readfile(path + "/pid")) == owner &&
+        command_success_from_args([ "kill", "-0", owner ]);
+}
+
+function backup_recover_reload(owner) {
+    if (!holds_backup_lock(RELOAD_LOCK_DIR, as_string(owner)))
+        return 2;
+
+    let status = recover_guarded_reload();
+    // The guarded recovery may have stopped an incomplete runtime. Once its
+    // guard is gone, backup recovery can restore the files and start it again.
+    return status == 1 && !transition_guard_present() ? 0 : status;
+}
+
+function backup_apply(owner, operation, expected_path) {
+    owner = as_string(owner);
+    if ((operation != "apply" && operation != "rollback") || !expected_path ||
+        !holds_backup_lock(RELOAD_LOCK_DIR, owner) || !holds_backup_lock(SUBSCRIPTION_UPDATE_LOCK_DIR, owner))
+        return 2;
+
+    let fingerprint = external_config_fingerprint(expected_path);
+    let delta = (getenv("FORKOP_UCI_SAVE_DIR") || "/tmp/.uci") + "/" + CONFIG_NAME;
+    let configuration_matches = () => fingerprint != "" && fingerprint == external_config_fingerprint() &&
+        (fs.stat(delta)?.size || 0) == 0;
+    if (!configuration_matches())
+        return 1;
+    backup_lock_owner = owner;
+    let status = reload("config-backup", false, operation == "rollback");
+    if (status != 0)
+        return status;
+
+    if (subscription_deferred_sections != "" ||
+        !module_success(STATE_UC, [ "forkop-stably-running", RT_TABLE_NAME, NFT_TABLE_NAME,
+            NFT_FAKEIP_MARK, as_string(RUNTIME_STABLE_MIN_AGE) ]) ||
+        !configuration_matches())
+        return 1;
+    // A verified rollback rebuilt the old nft and core policy even if a
+    // restored retry marker belonged to a preceding, obsolete generation.
+    if (fs.lstat(LIST_UPDATE_RELOAD_FILE) &&
+        (operation != "rollback" || !fs.unlink(LIST_UPDATE_RELOAD_FILE)))
+        return 1;
+
+    // WAN and configuration-change trigger registration is normally done
+    // by init.d after it releases the reload lock. Use the same trigger plan
+    // directly here to avoid re-entering the init.d/procd lock while importing.
+    status = module_status(LIB_DIR + "/service/initd.uc", [ "sync-backup-service-triggers" ]);
+    return status == 0 && !configuration_matches() ? 1 : status;
+}
+
 function reload_reason_fixture(reason) {
     reason = as_string(reason || "");
     reason = reload_reason_for_generation(reason, fs.stat(LIST_UPDATE_RELOAD_FILE) != null,
@@ -2434,6 +2510,19 @@ function restart() {
 function manual_restart() {
     log_message("Preparing fresh remote data for manual Forkop restart", "info");
 
+    // Keep lifecycle reloads out of the interval between atomic cache
+    // publication and the final stop/start. The prepare workers inherit this
+    // ownership and therefore do not release or reacquire the same lock.
+    if (!module_success(STATE_UC, [ "acquire-runtime-dir-lock", RELOAD_LOCK_DIR, owner_pid() ])) {
+        log_message("Manual restart deferred because another runtime transition is active", "warn");
+        return 75;
+    }
+    if (fs.lstat(BACKUP_PENDING_DIR)) {
+        release_reload_lock();
+        log_message("Manual restart deferred until the configuration backup is recovered", "warn");
+        return 75;
+    }
+
     // A new runtime may schedule its own latency test. Invalidate the previous
     // generation first so its worker exits at the next batch boundary instead
     // of resuming alongside the new runtime.
@@ -2442,13 +2531,6 @@ function manual_restart() {
         log_message("Canceled the previous automatic latency test before manual Forkop restart", "info");
     }
 
-    // Keep lifecycle reloads out of the interval between atomic cache
-    // publication and the final stop/start. The prepare workers inherit this
-    // ownership and therefore do not release or reacquire the same lock.
-    if (!module_success(STATE_UC, [ "acquire-runtime-dir-lock", RELOAD_LOCK_DIR, owner_pid() ])) {
-        log_message("Manual restart deferred because another runtime transition is active", "warn");
-        return 75;
-    }
     let prepare_env = { FORKOP_MANUAL_RESTART_LOCK_HELD: "1" };
 
     if (module_status_with_env(UPDATES_UC, [ "subscription-prepare-only", "", "" ], prepare_env) != 0) {
@@ -2581,6 +2663,10 @@ else if (mode == "stop")
     status = stop();
 else if (mode == "reload")
     status = reload_tracked(ARGV[1] || "");
+else if (mode == "backup-apply")
+    status = backup_apply(ARGV[1], ARGV[2], ARGV[3]);
+else if (mode == "backup-recover-reload")
+    status = backup_recover_reload(ARGV[1]);
 else if (mode == "reload-reason-fixture") {
     reload_reason_fixture(ARGV[1] || "");
     status = 0;

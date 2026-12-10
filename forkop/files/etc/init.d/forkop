@@ -21,6 +21,12 @@ initd_ucode() {
         ucode -L "$FORKOP_LIB" "$FORKOP_INITD_UC" "$@"
 }
 
+boot() {
+    # Restore a pending configuration before procd reads service triggers.
+    initd_ucode recover-configuration-at-boot || return 1
+    start "$@"
+}
+
 sync_service_triggers() {
     _procd_call sync_service_triggers_payload
 }
@@ -101,10 +107,10 @@ reload_service() {
     local reason="$1"
     local result status
 
-    trap 'initd_ucode reload-release >/dev/null 2>&1 || true' INT TERM
+    # The ucode worker owns the reload lock. A signal received by rc.common
+    # cannot release it while the worker or a backup is still running.
     result="$(initd_ucode reload-service "$reason" "$$")"
     status="$?"
-    trap - INT TERM
 
     case "$result" in
         sync)

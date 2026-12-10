@@ -154,4 +154,41 @@ export const styles = `
     flex-wrap: wrap;
     gap: 6px;
 }
+
+#modal_overlay .modal:has(.fkp-backup-dialog) {
+    max-width: min(32rem, calc(100vw - 24px));
+}
+
+.fkp-backup-dialog {
+    display: grid;
+    min-width: 0;
+    gap: 14px;
+}
+
+.fkp-backup-dialog > p {
+    margin: 0;
+}
+
+.fkp-backup-dialog__file,
+.fkp-backup-dialog__actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+}
+
+.fkp-backup-dialog__filename {
+    flex: 1 1 14ch;
+    min-width: 0;
+    color: var(--text-color-medium, #888);
+    overflow-wrap: anywhere;
+}
+
+.fkp-backup-dialog__status:empty {
+    display: none;
+}
+
+.fkp-backup-dialog__actions {
+    justify-content: flex-end;
+}
 `;
