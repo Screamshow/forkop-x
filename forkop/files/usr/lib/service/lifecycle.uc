@@ -1160,7 +1160,7 @@ function stop_main(allow_process_conflict) {
         return 2;
     }
     if (process_conflict)
-        log_message("Additional sing-box process detected; explicit Stop will terminate all Xrust runtimes", "warn");
+        log_message("Additional Xrust process detected; explicit Stop will terminate all Xrust runtimes", "warn");
 
     remove_file(WATCHDOG_READY_FILE);
     log_message("Stopping Forkop", "info");

@@ -480,7 +480,7 @@ function ensure_custom_ruleset(config, reference) {
     let extension = runtime_rulesets.file_extension(reference);
     if (substr(reference, 0, 1) == "/") {
         if (extension != "srs" && extension != "json")
-            runtime_generate_unsupported("local rule_set extension is not supported by sing-box config generation");
+            runtime_generate_unsupported("local rule_set extension is not supported by Xrust config generation");
         push(config.route.rule_set, {
             type: "local",
             tag: tag_name,
@@ -502,7 +502,7 @@ function ensure_custom_ruleset(config, reference) {
         push(config.route.rule_set, rule_set);
     }
     else {
-        runtime_generate_unsupported("rule_set reference is not supported by sing-box config generation");
+        runtime_generate_unsupported("rule_set reference is not supported by Xrust config generation");
     }
 
     return { tag: tag_name, kind };
@@ -1278,13 +1278,13 @@ function assert_unique_outbound_tags(config) {
     let seen = {};
     for (let outbound in array_or_empty(config.outbounds)) {
         if (type(outbound) != "object")
-            runtime_generate_unsupported("generated sing-box outbound is not an object");
+            runtime_generate_unsupported("generated Xrust outbound is not an object");
 
         let tag_name = as_string(outbound.tag || "");
         if (tag_name == "")
-            runtime_generate_unsupported("generated sing-box outbound has an empty tag");
+            runtime_generate_unsupported("generated Xrust outbound has an empty tag");
         if (seen[tag_name])
-            runtime_generate_unsupported("generated sing-box config has duplicate outbound tag '" + tag_name + "'");
+            runtime_generate_unsupported("generated Xrust config has duplicate outbound tag '" + tag_name + "'");
         seen[tag_name] = true;
     }
 }
@@ -2642,7 +2642,7 @@ function manual_link_outbound(link, tag_name) {
         return manual_trojan_outbound(link, tag_name);
     if (scheme == "hysteria2" || scheme == "hy2")
         return manual_hysteria2_outbound(link, tag_name);
-    runtime_generate_unsupported("manual proxy link scheme is not supported by sing-box config generation yet");
+    runtime_generate_unsupported("manual proxy link scheme is not supported by Xrust config generation yet");
 }
 
 function add_manual_proxy_link(config, state, section_name, manual_index, link, taken, selector_tags, urltest_candidate_tags) {
@@ -3795,7 +3795,7 @@ function add_outbound_for_section(config, section, taken, dns_state) {
     let action = option(section, "action", "");
     let section_name = section[".name"];
     if (!valid_section_name(section_name))
-        runtime_generate_unsupported("section name is not safe for sing-box config generation");
+        runtime_generate_unsupported("section name is not safe for Xrust config generation");
     let unsupported_matcher = unsupported_matcher_key(section);
     if (unsupported_matcher != "")
         runtime_generate_unsupported("section has unsupported matcher " + unsupported_matcher);

@@ -682,7 +682,7 @@ function stop_managed_sing_box_and_wait(timeout) {
     }
 
     if (!command_success_from_args([ XRUST_INIT, "stop" ])) {
-        log_controlled_transition_failure("sing-box stop command failed", provenance);
+        log_controlled_transition_failure("Xrust stop command failed", provenance);
         return false;
     }
 
@@ -699,7 +699,7 @@ function stop_managed_sing_box_and_wait(timeout) {
         );
         if (observation == "reused" || observation == "extra") {
             log_controlled_transition_failure(observation == "reused" ?
-                "old PID was reused" : "extra sing-box appeared while stopping", provenance);
+                "old PID was reused" : "extra Xrust appeared while stopping", provenance);
             return false;
         }
         if (observation == "exited")
@@ -776,7 +776,7 @@ function start_managed_sing_box_and_verify(timeout) {
     // A Forkop start invoked by procd can inherit fd 1000. Detach the nested
     // sing-box service command from that lock, then verify its actual state.
     if (!command_start_without_procd_lock([ XRUST_INIT, "start" ])) {
-        log_controlled_transition_failure("sing-box start command failed", null);
+        log_controlled_transition_failure("Xrust start command failed", null);
         return false;
     }
 
@@ -784,7 +784,7 @@ function start_managed_sing_box_and_verify(timeout) {
         if (sing_box_single_owned_service_runtime())
             return true;
         if (sing_box_process_count() > 1) {
-            log_controlled_transition_failure("multiple sing-box processes appeared after start", null);
+            log_controlled_transition_failure("multiple Xrust processes appeared after start", null);
             return false;
         }
         if (timeout <= 0)
@@ -805,14 +805,14 @@ function controlled_replace_managed_sing_box_runtime(timeout) {
 
 function reload_sing_box_runtime(previous_pid, config_hash_before, config_hash_after, force) {
     if (!sing_box_runtime_reload_needed(config_hash_before, config_hash_after, force)) {
-        command_success_from_args([ "logger", "-t", "forkop", "[info] sing-box reload skipped: configuration is unchanged" ]);
+        command_success_from_args([ "logger", "-t", "forkop", "[info] Xrust reload skipped: configuration is unchanged" ]);
         return;
     }
 
-    command_success_from_args([ "logger", "-t", "forkop", "[info] Reloading sing-box runtime" ]);
+    command_success_from_args([ "logger", "-t", "forkop", "[info] Reloading Xrust runtime" ]);
     let timeout = getenv("FORKOP_SING_BOX_RELOAD_PID_TIMEOUT") || "15";
     if (!controlled_replace_managed_sing_box_runtime(timeout)) {
-        command_success_from_args([ "logger", "-t", "forkop", "[fatal] Controlled sing-box replacement failed. Aborted." ]);
+        command_success_from_args([ "logger", "-t", "forkop", "[fatal] Controlled Xrust replacement failed. Aborted." ]);
         exit(1);
     }
 }
