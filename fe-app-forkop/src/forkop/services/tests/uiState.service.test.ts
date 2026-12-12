@@ -25,6 +25,10 @@ describe('confirmed restart conflict in UI state', () => {
         false,
       );
       clock.mockReturnValue(6000);
+      applyUiStateToStore(state, false);
+      expect(store.get().servicesInfoWidget.data.restartConflictConfirmed).toBe(
+        false,
+      );
       applyUiStateToStore(state);
       expect(store.get().servicesInfoWidget.data.restartConflictConfirmed).toBe(
         true,

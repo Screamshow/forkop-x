@@ -12,7 +12,7 @@ let filter_identity = require("subscription.filter_identity");
 let filter_selection = require("subscription.filter_selection");
 // Keep private connection identities out of outboundMetadata/UI caches.
 let subscription_filter_connections = {};
-let subscription_previous_password_connections = {};
+let subscription_previous_connections = {};
 let runtime_xray_client_features = [];
 let runtime_country = require("xrust.country");
 let clash_api = require("xrust.clash_api");
@@ -63,11 +63,6 @@ let int_option = common.int_option;
 let url_decode = runtime_url.decode;
 let url_scheme = runtime_url.scheme;
 let url_fragment = runtime_url.fragment;
-let url_strip_fragment_value = runtime_url.strip_fragment;
-let url_host = runtime_url.host;
-let url_port = runtime_url.port;
-let url_userinfo = runtime_url.userinfo;
-let url_query_params = runtime_url.query_params;
 
 const CONFIG_NAME = "forkop";
 
@@ -699,6 +694,8 @@ function unsupported_tcp_finalmask(endpoint) {
 }
 
 function unsupported_xray_client_option(outbound) {
+    if (outbound.type == "trojan" && outbound.tls?.enabled !== true)
+        return "requires TLS for Trojan";
     let transport = object_or_empty(outbound.transport);
     let reason = unsupported_xray_tls(outbound.tls);
     if (reason != "")
@@ -706,6 +703,8 @@ function unsupported_xray_client_option(outbound) {
     reason = unsupported_tcp_finalmask(outbound);
     if (reason != "")
         return reason;
+    if (transport.type == "unsupported")
+        return "requires an unsupported proxy link transport";
     if (lc(as_string(transport.type)) == "kcp")
         return "requires mKCP transport";
     if (transport.type == "xhttp" && xhttp_needs_http3(outbound.tls))
@@ -875,6 +874,13 @@ function section_detour_unsupported(outbound_type) {
     return "requires a " + outbound_type + " dialer detour, which Xrust does not support";
 }
 
+function outbound_detour_error(outbound) {
+    let protocol = lc(as_string(outbound.type));
+    if ((protocol == "vless" || protocol == "trojan" || protocol == "hysteria2") && as_string(outbound.detour) != "")
+        return section_detour_unsupported(protocol);
+    return "";
+}
+
 function ensure_explicit_outbound_supported(outbound, source, name) {
     use_supported_utls_fingerprint(outbound, source, name);
     let excluded = outbound_excluded_protocol(outbound);
@@ -883,9 +889,9 @@ function ensure_explicit_outbound_supported(outbound, source, name) {
     let socks_options = subscription_parser.unsupported_socks_options(outbound);
     if (socks_options != "")
         runtime_generate_unsupported(as_string(source) + " '" + as_string(name) + "' " + socks_options);
-    let outbound_type = lc(as_string(outbound.type));
-    if ((outbound_type == "vless" || outbound_type == "hysteria2") && as_string(outbound.detour) != "")
-        runtime_generate_unsupported(as_string(source) + " '" + as_string(name) + "' " + section_detour_unsupported(outbound_type));
+    let detour_error = outbound_detour_error(outbound);
+    if (detour_error != "")
+        runtime_generate_unsupported(as_string(source) + " '" + as_string(name) + "' " + detour_error);
     let encryption = outbound_unsupported_vless_encryption(outbound);
     if (encryption != "")
         runtime_generate_unsupported(as_string(source) + " '" + as_string(name) + "' uses VLESS encryption " + encryption + ", which Xrust does not support; use a link with encryption=none");
@@ -964,7 +970,7 @@ function compatible_subscription_outbounds(outbounds, section) {
             remember_skipped_protocol_outbound(section_name, "socks options");
             continue;
         }
-        let detour_error = section_detour == "" ? "" : section_detour_unsupported(outbound.type);
+        let detour_error = section_detour == "" ? outbound_detour_error(outbound) : section_detour_unsupported(outbound.type);
         if (detour_error != "") {
             warn_skipped_subscription_outbound(section_name, outbound, detour_error);
             remember_skipped_protocol_outbound(section_name, outbound.type + " cascade");
@@ -1093,6 +1099,7 @@ function copy_subscription_outbound(outbound, new_tag) {
         if (key != "tag" && key != "remark" && key != "share_link" &&
             key != "__forkop_hidden" && key != "__forkop_allow_group" &&
             key != "__forkop_description" && key != "__forkop_filter_names" &&
+            key != "__forkop_repaired_transport" &&
             key != "__forkop_socks_transport_checked" && key != "__forkop_xray_balancer" &&
             key != "__forkop_xray_dependency" && key != "__forkop_xray_legacy_only" &&
             key != "__forkop_xray_legacy_primary")
@@ -1356,7 +1363,7 @@ function add_subscription_source_with_state(config, section, source_index, sourc
         }
         let new_tag = unique_tag(base, taken);
         subscription_filter_connections[new_tag] = filter_selection.connection(source_entry, outbound);
-        subscription_previous_password_connections[new_tag] = filter_selection.previous_password_connection(source_entry, outbound);
+        subscription_previous_connections[new_tag] = filter_selection.previous_connections(source_entry, outbound);
         taken[new_tag] = true;
         let source_tag = subscription_outbound_tag(outbound);
         if (source_tag != "")
@@ -1711,8 +1718,8 @@ function current_filter_bindings(saved, side, values, tags) {
     if (!length(keys(bindings)))
         return bindings;
     let candidates = map(tags, tag => ({ key: subscription_filter_connections[tag],
-        previous_password_key: subscription_previous_password_connections[tag] }));
-    return filter_selection.migrate_password_bindings(bindings, candidates);
+        previous_keys: subscription_previous_connections[tag] }));
+    return filter_selection.migrate_identity_bindings(bindings, candidates);
 }
 
 function urltest_filtered_outbounds(section, urltest_id, urltest_candidate_tags, state) {
@@ -1946,6 +1953,7 @@ function add_proxy_selector(config, section, selector_tags, urltest_candidate_ta
     let selector_default = selector_tags[0];
     let urltest_tags = [];
     let priority_tags = [];
+    let managed = {};
     let group_outbounds = {};
 
     for (let urltest_id in connections.urltests(section)) {
@@ -1963,11 +1971,8 @@ function add_proxy_selector(config, section, selector_tags, urltest_candidate_ta
 
     for (let group_id in connections.priority_groups(section)) {
         let priority = add_priority_group_outbound(config, section, group_id, urltest_candidate_tags, state);
-        remember_group_outbounds(
-            group_outbounds,
-            connections.priority_group_display_name(section, group_id),
-            priority.outbounds
-        );
+        for (let member in priority.outbounds)
+            managed[member] = true;
         if (priority.tag == "")
             continue;
 
@@ -1975,6 +1980,10 @@ function add_proxy_selector(config, section, selector_tags, urltest_candidate_ta
     }
 
     selector_outbounds = grouped_selector_outbounds(section, selector_tags, group_outbounds, state);
+    // Priority owns its hidden leaves, even when URLTest also probes them.
+    // A cached manual choice must not bypass the failover controller.
+    if (length(priority_tags))
+        selector_outbounds = filter(selector_outbounds, (member) => !managed[member]);
     selector_default = selector_outbounds[0];
     if (length(urltest_tags) > 0 || length(priority_tags) > 0) {
         for (let tag in urltest_tags)
@@ -2199,450 +2208,22 @@ function add_direct_proxy(config, settings, service_address) {
     });
 }
 
-function parse_port(value) {
-    value = as_string(value);
-    if (match(value, /^[0-9]+$/) == null)
-        return null;
-    let port = int(value, 10);
-    return port >= 1 && port <= 65535 ? port : null;
-}
-
-function bool_query(value) {
-    return value == "1" || value == "true";
-}
-
-function base64_decode_value(value) {
-    value = replace(as_string(value), /[\r\n\t ]/g, "");
-    value = replace(replace(value, /-/g, "+"), /_/g, "/");
-    while (length(value) % 4 != 0)
-        value += "=";
-    try {
-        return b64dec(value);
-    }
-    catch (e) {
-        return null;
-    }
-}
-
-function shadowsocks_userinfo_valid(value) {
-    value = as_string(value);
-    let first = index(value, ":");
-    if (first <= 0 || first >= length(value) - 1)
-        return false;
-    let rest = substr(value, first + 1);
-    let second = index(rest, ":");
-    return second < 0 || index(substr(rest, second + 1), ":") < 0;
-}
-
-function split_host_port(value) {
-    value = as_string(value);
-    if (substr(value, 0, 1) == "[") {
-        let close = index(value, "]");
-        if (close > 0 && substr(value, close + 1, 1) == ":")
-            return [ substr(value, 1, close - 1), substr(value, close + 2) ];
-    }
-
-    let colon = rindex(value, ":");
-    if (colon < 0)
-        return [ "", "" ];
-    return [ substr(value, 0, colon), substr(value, colon + 1) ];
-}
-
-function tls_alpn_array(value, transport) {
-    value = as_string(value);
-    transport = lc(as_string(transport));
-    if (value == "" && transport == "xhttp")
-        return [ "h2", "http/1.1" ];
-    if (value != "" && (transport == "ws" || transport == "httpupgrade"))
-        return [ "http/1.1" ];
-    return value == "" ? [] : split(value, ",");
-}
-
-function apply_link_tls(outbound, scheme, query) {
-    query = object_or_empty(query);
-    let security = as_string(query.security || "");
-    // Trojan runs over TLS: a link without security= means TLS, as in the
-    // subscription parser and in the links Forkop writes itself.
-    if (security == "" && (scheme == "hysteria2" || scheme == "hy2" || scheme == "trojan"))
-        security = "tls";
-    if (security == "" && scheme == "vless") {
-        if (as_string(query.pbk) != "")
-            security = "reality";
-        else if (as_string(query.sni || query.peer || query.alpn || query.fp || query.pcs || query.pinSHA256) != "")
-            security = "tls";
-    }
-
-    if (security == "" || security == "none")
-        return;
-    if (security != "tls" && security != "reality") {
-        warn("unknown manual proxy link security '", security, "' ignored\n");
-        return;
-    }
-
-    let tls = { enabled: true };
-    // Hysteria2 links carry the whole-certificate pin as pinSHA256.
-    subscription_parser.add_xray_tls_verification(tls, query.pcs, query.vcn);
-    subscription_parser.add_certificate_pins(tls, query.pinSHA256);
-    let server_name = as_string(query.sni || (scheme == "trojan" || scheme == "vless" ? query.peer : "") || "");
-    if (server_name != "")
-        tls.server_name = server_name;
-    if (bool_query(query.allowInsecure || query.insecure || ""))
-        tls.insecure = true;
-
-    let alpn = tls_alpn_array(query.alpn, query.type);
-    if (length(alpn) > 0)
-        tls.alpn = alpn;
-
-    let fingerprint = as_string(query.fp || (security == "reality" ? "chrome" : ""));
-    if (scheme != "hysteria2" && scheme != "hy2" && fingerprint != "") {
-        tls.utls = {
-            enabled: true,
-            fingerprint
-        };
-    }
-    if (security == "reality") {
-        tls.reality = {
-            enabled: true,
-            public_key: as_string(query.pbk || ""),
-            short_id: as_string(query.sid || "")
-        };
-        let preference = query.support_x25519mlkem768;
-        if (preference == null)
-            preference = query.supportX25519MLKEM768;
-        if (preference == null)
-            preference = query["support-x25519mlkem768"];
-        if (preference != null)
-            tls.reality.support_x25519mlkem768 = bool_query(preference);
-        if (as_string(query.pqv || "") != "")
-            tls.reality.__forkop_mldsa65_verify = as_string(query.pqv);
-    }
-    outbound.tls = tls;
-}
-
-function csv_array(value) {
-    value = as_string(value);
-    if (value == "")
-        return [];
-    let result = [];
-    for (let item in split(value, ",")) {
-        item = trim(as_string(item));
-        if (item != "")
-            push(result, item);
-    }
-    return result;
-}
-
-function optional_query_string(object, key, value) {
-    value = as_string(value);
-    if (value != "")
-        object[key] = value;
-}
-
-function optional_query_number(object, key, value) {
-    value = as_string(value);
-    if (value != "" && match(value, /^[0-9]+$/) != null)
-        object[key] = int(value, 10);
-}
-
-function apply_link_transport(outbound, query) {
-    let transport = lc(as_string(object_or_empty(query).type || ""));
-    if (transport == "" || transport == "tcp" || transport == "raw")
-        return;
-
-    if (transport == "h2")
-        transport = "http";
-
-    let result = { type: transport };
-    if (transport == "http") {
-        optional_query_string(result, "path", query.path);
-        let hosts = csv_array(query.host);
-        if (length(hosts) > 0)
-            result.host = hosts;
-    }
-    else if (transport == "ws") {
-        result.path = as_string(query.path || "/");
-        if (as_string(query.host || "") != "")
-            result.headers = { Host: as_string(query.host) };
-        optional_query_number(result, "max_early_data", query.ed);
-    }
-    else if (transport == "grpc") {
-        optional_query_string(result, "service_name", query.serviceName);
-        if (query.mode == "multi")
-            result.multi_mode = true;
-    }
-    else if (transport == "httpupgrade") {
-        optional_query_string(result, "path", query.path);
-        optional_query_string(result, "host", query.host);
-    }
-    else if (transport == "xhttp") {
-        let mode = as_string(query.mode || "auto");
-        if (mode != "auto" && mode != "packet-up" && mode != "stream-up" && mode != "stream-one")
-            mode = "auto";
-        result.mode = mode;
-        result.path = as_string(query.path || "") != "" ? as_string(query.path) : "/";
-        result.x_padding_bytes = "100-1000";
-        result.no_grpc_header = false;
-        result.sc_max_each_post_bytes = 1000000;
-        result.sc_min_posts_interval_ms = 30;
-        optional_query_string(result, "host", as_string(query.host || "") != "" ? query.host : query.sni);
-        subscription_parser.xhttp_apply_query_settings(result, query);
-    }
-    else if (transport != "kcp") {
-        warn("unknown manual proxy link transport '", transport, "' ignored\n");
-        return;
-    }
-
-    outbound.transport = result;
-}
-
-function manual_socks_outbound(link, tag_name) {
-    let outbound = subscription_parser.parse_share_link(link);
-    if (outbound == null)
-        runtime_generate_unsupported("manual SOCKS proxy link is invalid");
-    return copy_subscription_outbound(outbound, tag_name);
-}
-
-function manual_shadowsocks_outbound(link, tag_name) {
-    let raw = url_strip_fragment_value(link);
-    let body = substr(raw, 5);
-    let question = index(body, "?");
-    let query_string = "";
-    if (question >= 0) {
-        query_string = substr(body, question + 1);
-        body = substr(body, 0, question);
-    }
-
-    let at = rindex(body, "@");
-    let userinfo = "";
-    let hostport = "";
-    if (at >= 0) {
-        userinfo = url_decode(substr(body, 0, at), true);
-        hostport = substr(body, at + 1);
-    }
-    else {
-        let decoded = base64_decode_value(url_decode(body, true));
-        if (decoded == null)
-            runtime_generate_unsupported("manual Shadowsocks proxy link is invalid");
-        at = rindex(decoded, "@");
-        if (at < 0)
-            runtime_generate_unsupported("manual Shadowsocks proxy link is invalid");
-        userinfo = substr(decoded, 0, at);
-        hostport = substr(decoded, at + 1);
-    }
-
-    if (!shadowsocks_userinfo_valid(userinfo)) {
-        let decoded = base64_decode_value(userinfo);
-        if (decoded == null)
-            runtime_generate_unsupported("manual Shadowsocks proxy link is invalid");
-        userinfo = decoded;
-    }
-
-    let cred_colon = index(userinfo, ":");
-    let host_port = split_host_port(hostport);
-    let port = parse_port(host_port[1]);
-    if (cred_colon <= 0 || host_port[0] == "" || port == null)
-        runtime_generate_unsupported("manual Shadowsocks proxy link is invalid");
-
-    let outbound = {
-        type: "shadowsocks",
-        tag: tag_name,
-        server: host_port[0],
-        server_port: port,
-        method: substr(userinfo, 0, cred_colon),
-        password: substr(userinfo, cred_colon + 1)
-    };
-    let query = url_query_params("ss://placeholder/?" + query_string);
-    if (as_string(query.plugin || "") != "")
-        outbound.plugin = as_string(query.plugin);
-    if (as_string(query["plugin-opts"] || "") != "")
-        outbound.plugin_opts = as_string(query["plugin-opts"]);
-    return outbound;
-}
-
-function manual_vless_outbound(link, tag_name) {
-    let query = url_query_params(link);
-
-    let host = url_host(link);
-    let port = parse_port(url_port(link));
-    let uuid = url_userinfo(link);
-    if (host == "" || port == null || uuid == "")
-        runtime_generate_unsupported("manual VLESS proxy link is invalid");
-
-    let outbound = {
-        type: "vless",
-        tag: tag_name,
-        server: host,
-        server_port: port,
-        uuid
-    };
-    let flow = as_string(query.flow || "");
-    if (flow != "")
-        outbound.flow = flow;
-    let encryption = as_string(query.encryption || "");
-    if (encryption != "" && encryption != "none")
-        outbound.encryption = encryption;
-    let packet_encoding = as_string(query.packetEncoding || "");
-    if (packet_encoding == "xudp" || packet_encoding == "packetaddr")
-        outbound.packet_encoding = packet_encoding;
-    apply_link_tls(outbound, "vless", query);
-    apply_link_transport(outbound, query);
-    subscription_parser.apply_xray_tcp_finalmask(outbound, query.fm, query.type);
-    return outbound;
-}
-
-function vmess_json_value(value) {
-    return value == null ? "" : as_string(value);
-}
-
-function manual_vmess_outbound(link, tag_name) {
-    let encoded = substr(url_strip_fragment_value(link), 8);
-    let decoded = base64_decode_value(encoded);
-    if (decoded == null)
-        runtime_generate_unsupported("manual VMess proxy link is invalid");
-
-    if (index(decoded, "\r") >= 0 || index(decoded, "\n") >= 0)
-        decoded = replace(decoded, /[\r\n]/g, "");
-    decoded = trim(decoded);
-
-    let vmess;
-    try {
-        vmess = json(decoded);
-    }
-    catch (e) {
-        runtime_generate_unsupported("manual VMess proxy link is invalid");
-    }
-    if (type(vmess) != "object")
-        runtime_generate_unsupported("manual VMess proxy link is invalid");
-
-    let host = vmess_json_value(vmess.add);
-    let port = parse_port(vmess_json_value(vmess.port));
-    let uuid = vmess_json_value(vmess.id);
-    if (host == "" || port == null || uuid == "")
-        runtime_generate_unsupported("manual VMess proxy link is invalid");
-
-    let outbound = {
-        type: "vmess",
-        tag: tag_name,
-        server: host,
-        server_port: port,
-        uuid,
-        security: vmess_json_value(vmess.scy) != "" ? vmess_json_value(vmess.scy) : "auto"
-    };
-
-    if (vmess_json_value(vmess.aid) != "")
-        outbound.alter_id = int(vmess.aid || 0);
-
-    let network = lc(vmess_json_value(vmess.net));
-    if (vmess.tls === true || vmess.tls == "tls" || vmess.tls == "true") {
-        let tls = { enabled: true };
-        optional_query_string(tls, "server_name", vmess_json_value(vmess.sni));
-        let alpn = tls_alpn_array(vmess_json_value(vmess.alpn), network);
-        if (length(alpn) > 0)
-            tls.alpn = alpn;
-        if (vmess_json_value(vmess.fp) != "") {
-            tls.utls = {
-                enabled: true,
-                fingerprint: vmess_json_value(vmess.fp)
-            };
-        }
-        outbound.tls = tls;
-    }
-
-    if (network == "ws") {
-        outbound.transport = {
-            type: "ws",
-            path: vmess_json_value(vmess.path) != "" ? vmess_json_value(vmess.path) : "/"
-        };
-        if (vmess_json_value(vmess.host) != "")
-            outbound.transport.headers = { Host: vmess_json_value(vmess.host) };
-    }
-    else if (network == "grpc") {
-        outbound.transport = { type: "grpc" };
-        optional_query_string(outbound.transport, "service_name", vmess_json_value(vmess.path));
-    }
-    else if (network == "http" || network == "h2") {
-        outbound.transport = { type: "http" };
-        optional_query_string(outbound.transport, "path", vmess_json_value(vmess.path));
-        let hosts = csv_array(vmess_json_value(vmess.host));
-        if (length(hosts) > 0)
-            outbound.transport.host = hosts;
-    }
-
-    return outbound;
-}
-
-function manual_trojan_outbound(link, tag_name) {
-    let query = url_query_params(link);
-
-    let host = url_host(link);
-    let port = parse_port(url_port(link));
-    let password = url_userinfo(link, true);
-    if (host == "" || port == null || password == "")
-        runtime_generate_unsupported("manual Trojan proxy link is invalid");
-
-    let outbound = {
-        type: "trojan",
-        tag: tag_name,
-        server: host,
-        server_port: port,
-        password
-    };
-    apply_link_tls(outbound, "trojan", query);
-    apply_link_transport(outbound, query);
-    return outbound;
-}
-
-function manual_hysteria2_outbound(link, tag_name) {
-    let query = url_query_params(link);
-    let host = url_host(link);
-    let port_value = as_string(query.mport || "") != "" ? query.mport : url_port(link);
-    let ports = subscription_parser.parse_hysteria2_server_ports(port_value);
-    let port = parse_port(port_value);
-    let password = url_userinfo(link, true);
-    if (host == "" || (ports == null && port == null) || password == "")
-        runtime_generate_unsupported("manual Hysteria2 proxy link is invalid");
-
-    let outbound = {
-        type: "hysteria2",
-        tag: tag_name,
-        server: host,
-        password
-    };
-    if (ports != null)
-        outbound.server_ports = ports;
-    else
-        outbound.server_port = port;
-    if (as_string(query.obfs || "") != "")
-        outbound.obfs = { type: as_string(query.obfs), password: as_string(query["obfs-password"] || "") };
-    if (as_string(query.upmbps || "") != "")
-        outbound.up_mbps = int(query.upmbps, 10);
-    if (as_string(query.downmbps || "") != "")
-        outbound.down_mbps = int(query.downmbps, 10);
-    apply_link_tls(outbound, url_scheme(link), query);
-    return outbound;
-}
-
 function manual_link_outbound(link, tag_name) {
     let scheme = url_scheme(link);
-    if (scheme == "vmess")
-        return manual_vmess_outbound(link, tag_name);
-    if (scheme == "socks4" || scheme == "socks4a" || scheme == "socks5")
-        return manual_socks_outbound(link, tag_name);
-    if (scheme == "ss")
-        return manual_shadowsocks_outbound(link, tag_name);
-
-    // Split the URI before decoding the credentials and query values.
-    if (scheme != "vless" && scheme != "trojan" && scheme != "hy2" && scheme != "hysteria2")
+    if (scheme == "") {
         link = url_decode(link);
-    link = url_strip_fragment_value(link);
-    scheme = url_scheme(link);
-    if (scheme == "vless")
-        return manual_vless_outbound(link, tag_name);
-    if (scheme == "trojan")
-        return manual_trojan_outbound(link, tag_name);
-    if (scheme == "hysteria2" || scheme == "hy2")
-        return manual_hysteria2_outbound(link, tag_name);
-    runtime_generate_unsupported("manual proxy link scheme is not supported by Xrust config generation yet");
+        scheme = url_scheme(link);
+    }
+    if (scheme == "vmess" || scheme == "ss")
+        ensure_explicit_outbound_supported({ type: scheme == "ss" ? "shadowsocks" : "vmess" },
+            "manual outbound", url_fragment(link) || tag_name);
+    if (index(["socks4", "socks4a", "socks5", "vless", "trojan", "hy2", "hysteria2"], scheme) < 0)
+        runtime_generate_unsupported("manual proxy link scheme is not supported by Xrust config generation yet");
+
+    let outbound = subscription_parser.parse_share_link(link);
+    if (outbound == null)
+        runtime_generate_unsupported("manual " + scheme + " proxy link is invalid");
+    return copy_subscription_outbound(outbound, tag_name);
 }
 
 function add_manual_proxy_link(config, state, section_name, manual_index, link, taken, selector_tags, urltest_candidate_tags) {

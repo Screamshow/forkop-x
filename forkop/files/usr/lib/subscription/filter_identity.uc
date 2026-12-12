@@ -29,34 +29,47 @@ function connection_key(outbound) {
     return sprintf("%J", canonical(connection));
 }
 
+const RECENT_NAMES = 16;
+
 function names(outbound) {
     let result = [];
+    let seen = {};
     for (let name in [ outbound.remark, outbound.tag,
         ...common.array_or_empty(outbound.__forkop_filter_names) ]) {
-        if (type(name) == "string" && name != "" && index(result, name) < 0)
+        if (type(name) == "string" && name != "" && !seen[name]) {
+            seen[name] = true;
             push(result, name);
+        }
     }
     return result;
 }
 
-function inherit_names(previous, next) {
+function inherit_names(previous, next, selected) {
+    selected = common.object_or_empty(selected);
     let by_connection = {};
     for (let outbound in common.array_or_empty(common.object_or_empty(previous).outbounds)) {
         let key = connection_key(outbound);
         if (key == "")
             continue;
-        let known = by_connection[key] || [];
-        for (let name in names(outbound))
-            if (index(known, name) < 0)
-                push(known, name);
+        let known = by_connection[key] || { names: [], seen: {}, recent: 0 };
+        // Newest names come first. Explicit URLTest and Priority choices
+        // survive independently of the provider's rename frequency.
+        for (let name in names(outbound)) {
+            if (known.seen[name] || (!selected[name] && known.recent >= RECENT_NAMES))
+                continue;
+            known.seen[name] = true;
+            if (!selected[name])
+                known.recent++;
+            push(known.names, name);
+        }
         by_connection[key] = known;
     }
     for (let outbound in common.array_or_empty(common.object_or_empty(next).outbounds)) {
         // Never accept alias history supplied by a subscription provider.
         delete outbound.__forkop_filter_names;
         let known = by_connection[connection_key(outbound)];
-        if (type(known) == "array" && length(known))
-            outbound.__forkop_filter_names = known;
+        if (known && length(known.names))
+            outbound.__forkop_filter_names = known.names;
     }
     return next;
 }

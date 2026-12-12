@@ -100,6 +100,10 @@ case "$*" in
     esac
     [ "${TEST_CLASH_LIST_TIMEOUT:-0}" != 1 ] || exit 28
     [ "${TEST_CLASH_UNREADY:-0}" = 1 ] && { printf 'not-json\n'; exit 0; }
+    if [ "${TEST_SHARED_GROUPS:-0}" = 1 ]; then
+      printf '%s\n' '{"proxies":{"a":{"type":"VLESS"},"b":{"type":"Trojan"},"u":{"type":"URLTest","all":["a","b"]},"v":{"type":"URLTest","all":["u","b"]}}}'
+      exit 0
+    fi
     printf '%s\n' '{"proxies":{"proxy-a":{"type":"VLESS"},"proxy-b":{"type":"Trojan"},"proxy-c":{"type":"VLESS"},"proxy-d":{"type":"Trojan"},"proxy-e":{"type":"VLESS"},"proxy-f":{"type":"Trojan"},"proxy-g":{"type":"VLESS"},"proxy-h":{"type":"Trojan"},"proxy-i":{"type":"VLESS"},"DIRECT":{"type":"Direct"}}}'
     ;;
   */delay*)
@@ -216,6 +220,11 @@ ucode -e 'let fs = require("fs"); let paths = fs.glob(getenv("FORKOP_UI_STATE_DI
   fail "latency batching emitted intermediate syslog progress"
 
 # Manual batches can read a slow catalogue, and a timeout fails before sending probes.
+: >"$TEST_CURL_LOG"
+result="$(TEST_SHARED_GROUPS=1 ucode -L "$FORKOP_LIB" "$DIAGNOSTICS_UC" \
+  clash-api get_proxy_latencies '["a","u","v","a"]')" || fail "shared group sweep failed"
+ucode -e 'let r = json(ARGV[0]); assert(r.success && r.count == 2 && !r.failed);' "$result"
+[ "$(wc -l <"$TEST_CURL_LOG")" -eq 2 ] || fail "repeated probe of a shared leaf"
 result="$(TEST_CLASH_LIST_SLOW=1 ucode -L "$FORKOP_LIB" "$DIAGNOSTICS_UC" \
   clash-api get_proxy_latencies '["proxy-a"]')" || fail "manual sweep could not read a slow proxy catalogue"
 ucode -e 'let r = json(ARGV[0]); assert(r.success && r.count == 1 && !r.failed);' "$result"

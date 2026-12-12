@@ -61,6 +61,22 @@ assert(states.other.active == "primary" && slow_probes < 48,
 assert(sprintf("%J", map(switches, (event) => event.tag)) == '[ "primary", "backup", "primary" ]',
     "unexpected Priority selection order");
 assert(states.slow.scan != null, "slow group did not retain its in-progress scan");
+for (let kind in ["recovery", "fastest"]) {
+    let group = {tag:"slow", levels:[{outbounds:dead},{outbounds:["B","C"]}]};
+    let state = init_group_state(group);
+    state.active = "B";
+    state.levelIndex = 1;
+    state.nextActiveCheck = now + 5;
+    state.scan = new_probe_scan(group, kind, 0, 0);
+    let start = now;
+    for (let i = 0; i < 6; i++)
+        tick_group(state, group, (tag, g) => {
+            if (tag == "C") return {alive:true,delay:1};
+            if (tag != "B") now += 2;
+            return {alive:false,delay:0};
+        });
+    assert(state.active == "C" && now == start + 6, "scan blocked failover");
+}
 print("Priority checks interleave groups, including failover and recovery\n");
 UCODE
 } >"$WORK/scheduler.uc"

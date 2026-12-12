@@ -21,9 +21,23 @@ function connection(source, outbound) {
     return key == "" ? "" : sprintf("%J", [ source, key ]);
 }
 
-function previous_password_connection(source, outbound) {
+function previous_connections(source, outbound) {
     let password = parser.legacy_uri_password(outbound);
-    return password == null ? "" : connection(source, { ...outbound, password });
+    let missing_transport = parser.legacy_uri_transport(outbound);
+    if (password == null && !missing_transport)
+        return null;
+
+    let result = [];
+    if (password != null)
+        push(result, connection(source, { ...outbound, password }));
+    if (missing_transport) {
+        let previous = { ...outbound };
+        delete previous.transport;
+        push(result, connection(source, previous));
+        if (password != null)
+            push(result, connection(source, { ...previous, password }));
+    }
+    return result;
 }
 
 function path(rule) {
@@ -44,7 +58,7 @@ function candidates(section) {
         let file = section[".name"] + "-subscription-" + index_value + ".json";
         let feed = common.read_json_file(RUNTIME + "/" + file) || common.read_json_file(CACHE + "/" + file);
         let prefix = connections.subscription_node_prefix(section, source);
-        for (let outbound in parser.repair_cached_outbounds(common.array_or_empty(feed?.outbounds))) {
+        for (let outbound in parser.repair_cached_outbounds(common.array_or_empty(feed?.outbounds), feed?.format)) {
             let key = connection(source, outbound);
             if (key == "")
                 continue;
@@ -53,25 +67,41 @@ function candidates(section) {
                 continue;
             push(result, { name: prefix != "" ? prefix + " " + name : name, key,
                 hidden: common.bool_option(outbound, "__forkop_hidden", false),
-                previous_password_key: previous_password_connection(source, outbound) });
+                previous_keys: previous_connections(source, outbound) });
         }
     }
     return result;
 }
 
-function password_repairs(candidates) {
+function identity_repairs(candidates, previous) {
     let exact = {}, repairs = {};
     for (let candidate in candidates) {
         exact[candidate.key] = true;
-        if (candidate.previous_password_key) {
-            repairs[candidate.previous_password_key] ||= {};
-            repairs[candidate.previous_password_key][candidate.key] = true;
+        for (let previous in candidate.previous_keys || []) {
+            repairs[previous] ||= {};
+            repairs[previous][candidate.key] = true;
+        }
+    }
+    // A fresh feed no longer carries local repair evidence. Transfer only
+    // an unambiguous old mapping whose repaired identity still exists.
+    if (previous && previous !== candidates) {
+        let old = identity_repairs(previous);
+        for (let key, targets in old.repairs) {
+            if (old.exact[key]) {
+                delete repairs[key];
+                continue;
+            }
+            let choices = keys(targets);
+            if (length(choices) == 1 && exact[choices[0]]) {
+                repairs[key] ||= {};
+                repairs[key][choices[0]] = true;
+            }
         }
     }
     return { exact, repairs };
 }
 
-function apply_password_repairs(bound_keys, repairs) {
+function apply_identity_repairs(bound_keys, repairs) {
     let result = [];
     for (let key in bound_keys) {
         let choices = keys(repairs.repairs[key] || {});
@@ -82,15 +112,15 @@ function apply_password_repairs(bound_keys, repairs) {
     return result;
 }
 
-function migrate_password_keys(bound_keys, candidates) {
-    return apply_password_repairs(bound_keys, password_repairs(candidates));
+function migrate_identity_keys(bound_keys, candidates) {
+    return apply_identity_repairs(bound_keys, identity_repairs(candidates));
 }
 
-function migrate_password_bindings(bindings, candidates) {
+function migrate_identity_bindings(bindings, candidates) {
     if (length(keys(bindings))) {
-        let repairs = password_repairs(candidates);
+        let repairs = identity_repairs(candidates);
         for (let name, bound in bindings)
-            bindings[name] = apply_password_repairs(bound, repairs);
+            bindings[name] = apply_identity_repairs(bound, repairs);
     }
     return bindings;
 }
@@ -166,12 +196,12 @@ function reconcile(values, saved, previous, next, indexes) {
     let previous_index = indexes.previous ||= candidate_index(previous);
     let next_index = previous === next ? previous_index : (indexes.next ||= candidate_index(next));
     let original = length(previous) ? previous_index : next_index;
-    let passwords = indexes.passwords ||= password_repairs(next);
+    let repairs = indexes.repairs ||= identity_repairs(next, previous);
     for (let record in list(saved))
         saved_by_name[record.name] = record.keys;
     for (let name in list(values)) {
         let keys = saved_by_name[name] ?? map(original.by_name[name] || [], candidate => candidate.key);
-        keys = migrate_address(apply_password_repairs(keys, passwords), name, previous_index, next_index);
+        keys = migrate_address(apply_identity_repairs(keys, repairs), name, previous_index, next_index);
         let matches = display_matches(keys, next_index, name);
         // Keep a tombstone if the selected connection disappears. A new owner
         // of its name must not take over an existing selection.
@@ -242,6 +272,18 @@ function descriptors(section) {
                     values: side == "include" ? connections.priority_level_include_outbounds(group, id) :
                         connections.priority_level_exclude_outbounds(group, id), owner: id, field, nested: "" });
             }
+    return result;
+}
+
+function selected_aliases(section, source) {
+    let prefix = connections.subscription_node_prefix(section, source);
+    if (prefix != "")
+        prefix += " ";
+    let result = {};
+    for (let item in descriptors(section))
+        for (let name in list(item.values))
+            if (type(name) == "string" && substr(name, 0, length(prefix)) == prefix)
+                result[substr(name, length(prefix))] = true;
     return result;
 }
 
@@ -339,5 +381,5 @@ function bound_names(saved, side, values) {
     return result;
 }
 
-return { connection, previous_password_connection, migrate_password_keys, migrate_password_bindings,
-    candidates, reconcile, snapshot, finish, read, urltest_key, priority_key, bound_names };
+return { connection, previous_connections, migrate_identity_keys, migrate_identity_bindings,
+    candidates, reconcile, snapshot, selected_aliases, finish, read, urltest_key, priority_key, bound_names };

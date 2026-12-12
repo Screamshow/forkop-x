@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { validateTrojanUrl } from '../validateTrojanUrl';
 
 const validUrls = [
+  ['Transport alias', 'trojan://pw@127.0.0.1:443?type=SplitHTTP'],
   [
     'grpc service with slashes and encoded display name',
     'trojan://test-password@example.com:443?type=grpc&serviceName=%2F20763%2Ftest&authority=example.com&security=tls#%F0%9F%87%B3%F0%9F%87%B1%20trojan-grpc-test%20GRPC',
@@ -12,8 +13,8 @@ const validUrls = [
   ],
   // TCP
   [
-    'tcp + none',
-    'trojan://04agAQapcl@127.0.0.1:33641?type=tcp&security=none#trojan-tcp-none',
+    'tcp + tls',
+    'trojan://04agAQapcl@127.0.0.1:33641?type=tcp&security=tls#trojan-tcp-tls',
   ],
   [
     'tcp + reality',
@@ -32,16 +33,10 @@ const validUrls = [
     'trojan://90caP481ay@127.0.0.1:59708?type=tcp&security=tls&fp=chrome&alpn=h2%2Chttp%2F1.1&ech=AF3%2BDQBZAAAgACC2y%2BAe4dqthLNpfvmtE6g%2BnaJ%2FciK6P%2BREbRLkR%2Fg%2FEgAkAAEAAQABAAIAAQADAAIAAQACAAIAAgADAAMAAQADAAIAAwADAApnb29nbGUuY29tAAA%3D&sni=google.com#trojan-tcp-tls-ech',
   ],
 
-  // mKCP
-  [
-    'mKCP + none',
-    'trojan://N5v7iIOe9G@127.0.0.1:36319?type=kcp&headerType=none&seed=P91wFIfjzZ&security=none#trojan-mKCP',
-  ],
-
   // WebSocket
   [
-    'ws + none',
-    'trojan://G3cE9phv1g@127.0.0.1:57370?type=ws&path=%2Fwspath&host=google.com&security=none#trojan-websocket-none',
+    'ws + tls',
+    'trojan://G3cE9phv1g@127.0.0.1:57370?type=ws&path=%2Fwspath&host=google.com&security=tls#trojan-websocket-tls',
   ],
   [
     'ws + tls',
@@ -58,8 +53,8 @@ const validUrls = [
 
   // gRPC
   [
-    'grpc + none',
-    'trojan://WMR7qkKhsV@127.0.0.1:27897?type=grpc&serviceName=TunService&authority=authority&security=none#trojan-gRPC-none',
+    'grpc + tls',
+    'trojan://WMR7qkKhsV@127.0.0.1:27897?type=grpc&serviceName=TunService&authority=authority&security=tls#trojan-gRPC-tls',
   ],
   [
     'grpc + reality',
@@ -80,8 +75,8 @@ const validUrls = [
 
   // HTTPUpgrade
   [
-    'httpupgrade + none',
-    'trojan://uc44gBwOKQ@127.0.0.1:29085?type=httpupgrade&path=%2Fhttpupgradepath&host=google.com&security=none#trojan-httpupgrade-none',
+    'httpupgrade + tls',
+    'trojan://uc44gBwOKQ@127.0.0.1:29085?type=httpupgrade&path=%2Fhttpupgradepath&host=google.com&security=tls#trojan-httpupgrade-tls',
   ],
   [
     'httpupgrade + tls',
@@ -98,16 +93,24 @@ const validUrls = [
 
   // XHTTP
   [
-    'xhttp + none',
-    'trojan://VEetltxLtw@127.0.0.1:59072?type=xhttp&path=%2Fxhttppath&host=google.com&mode=auto&security=none#trojan-xhttp',
+    'xhttp + tls',
+    'trojan://VEetltxLtw@127.0.0.1:59072?type=xhttp&path=%2Fxhttppath&host=google.com&mode=auto&security=tls#trojan-xhttp',
   ],
   [
     'tcp + ipv6',
-    'trojan://04agAQapcl@[2001:db8::1]:33641?type=tcp&security=none#trojan-ipv6',
+    'trojan://04agAQapcl@[2001:db8::1]:33641?type=tcp&security=tls#trojan-ipv6',
   ],
 ];
 
 const invalidUrls = [
+  ['No TLS', 'trojan://pw@127.0.0.1:443?security=none'],
+  ['Unsupported UDP', 'trojan://pw@127.0.0.1:443?type=udp'],
+  // mKCP
+  [
+    'mKCP + tls',
+    'trojan://N5v7iIOe9G@127.0.0.1:36319?type=kcp&headerType=none&seed=P91wFIfjzZ&security=tls#trojan-mKCP',
+  ],
+
   ['control in display name', 'trojan://pass@example.com:443#name\nother'],
   ['space in password', 'trojan://pa ss@example.com:443#name'],
   ['No prefix', 'uuid@host:443?type=tcp&security=tls'],

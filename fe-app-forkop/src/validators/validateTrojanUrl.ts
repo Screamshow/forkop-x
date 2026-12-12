@@ -1,3 +1,5 @@
+import { validateProxyTransport } from './validateProxyTransport';
+import { parseQueryString } from '../helpers/parseQueryString';
 import { ValidationResult } from './types';
 import { isValidPort, parseHostPort } from './hostPort';
 
@@ -22,7 +24,7 @@ export function validateTrojanUrl(url: string): ValidationResult {
 
     const body = url.slice('trojan://'.length);
     const [mainPart] = body.split('#');
-    const [userHostPort] = mainPart.split('?');
+    const [userHostPort, query = ''] = mainPart.split('?');
 
     const [userPart, hostPortPart] = userHostPort.split('@');
 
@@ -60,9 +62,8 @@ export function validateTrojanUrl(url: string): ValidationResult {
         valid: false,
         message: 'Invalid Trojan URL: invalid port number',
       };
+    return validateProxyTransport(parseQueryString(query), 'trojan');
   } catch (_e) {
     return { valid: false, message: _('Invalid Trojan URL: parsing failed') };
   }
-
-  return { valid: true, message: _('Valid') };
 }

@@ -17,6 +17,8 @@ export const validSubnets = [
 
 export const invalidSubnets = [
   ['Empty string', ''],
+  ['Empty IPv4 prefix', '192.168.1.1/'],
+  ['Empty IPv6 prefix', '::/'],
   ['Bad format letters', 'abc.def.ghi.jkl'],
   ['Octet too large', '300.1.1.1'],
   ['Negative octet', '-1.2.3.4'],

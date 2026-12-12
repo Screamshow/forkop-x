@@ -137,6 +137,8 @@ for(let mode in ["Two","Three","mixed"]) {
     let live={};for(let o in cfg.outbounds)live[o.tag]=o;
     let backup=mode=="Three"?"Three":"Two";
     let group=live["p-priority-pg-out"];
+    for(let member in live["p-out"].outbounds)
+        if(index(group.outbounds,member)>=0)die("Priority can be bypassed via a hidden member\n");
     if(!group || sprintf("%J",group.outbounds)!=sprintf("%J",["One",backup,"direct-out"]))
         die("Priority order/standby/direct fallback changed\n");
     for(let tag in ["One",backup,"direct-out"])

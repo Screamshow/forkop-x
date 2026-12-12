@@ -246,3 +246,17 @@ it('uses the core snapshot as selection after a successful change', async () => 
     store.get().sectionsWidget.data[0].outbounds.find((o) => o.selected)?.code,
   ).toBe('third');
 });
+
+it('allows switching back after both refreshes fail without repeating a write', async () => {
+  mocks.choose.mockResolvedValue({ success: true, data: { success: true } });
+  mocks.sections.mockResolvedValue({ success: false });
+  await handleChooseOutbound('proxy-section', 'proxy-group', 'second');
+  expect(mocks.choose).toHaveBeenCalledOnce();
+  expect(mocks.sections).toHaveBeenCalledTimes(2);
+  expect(
+    store.get().sectionsWidget.data[0].outbounds.some((o) => o.selected),
+  ).toBe(false);
+  mocks.sections.mockResolvedValue({ success: true, data: [group('first')] });
+  await handleChooseOutbound('proxy-section', 'proxy-group', 'first');
+  expect(mocks.choose).toHaveBeenLastCalledWith('proxy-group', 'first');
+});

@@ -899,7 +899,12 @@ function validate_priority_group(section, group_id) {
 
     validate_http_url_option(connections.priority_group_health_url(section, group_id), "rule." + name + ".priority." + group_id + ".health_url");
     validate_required_duration_option(connections.priority_group_active_check_interval(section, group_id), "rule." + name + ".priority." + group_id + ".active_check_interval");
-    validate_required_duration_option(connections.priority_group_check_timeout(section, group_id), "rule." + name + ".priority." + group_id + ".check_timeout");
+    let check_timeout = connections.priority_group_check_timeout(section, group_id);
+    let timeout_label = "rule." + name + ".priority." + group_id + ".check_timeout";
+    validate_required_duration_option(check_timeout, timeout_label);
+    let timeout_ms = require("core.duration").round_milliseconds(check_timeout, 0);
+    if (timeout_ms < 1 || timeout_ms > 65535)
+        fail_validation(timeout_label + " must be between 1 and 65535 ms. Aborted.");
     validate_required_duration_option(connections.priority_group_recovery_check_interval(section, group_id), "rule." + name + ".priority." + group_id + ".recovery_check_interval");
     if (connections.priority_group_switch_to_faster_same_priority(section, group_id))
         validate_required_duration_option(connections.priority_group_fastest_check_interval(section, group_id), "rule." + name + ".priority." + group_id + ".fastest_check_interval");

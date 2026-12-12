@@ -374,6 +374,31 @@ function module_output(module_path, args) {
     return result.status == 0 ? result.output : "";
 }
 
+// A manual tag contains a row number. Match its private link in the
+// applied section cache before and after the restart. Never serialize
+// credentials into a selector snapshot or a Clash API request.
+function manual_selector_links(section) {
+    if (!match(as_string(section), /^[A-Za-z0-9_][A-Za-z0-9_-]{0,127}$/))
+        return {};
+    let links = read_json_file(SECTION_CACHE_DIR + "/" + section + ".json")?.links;
+    let result = {}, rulesets = require("xrust.rulesets");
+    for (let tag, link in object_or_empty(links)) {
+        let parts = match(tag, /^(.+)-[0-9]+-out$/);
+        if (parts && parts[1] == section && type(link) == "string" && link != "") {
+            let key = rulesets.hash12(link);
+            result[key] = result[key] == null ? tag : "";
+        }
+    }
+    return result;
+}
+
+// The new Priority worker can already have failed over by the time the
+// snapshot is restored. Only restore the parent's choice of group.
+function priority_selector(tag, proxies) {
+    let parts = match(tag, /^([A-Za-z0-9_][A-Za-z0-9_-]{0,127})-priority-[A-Za-z0-9_]+-out$/);
+    return parts && string_array_contains(proxies[parts[1] + "-out"]?.all, tag);
+}
+
 function selector_state_from_proxies_payload(payload) {
     let result = {};
     let proxies = object_or_empty(object_or_empty(payload).proxies);
@@ -383,8 +408,16 @@ function selector_state_from_proxies_payload(payload) {
         let proxy_type = lc(as_string(proxy.type || ""));
         let selected = as_string(proxy.now || "");
 
-        if (proxy_type == "selector" && string_array_contains(proxy.all, selected))
-            result[as_string(tag)] = selected;
+        if (proxy_type != "selector" || priority_selector(tag, proxies) || !string_array_contains(proxy.all, selected))
+            continue;
+        let parts = match(selected, /^([A-Za-z0-9_][A-Za-z0-9_-]{0,127})-[0-9]+-out$/);
+        if (parts && tag == parts[1] + "-out") {
+            for (let key, member in manual_selector_links(parts[1]))
+                if (member == selected)
+                    result[tag] = { section: parts[1], key };
+        }
+        else
+            result[tag] = selected;
     }
 
     return result;
@@ -397,7 +430,17 @@ function selector_restore_pairs(snapshot, payload) {
 
     for (let group, selected in snapshot) {
         group = as_string(group);
-        selected = as_string(selected);
+        if (priority_selector(group, proxies))
+            continue;
+        if (type(selected) == "object")
+            selected = as_string(manual_selector_links(selected.section)[selected.key]);
+        else {
+            selected = as_string(selected);
+            // Legacy position-only snapshots cannot identify a manual link.
+            let parts = match(selected, /^([A-Za-z0-9_][A-Za-z0-9_-]{0,127})-[0-9]+-out$/);
+            if (parts && group == parts[1] + "-out")
+                continue;
+        }
 
         if (group == "" || selected == "")
             continue;

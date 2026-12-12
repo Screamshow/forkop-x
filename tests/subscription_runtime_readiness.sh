@@ -125,6 +125,8 @@ ucode -L "$FORKOP_LIB" "$WORK/subscription.uc"
 {
 cat <<'UC'
 let DIAGNOSTICS_UC="diagnostics", puts=[], reads=0, fail=true, offline=false;
+let SECTION_CACHE_DIR="/fixture", links={};
+function read_json_file(path) {assert(path=="/fixture/main.json" || path=="/fixture/office-2.json"); return {links};}
 function log_message(message,level) {}
 function clash_api_json(action) {
     reads++;
@@ -133,7 +135,7 @@ function clash_api_json(action) {
 }
 function module_success(module,args) {push(puts,args[3]); return !fail && length(puts)>1;}
 UC
-sed -n '/^function as_string(/,/^}/p; /^function object_or_empty(/,/^}/p; /^function array_or_empty(/,/^}/p; /^function string_array_contains(/,/^}/p; /^function selector_restore_pairs(/,/^}/p; /^function restore_selector_state(/,/^}/p' "$FORKOP_LIB/service/lifecycle.uc"
+sed -n '/^function as_string(/,/^}/p; /^function object_or_empty(/,/^}/p; /^function array_or_empty(/,/^}/p; /^function string_array_contains(/,/^}/p; /^function manual_selector_links(/,/^}/p; /^function priority_selector(/,/^}/p; /^function selector_state_from_proxies_payload(/,/^}/p; /^function selector_restore_pairs(/,/^}/p; /^function restore_selector_state(/,/^}/p' "$FORKOP_LIB/service/lifecycle.uc"
 cat <<'UC'
 assert(restore_selector_state({group:"old"}) == 1 && length(puts)==2 && reads==2, "permanent PUT failure");
 puts=[]; reads=0; fail=false;
@@ -141,9 +143,45 @@ assert(restore_selector_state({group:"old"}) == 0 && length(puts)==2 && reads==2
 puts=[]; reads=0; offline=true;
 assert(restore_selector_state({group:"old"}) == 1 && !length(puts) && reads==2, "unavailable selector API");
 assert(restore_selector_state({})==0 && reads==2, "empty snapshot should need no API");
+links={"main-1-out":"first","main-2-out":"secret","main-3-out":"third"};
+let selector={type:"Selector",now:"main-2-out",all:keys(links)};
+let payload={proxies:{"main-out":selector}};
+let saved=selector_state_from_proxies_payload(payload);
+assert(index(sprintf("%J",saved),"secret")<0);
+links={"main-1-out":"secret","main-2-out":"third"};
+selector.all=keys(links);
+assert(selector_restore_pairs(saved,payload)[0].proxy=="main-1-out");
+assert(!length(selector_restore_pairs({"main-out":"main-1-out"},payload)));
+links["main-2-out"]="secret";
+assert(!length(selector_restore_pairs(saved,payload)));
+links["main-1-out"]="first"; links["main-2-out"]="third";
+assert(!length(selector_restore_pairs(saved,payload)));
+let pg="main-priority-primary-out";
+payload.proxies[pg]={type:"Selector",now:"B",all:["A","B"]};
+selector.all=[pg,"other"]; selector.now=pg;
+saved=selector_state_from_proxies_payload(payload);
+assert(saved["main-out"]==pg && saved[pg]==null);
+saved[pg]="B"; // Legacy snapshot taken before the new worker selected A.
+payload.proxies[pg].now="A"; selector.now="other";
+let pairs=selector_restore_pairs(saved,payload);
+assert(length(pairs)==1 && pairs[0].group=="main-out" && pairs[0].proxy==pg);
+links={"office-2-1-out":"first","office-2-2-out":"secret","office-2-3-out":"third"};
+selector={type:"Selector",now:"office-2-2-out",all:keys(links)};
+payload={proxies:{"office-2-out":selector}};
+saved=selector_state_from_proxies_payload(payload);
+links={"office-2-1-out":"secret","office-2-2-out":"third"};
+selector.all=keys(links);
+assert(selector_restore_pairs(saved,payload)[0]?.proxy=="office-2-1-out", "hyphenated manual selection lost");
+assert(!length(selector_restore_pairs({"office-2-out":"office-2-1-out"},payload)));
+pg="office-2-priority-primary-out";
+payload.proxies[pg]={type:"Selector",now:"A",all:["A","B"]};
+selector.all=[pg,"other"]; selector.now=pg;
+saved=selector_state_from_proxies_payload(payload);
+assert(saved["office-2-out"]==pg && saved[pg]==null);
+assert(!length(manual_selector_links("../office-2")));
 UC
 } > "$WORK/selectors.uc"
-ucode "$WORK/selectors.uc"
+ucode -L "$FORKOP_LIB" "$WORK/selectors.uc"
 
 {
 cat <<'UC'

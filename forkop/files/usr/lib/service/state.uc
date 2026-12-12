@@ -156,7 +156,6 @@ const RELOAD_STATE_FIELDS = [
     "nft_signature",
     "list_signature",
     "cron_signature",
-    "urltest_enabled_sections",
     "dont_touch_dhcp"
 ];
 
@@ -1401,20 +1400,6 @@ function cron_signature_body(settings, sections) {
     return signature_add_value(body, "subscription.errors", join("\n", sort(errors)));
 }
 
-function urltest_enabled_sections_value(sections) {
-    let result = [];
-
-    for (let section in sections) {
-        section = object_or_empty(section);
-        if (bool_option(section, "enabled", true) &&
-            connections.is_connections_action(option(section, "action", "")) &&
-            length(connections.urltests(section)) > 0)
-            push(result, section_name(section));
-    }
-
-    return join(" ", result);
-}
-
 function sing_box_signature_has_remote_ruleset_sources(sections) {
     for (let section in sections) {
         section = object_or_empty(section);
@@ -1617,7 +1602,6 @@ function reload_state_values_from_sources(format, settings, sections, dnsmasq, l
         nft_signature: signature_hash(nft_runtime_signature_body(settings, sections)),
         list_signature: signature_hash(list_update_signature_body(sections)),
         cron_signature: signature_hash(cron_signature_body(settings, sections)),
-        urltest_enabled_sections: urltest_enabled_sections_value(sections),
         dont_touch_dhcp: dont_touch_dhcp_value(settings)
     };
 }

@@ -67,7 +67,7 @@ function normalizeLatencyProgress(
   };
 }
 
-function applyServiceState(uiState: Forkop.UiState) {
+function applyServiceState(uiState: Forkop.UiState, freshHealth: boolean) {
   const localActions = getLocalActionOverlay();
   const transitioning =
     ['starting', 'stopping', 'restarting', 'reloading'].includes(
@@ -79,6 +79,8 @@ function applyServiceState(uiState: Forkop.UiState) {
     ].some(isRunningAction) ||
     localActions.serviceActions.size > 0 ||
     localActions.componentActions.size > 0;
+  // An action can clear a warning during a transition, but cannot confirm it.
+  if (!freshHealth && !transitioning) return;
   restartConflictObservation = observeRestartConflict(
     restartConflictObservation,
     Boolean(uiState.service.forkop.restart_blocked),
@@ -259,7 +261,10 @@ function applyActionState(actions: UiActionMap = {}) {
   });
 }
 
-export function applyUiStateToStore(uiState: Forkop.UiState) {
-  applyServiceState(uiState);
+export function applyUiStateToStore(
+  uiState: Forkop.UiState,
+  freshHealth = true,
+) {
+  applyServiceState(uiState, freshHealth);
   applyActionState(uiState.actions);
 }

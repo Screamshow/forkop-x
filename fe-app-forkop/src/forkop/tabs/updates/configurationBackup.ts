@@ -12,7 +12,7 @@ interface BackupResult {
   source_version?: string;
 }
 
-function request(operation: string, job?: string) {
+function request(operation: string, job?: string, signal?: AbortSignal) {
   const body = new URLSearchParams({ operation, token: L.env.token });
   if (job) body.set('job', job);
   return fetch(L.url('admin', 'services', 'forkop', 'config-backup'), {
@@ -20,23 +20,33 @@ function request(operation: string, job?: string) {
     credentials: 'same-origin',
     cache: 'no-store',
     body,
+    signal,
   });
 }
 
-async function uploadBackup(file: File) {
-  const result = await readResult(await request('prepare'));
-  if (!result.ok || !result.job) return result;
-  const route = L.url('admin', 'services', 'forkop', 'config-backup-upload');
-  const query = new URLSearchParams({ job: result.job });
-  return readResult(
-    await fetch(`${route}?${query}`, {
-      method: 'POST',
-      credentials: 'same-origin',
-      cache: 'no-store',
-      headers: { 'Content-Type': 'application/octet-stream' },
-      body: file,
-    }),
-  );
+export async function uploadBackup(file: File) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), importDeadline);
+  try {
+    const result = await readResult(
+      await request('prepare', undefined, controller.signal),
+    );
+    if (!result.ok || !result.job) return result;
+    const route = L.url('admin', 'services', 'forkop', 'config-backup-upload');
+    const query = new URLSearchParams({ job: result.job });
+    return await readResult(
+      await fetch(`${route}?${query}`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: file,
+        signal: controller.signal,
+      }),
+    );
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 async function readResult(response: Response): Promise<BackupResult> {
@@ -113,18 +123,34 @@ function exportBackup() {
   form.remove();
 }
 
-async function importBackup(job: string) {
-  let result = await readResult(await request('import', job));
+export async function importBackup(job: string): Promise<BackupResult | null> {
   const deadline = Date.now() + importDeadline;
-  while (result.ok && result.status === 'running' && Date.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, 1000));
+  let operation = 'import';
+  while (Date.now() < deadline) {
+    const controller = new AbortController();
+    const timeout = setTimeout(
+      () => controller.abort(),
+      Math.min(15000, deadline - Date.now()),
+    );
     try {
-      result = await readResult(await request('status', job));
+      const result = await readResult(
+        await request(operation, job, controller.signal),
+      );
+      if (Date.now() >= deadline) break;
+      if (!result.ok || result.status !== 'running') return result;
     } catch {
-      // The service may be reconfiguring DNS and routing. Continue polling.
+      // A lost import reply is ambiguous. Only query the original job.
+    } finally {
+      clearTimeout(timeout);
     }
+    operation = 'status';
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    await new Promise((resolve) =>
+      setTimeout(resolve, Math.min(1000, remaining)),
+    );
   }
-  return result;
+  return null;
 }
 
 function confirmBackupImport(job: string, version?: string) {
@@ -150,15 +176,16 @@ function confirmBackupImport(job: string, version?: string) {
         try {
           const result = await importBackup(job);
           if (
-            result.ok &&
+            result?.ok &&
             (result.status === 'applied' || result.status === 'saved')
           ) {
             window.location.reload();
             return;
           }
-          status.textContent = result.ok
-            ? _('Could not confirm the import result. Check Forkop status.')
-            : errorMessage(result);
+          status.textContent =
+            !result || result.ok
+              ? _('Could not confirm the import result. Check Forkop status.')
+              : errorMessage(result);
         } catch {
           status.textContent = _(
             'Could not confirm the import result. Check Forkop status.',

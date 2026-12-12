@@ -158,6 +158,7 @@ function dependsOnRuleConditions(option) {
     "domain",
     "ip_cidr",
     "community_lists",
+    "secondary_rule_sets",
     "rule_set",
     "domain_ip_lists",
     "ports",
@@ -2763,7 +2764,13 @@ function addPriorityGroupItemOptions(itemSection, options = {}) {
   o.default = "2s";
   o.rmempty = false;
   o.validate = function (_itemId, value) {
-    return validateRequiredXrustDuration(value);
+    const valid = validateRequiredXrustDuration(value);
+    if (valid !== true) return valid;
+    const units = { ns: 1e-9, us: 1e-6, ms: 1e-3, s: 1, m: 60, h: 3600, d: 86400 };
+    let seconds = 0;
+    for (const [, amount, unit] of value.matchAll(/([0-9]+(?:[.][0-9]+)?)(ns|us|ms|s|m|h|d)/g))
+      seconds += Number(amount) * units[unit];
+    return Math.round(seconds * 1000) <= 65535 || _("The check timeout cannot exceed 65535 ms");
   };
 
   o = itemSection.option(
@@ -4575,7 +4582,7 @@ function analyzeDomainSuffixText(value) {
     value,
     (item) => {
       const colonIndex = item.indexOf(":");
-      const prefix = colonIndex > 0 ? item.slice(0, colonIndex) : "";
+      const prefix = colonIndex > 0 ? item.slice(0, colonIndex).toLowerCase() : "";
       const body = colonIndex > 0 ? item.slice(colonIndex + 1) : item;
 
       if (!prefix) {
@@ -5185,6 +5192,12 @@ function configureConnectionUrl(option, loadUiCapabilities) {
       return _("SOCKS proxy links are unavailable with the Forkop Xrust client");
     }
 
+    // Keep saved legacy links editable without allowing new unsupported entries.
+    if (/^(?:vmess|ss):\/\//i.test(url) &&
+        normalizeOptionValues(this.cfgvalue(section_id)).includes(url)) {
+      return true;
+    }
+
     const validation = main.validateProxyUrl(url);
     return validation.valid ? true : validation.message;
   };
@@ -5463,7 +5476,7 @@ function createSectionContent(section, loadUiCapabilities) {
     "selector_proxy_links",
     _("Connection URL"),
     _(
-      "vless://, vmess://, ss://, trojan://, hy2/hysteria2://, socks5:// links",
+      "vless://, trojan://, hy2/hysteria2://, socks5:// links",
     ),
   );
   o.depends("action", "connection");
@@ -5975,6 +5988,9 @@ function createSectionContent(section, loadUiCapabilities) {
     _("Select a predefined IP rule set from b4geoip-forkop"),
   );
   secondaryRulesetOption.modalonly = true;
+  dependsOnRoutingAction(secondaryRulesetOption);
+  // The DNS widget owns both keys when switching actions.
+  secondaryRulesetOption.retain = true;
   secondaryRulesetOption.placeholder = _("Service list");
   secondaryRulesetOption.load = function (section_id) {
     refreshOptionChoices(
@@ -6039,6 +6055,8 @@ function createSectionContent(section, loadUiCapabilities) {
   dnsRuleSetOption.depends("action", "dns");
   dnsRuleSetOption.modalonly = true;
   dnsRuleSetOption.retain = true;
+  // Drop subnet flags even if the domain list itself did not change.
+  dnsRuleSetOption.forcewrite = true;
   dnsRuleSetOption.load = function (section_id) {
     return getCustomRulesetReferences(section_id);
   };

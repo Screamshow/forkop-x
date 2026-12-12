@@ -106,7 +106,6 @@ export async function refreshRuntimeUiState({
   lastRuntimeUiStateRefreshAt = now;
   const baseline = actionsOnly ? lastRuntimeUiState : undefined;
   runtimeUiStateRefreshesHealth = !baseline;
-  if (!baseline) lastRuntimeUiHealthRefreshAt = now;
   const state = baseline
     ? ForkopShellMethods.getUiActionState().then((response) =>
         response.success ? { ...baseline, actions: response.data } : undefined,
@@ -117,7 +116,8 @@ export async function refreshRuntimeUiState({
   const promise = state
     .then((next) => {
       if (!next) return undefined;
-      applyUiStateToStore(next);
+      if (!baseline) lastRuntimeUiHealthRefreshAt = Date.now();
+      applyUiStateToStore(next, !baseline);
       lastRuntimeUiState = next;
       runtimeStateHasRunningAction = hasRunningAction(next);
       notifyRuntimeUiStateListeners(next);

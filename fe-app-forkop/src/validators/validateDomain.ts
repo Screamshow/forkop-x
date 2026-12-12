@@ -3,7 +3,7 @@ import { ValidationResult } from './types';
 function asciiHostname(hostname: string): string | null {
   if (
     !hostname ||
-    /[\s@:/]/.test(hostname) ||
+    /[\s@:/?#%\\]/.test(hostname) ||
     hostname.startsWith('.') ||
     hostname.endsWith('.')
   ) {

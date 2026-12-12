@@ -5,7 +5,8 @@ LIB="$ROOT/forkop/files/usr/lib"
 RUNTIME="$LIB/diagnostics/runtime.uc"
 
 extract() {
-  sed -n '/^function latency_probe_concurrency() {/,/^}/p;
+  sed -n '/^function latency_probe_targets(/,/^}/p;
+          /^function latency_probe_concurrency() {/,/^}/p;
           /^function latency_probe_command(/,/^}/p;
           /^function probe_proxy_latencies(/,/^}/p' "$RUNTIME"
 }
@@ -78,6 +79,21 @@ const PLAN = {
 };
 UCODE
 }
+
+# A group and its members can all arrive from the same dashboard action.
+{ mocks; extract; cat <<'UCODE'
+let targets = latency_probe_targets({
+    a: {type:"VLESS"}, b: {type:"Trojan"},
+    group: {type:"URLTest", all:["a","b"]},
+    other: {type:"Selector", all:["group","b","native"]},
+    native: {type:"XrayBalancer", all:["a","b"]}
+}, ["a","group","other","a"]);
+let progress = probe_proxy_latencies(PLAN, targets.leaves, new_progress(length(targets.leaves)));
+assert(join(",",probed) == "a,b,native", "duplicate or missing latency targets: " + join(",",probed));
+assert(progress.completed == 3 && targets.proxy_types.b == "trojan", "unexpected group progress or type");
+print("shared latency members probed once\n");
+UCODE
+} | FORKOP_LATENCY_PROBE_CONCURRENCY=1 ucode -L "$LIB" -
 
 # The configured batch size is bounded, and anything unusable means the default.
 case_file=$(mktemp)

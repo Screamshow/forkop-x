@@ -20,6 +20,9 @@ export const validDomains = [
 
 export const invalidDomains = [
   ['No TLD', 'localhost'],
+  ['Query', 'example.com?x=1'],
+  ['Fragment', 'example.com#x'],
+  ['Escaped path', 'example.com\\x'],
   ['Only TLD', '.com'],
   ['Double dot', 'example..com'],
   ['Illegal chars', 'exa!mple.com'],

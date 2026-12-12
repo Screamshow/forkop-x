@@ -60,6 +60,18 @@ uci.set("forkop.group.section", "test");
 uci.set("forkop.group.include_outbounds", "Moscow #2");
 connections.set_item_sections_from_data({ urltest: [ { ".name": "group", ".type": "urltest", section: "test", include_outbounds: [ "Moscow #2" ] } ] });
 let section = { ".name": "test", subscription_url: "https://subscription.test/feed" };
+let identity = require("subscription.filter_identity");
+let selected = selection.selected_aliases(section, section.subscription_url);
+expect(selected["Moscow #2"], "explicit name protected");
+let feed = { outbounds: [{ ...a, tag: "Moscow #2", remark: "Moscow #2" }] };
+for (let i = 0; i < 100; i++)
+    feed = identity.inherit_names(feed, { outbounds: [
+        { ...a, tag: "rename-" + i, remark: "rename-" + i, __forkop_filter_names: ["untrusted"] }
+    ] }, selected);
+let history = feed.outbounds[0].__forkop_filter_names;
+expect(length(history) == 17 && history[0] == "rename-98" &&
+    index(history, "Moscow #2") >= 0 && index(history, "untrusted") < 0,
+    "rename history bounded and explicit filter preserved");
 // Use the same descriptor path as a real URLTest, with synthetic feed snapshots.
 let before = { section, previous: old, saved: {}, descriptors: [ {
     key: selection.urltest_key(section, "group"), side: "include", values: [ "Moscow #2" ],
@@ -125,15 +137,49 @@ let repaired_auth = { type: "trojan", tag: "Repaired", server: "127.0.0.1", serv
 let previous_auth = { ...repaired_auth, password: "qa one" };
 let before_key = selection.connection(source, previous_auth);
 let after_key = selection.connection(source, repaired_auth);
-let repaired_candidate = { ...candidate(repaired_auth), previous_password_key: selection.previous_password_connection(source, repaired_auth) };
-eq(repaired_candidate.previous_password_key, before_key, "recognize the old decoding of the same share link");
-eq(selection.migrate_password_keys([before_key], [repaired_candidate]), [after_key], "migrate a unique repaired password");
-eq(selection.migrate_password_keys([before_key], [repaired_candidate, candidate(previous_auth)]), [before_key],
+let repaired_candidate = { ...candidate(repaired_auth), previous_keys: selection.previous_connections(source, repaired_auth) };
+eq(repaired_candidate.previous_keys, [before_key], "recognize the old decoding of the same share link");
+eq(selection.migrate_identity_keys([before_key], [repaired_candidate]), [after_key], "migrate a unique repaired password");
+eq(selection.migrate_identity_keys([before_key], [repaired_candidate, candidate(previous_auth)]), [before_key],
     "preserve an exact match if the provider also has a separate node with the old password");
-eq(selection.migrate_password_keys([before_key], [repaired_candidate, { ...repaired_candidate, key: "ambiguous" }]), [before_key],
+eq(selection.migrate_identity_keys([before_key], [repaired_candidate, { ...repaired_candidate, key: "ambiguous" }]), [before_key],
     "avoid migrating an ambiguous repair");
 eq(selection.reconcile(["Repaired"], [{name:"Repaired", keys:[before_key]}], [], [repaired_candidate]).records[0].keys,
     [after_key], "persist repaired URLTest selection on the next reconciliation");
+
+let parser = require("subscription.parser");
+for (let scheme in ["WS", "splithttp"]) {
+    let link = "vless://test@127.0.0.1:443?type=" + scheme + "&path=%2Fa#New";
+    let node = parser.parse_share_link(link);
+    let old = { ...node, tag: "Old" };
+    delete old.transport;
+    let old_key = selection.connection(source, old);
+    let fresh = { ...candidate(node), previous_keys: selection.previous_connections(source, node) };
+    eq(fresh.previous_keys, null, "new transport cannot claim TCP binding");
+    eq(selection.reconcile(["Old"], [{name:"Old",keys:[old_key]}], [candidate(old)], [fresh]).records[0].keys,
+        [old_key], "genuine TCP deletion preserves tombstone");
+    node = { ...old, tag:"New" };
+    parser.repair_cached_outbounds([node], "uri-list");
+    let current = { ...candidate(node), previous_keys: selection.previous_connections(source, node) };
+    eq(current.key, fresh.key, "repair evidence is not part of connection identity");
+    eq(selection.reconcile(["Old"], [{name:"Old",keys:[old_key]}], [current], [fresh]).records[0].keys,
+        [fresh.key], "carry verified cache repair into fresh feed");
+    let forged = { ...node };
+    parser.repair_cached_outbounds([forged], "sing-box-json");
+    eq(selection.previous_connections(source, forged), null, "structured feed cannot forge repair");
+    eq(current.previous_keys, [old_key], "repair only old URI alias " + scheme);
+    eq(selection.migrate_identity_bindings({Old:[old_key]}, [current]), {Old:[current.key]}, "generator migrates saved bindings");
+    eq(selection.reconcile(["Old"], [{name:"Old",keys:[old_key]}], [], [current]).names, ["New"], "renamed repaired identity");
+    eq(selection.migrate_identity_keys([old_key], [current, candidate(old)]), [old_key], "exact TCP still wins");
+    eq(selection.migrate_identity_keys([old_key], [current, {...current,key:"other"}]), [old_key], "ambiguous URI not rebound");
+    eq(selection.previous_connections(source, {...node,share_link:replace(link,scheme,node.transport.type)}), null, "canonical URI was not broken");
+    eq(selection.previous_connections(source, {...node,transport:{...node.transport,path:"/other"}}), null, "different transport must not migrate");
+}
+let old_trojan = { ...previous_auth, share_link:"trojan://qa+one@127.0.0.1:443?type=WS#Repaired", tls:{enabled:true} };
+let old_trojan_key = selection.connection(source, old_trojan);
+parser.repair_cached_outbounds([old_trojan], "uri-list");
+expect(old_trojan.password == "qa+one" && old_trojan.transport?.type == "ws", "both repairs in one pass");
+expect(index(selection.previous_connections(source, old_trojan), old_trojan_key) >= 0, "combined legacy password and transport key");
 
 let original = candidate(new_node);
 let moved = candidate(addressed);
@@ -160,6 +206,21 @@ eq(reverse.records[0].keys, [original.key], "IP to domain change accepted");
 let fixture = { settings: { ".name": "settings", ".type": "settings" },
     section: [{ ".name": "test", ".type": "section", enabled: "1", action: "connection", subscription_urls: [ source ] }],
     urltest: [{ ".name": "group", ".type": "urltest", section: "test", name: "Pinned", filter_mode: "include", include_outbounds: [ "Moscow #1" ] }] };
+// Run the generator against the pre-upgrade cache and private filter records.
+let alias_node = parser.parse_share_link("vless://test@127.0.0.1:443?type=WS&path=%2Fa#Alias");
+delete alias_node.transport;
+let alias_key = selection.connection(source, alias_node);
+push(fixture.section, { ...fixture.section[0], ".name": "aliases" });
+push(fixture.urltest, { ...fixture.urltest[0], ".name": "inc", section:"aliases", include_outbounds:["Alias"] });
+push(fixture.urltest, { ...fixture.urltest[0], ".name": "exc", section:"aliases", name:"Excluded", filter_mode:"exclude",
+    include_outbounds:[], exclude_outbounds:["Alias"] });
+common.write_private_json_file(dir + "/aliases.filter-bindings", {
+    "urltest:aliases:inc": { include:[{name:"Alias",keys:[alias_key]}] },
+    "urltest:aliases:exc": { exclude:[{name:"Alias",keys:[alias_key]}] }
+});
+common.write_private_json_file(runtime + "/aliases-subscription-1.json", { format:"uri-list", outbounds: [ alias_node, a ] });
+fs.writefile(runtime + "/aliases-subscription-1.url", source + "\n");
+fs.writefile(runtime + "/aliases-subscription-1.user_agent", "INCY/" + require("core.constants").FORKOP_VERSION + "\n");
 common.write_private_json_file(runtime + "/fixture.json", fixture);
 common.write_private_json_file(runtime + "/test-subscription-1.json", { outbounds: [ replacement, { ...old_node, server: addressed.server } ] });
 fs.writefile(runtime + "/test-subscription-1.url", source + "\n");

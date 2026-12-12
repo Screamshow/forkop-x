@@ -34,6 +34,7 @@ ops/deployed-nginx/
 !/tests/editor_preview_download.py
 !/tests/luci_save_apply.cjs
 !/tests/luci_local_devices.cjs
+!/tests/luci_rule_conditions.cjs
 !/tests/native_tunnel_profile.cjs
 !/tests/list_change_cache.sh
 !/tests/component_action_rollback.uc

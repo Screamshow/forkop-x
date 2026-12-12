@@ -68,7 +68,7 @@ for(let profile in [{version:"0.0.26",binary:rust_binary}]){
  expect_references_resolve(config,profile.version);
  for(let item in [["Trojan A","trojan"],["SS A","shadowsocks"],["VMess A","vmess"],["SOCKS A","socks"]])
   expect(has_log("skipped incompatible subscription outbound for rule 'probe': "+item[0]+" (protocol "+item[1]+" is not included in Xrust)"),profile.version+": warning missing for "+item[0]);
- expect(has_log("VLESS via Trojan (detour depends on unavailable outbound 'trojan-a')"),profile.version+": dependent node warning missing");
+ expect(has_log("VLESS via Trojan (requires a vless dialer detour, which Xrust does not support)"),profile.version+": dependent node warning missing");
  if(profile.binary)expect(run([profile.binary,"check","-c",output])==0,profile.version+": real Xrust check failed");
  expect(fs.readfile(work+"/cache/probe-subscription-1.json")==cached,profile.version+": protocol filter changed subscription cache");
 }
@@ -109,7 +109,8 @@ expect(generate(fixture,trojan_core,work+"/generated.json","1")==0,"Trojan-capab
 let trojan_config=json(fs.readfile(work+"/generated.json"));
 expect(length(outbounds_of_type(trojan_config,["trojan"]))==1,"Trojan-capable Xrust lost the Trojan node");
 expect(length(outbounds_of_type(trojan_config,["shadowsocks","vmess","socks"]))==0,"Trojan-capable Xrust generated another legacy protocol");
-expect(length(outbounds_of_type(trojan_config,["vless"]))==2,"VLESS node with Trojan detour lost");
+expect(length(outbounds_of_type(trojan_config,["vless"]))==1,"unsupported VLESS detour was kept");
+expect(has_log("VLESS via Trojan (requires a vless dialer detour, which Xrust does not support)"),"missing VLESS detour warning");
 let trojan_tags=tag_set(trojan_config);
 expect(trojan_tags["legacy-group"]&&trojan_tags["nested-group"],"group with a Trojan member removed");
 let trojan_group=filter(trojan_config.outbounds,function(o){return o.tag=="mixed-group";})[0];
@@ -227,6 +228,44 @@ expect(defaults[1]?.tls?.utls?.fingerprint == "chrome" && defaults[1]?.tls?.real
 expect(defaults[2]?.transport?.host == "upgrade.example" && defaults[2]?.transport?.path == "/proxy?mode=1",
     "manual HTTPUpgrade lost host or path");
 
+// URI, manual and cached imports must not turn transports into plain TCP.
+let mixed_links = map(["WS", "splithttp", "quic", "raw"], type_name =>
+    vless_base + "type=" + type_name + "&path=%2Fa#" + type_name);
+let mixed_nodes = normalize(join("\n", mixed_links));
+expect(length(mixed_nodes) == 3 && mixed_nodes[0].transport?.type == "ws" &&
+    mixed_nodes[1].transport?.type == "xhttp" && mixed_nodes[1].transport.path == "/a" &&
+    mixed_nodes[2].transport == null, "transport aliases or unknown transport fallback");
+let cached_nodes = map(mixed_links, link => ({ ...vless, server_port: 8443, share_link: link }));
+parser.repair_cached_outbounds(cached_nodes);
+expect(cached_nodes[0].transport?.type == "ws" && cached_nodes[1].transport?.type == "xhttp" &&
+    cached_nodes[2].transport?.type == "unsupported", "legacy transport cache repair");
+manual.section[0].selector_proxy_links = [mixed_links[2]];
+expect(generate(manual, trojan_core, work+"/kept.json", "1") != 0 &&
+    has_log("Unsupported proxy link transport"), "manual unsupported transport fallback");
+
+let ws_copy = parser.parse_share_link(link_serializer.serialize_outbound_link(
+    { ...vless, transport: { type: "ws", path: "/test", max_early_data: 2048 } }));
+expect(ws_copy.transport.max_early_data == 2048, "WebSocket early data lost");
+let plain_trojan = { ...trojan, tls: { enabled: false } };
+let plain_link = link_serializer.serialize_outbound_link(plain_trojan);
+expect(index(plain_link, "security=none") >= 0 && !parser.parse_share_link(plain_link).tls,
+    "disabled Trojan TLS changed during export");
+write(work+"/cache/probe-subscription-1.json", { outbounds: [vless, plain_trojan,
+    { ...trojan, tag: "via", detour: vless.tag }, { ...hy2, detour: vless.tag }] });
+expect(generate(fixture, trojan_core, work+"/generated.json", "1") == 0 &&
+    has_log("requires TLS for Trojan") && has_log("requires a trojan dialer detour") &&
+    has_log("requires a hysteria2 dialer detour") &&
+    !length(outbounds_of_type(json(fs.readfile(work+"/generated.json")), ["trojan", "hysteria2"])),
+    "unsupported nodes should not break independent entries");
+let hy_copy = link_serializer.serialize_outbound_link({ ...hy2, password: "pw+@",
+    network: "tcp", up_mbps: 25, down_mbps: 100 });
+manual.section[0].selector_proxy_links = [replace(hy_copy, "?", "?obfs=none&")];
+expect(generate(manual, trojan_core, work+"/generated.json", "1") == 0, "manual HY2 failed");
+let hy_node = outbounds_of_type(json(fs.readfile(work+"/generated.json")), ["hysteria2"])[0];
+expect(hy_node.network == "tcp" && hy_node.password == "pw+@" && hy_node.obfs == null &&
+    hy_node.up_mbps == 25 && hy_node.down_mbps == 100, "HY2 copy changed");
+if(rust_binary) expect(run([rust_binary,"check","-c",work+"/generated.json"]) == 0,
+    "real Xrust check failed for manual HY2");
 let kcp_link = vless_base + "type=KcP&security=none#kcp";
 manual.section[0].selector_proxy_links = [kcp_link];
 expect(generate(manual, trojan_core, work+"/kept.json", "1") != 0 &&

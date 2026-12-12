@@ -83,6 +83,22 @@ ucode -L "$FORKOP_LIB" "$APPLY" restore force
 [ "$(value 'dhcp.@dnsmasq[0].server')" = '9.9.9.9 /corp.example/10.0.0.53 /lab.example/ /*/10.0.0.54 /#/10.0.0.55' ] ||
     fail 'rollback lost the original resolver sequence'
 
+# Scoped servers are user-owned throughout the transaction.
+for prefix in '' '9.9.9.9 '; do
+    for replacement in '' '/corp.example/10.0.0.54'; do
+        printf 'dhcp.@dnsmasq[0].server=%s/corp.example/10.0.0.53\n' "$prefix" >"$STATE"
+        ucode -L "$FORKOP_LIB" "$APPLY" configure force
+        if [ -n "$prefix" ]; then
+            sed -i 's/forkop_dns_server_kind=scalar/forkop_dns_server_kind=list/' "$STATE"
+        fi
+        sed -i "s|^dhcp.@dnsmasq\[0\].server=.*|dhcp.@dnsmasq[0].server=127.0.0.42 $replacement|" "$STATE"
+        ucode -L "$FORKOP_LIB" "$APPLY" restore force
+        expected=$(printf '%s%s' "$prefix" "$replacement" | sed 's/ *$//')
+        [ "$(value 'dhcp.@dnsmasq[0].server')" = "$expected" ] || fail 'restored obsolete scoped DNS'
+        [ -n "$expected" ] || absent 'dhcp.@dnsmasq[0].server'
+    done
+done
+
 # A split DNS entry added while Forkop runs survives reconfigure and rollback.
 printf '%s\n' 'dhcp.@dnsmasq[0].server=9.9.9.9' >"$STATE"
 ucode -L "$FORKOP_LIB" "$APPLY" configure force

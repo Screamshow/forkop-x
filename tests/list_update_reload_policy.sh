@@ -91,6 +91,14 @@ expect_changes plain_mixed dns_plain_mixed 111
 expect_changes port_only port_domain 011
 expect_changes source_ip source_domain 011
 
+printf 'format=1\nurltest_enabled_sections=old\n' >"$WORK_DIR/old.state"
+printf 'format=1\n' >"$WORK_DIR/current.state"
+plan_output="$(ucode "$RELOAD_UC" plan-state-files "$WORK_DIR/old.state" "$WORK_DIR/current.state" 0 0 0 0 0)"
+printf '%s\n' "$plan_output" | grep -q 'urltest_new_enabled_sections' &&
+  fail "obsolete URLTest plan field returned"
+printf '%s\n' "$plan_output" | grep -qx "$(printf 'has_work\t0')" ||
+  fail "old URLTest snapshot requested unnecessary reload"
+
 plan_output="$(ucode "$RELOAD_UC" plan \
   svc dns sb nft list-old cron 1 sections \
   svc dns sb nft list-empty cron sections 0 \

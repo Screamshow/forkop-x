@@ -1201,19 +1201,8 @@ function clash_proxy_entries(base_url, timeout_seconds) {
     return object_or_empty(value.proxies);
 }
 
-function clash_proxy_type_map(base_url, timeout_seconds) {
-    let entries = clash_proxy_entries(base_url, timeout_seconds);
-    if (entries == null)
-        return null;
-
-    let result = {};
-    for (let tag, proxy in entries)
-        result[tag] = as_string(object_or_empty(proxy).type || "");
-    return result;
-}
-
 function clash_api_ready() {
-    return clash_proxy_type_map(clash_api_url()) != null;
+    return clash_proxy_entries(clash_api_url()) != null;
 }
 
 function latency_testable_proxy_type(proxy_type) {
@@ -1470,8 +1459,7 @@ function latency_probe_command(base_url, proxy_tag, proxy_type, test_url, timeou
 
 // One curl per proxy, as before, but several of them in flight: the core
 // probes concurrently inside a single group request anyway, while this sweep
-// paid the full per-proxy timeout once per member. Callers pass the phases
-// apart, so a urltest group is still measured after its own members.
+// paid the full per-proxy timeout once per member.
 // FORKOP_LATENCY_PROBE_CONCURRENCY=1 restores the strictly sequential sweep.
 function probe_proxy_latencies(plan, proxy_tags, progress) {
     let concurrency = latency_probe_concurrency();
@@ -1522,6 +1510,28 @@ function probe_proxy_latencies(plan, proxy_tags, progress) {
     return progress;
 }
 
+function latency_probe_targets(entries, proxy_tags) {
+    // Xrust derives group history from its current leaf. Expand groups
+    // once, including nested/shared members, keeping native balancers intact.
+    let seen = {}, proxy_types = {}, leaves = [];
+    for (let i = 0; i < length(proxy_tags); i++) {
+        let tag = proxy_tags[i];
+        if (seen[tag])
+            continue;
+        seen[tag] = true;
+        let proxy = entries[tag];
+        let kind = lc(as_string(proxy?.type));
+        if ((kind == "urltest" || kind == "selector") && type(proxy.all) == "array" && length(proxy.all)) {
+            for (let member in proxy.all)
+                push(proxy_tags, member);
+            continue;
+        }
+        proxy_types[tag] = kind;
+        push(leaves, tag);
+    }
+    return { leaves, proxy_types };
+}
+
 function clash_api(action, arg1, arg2, arg3) {
     let base_url = clash_api_url();
     let test_url = latency_test_url();
@@ -1569,20 +1579,16 @@ function clash_api(action, arg1, arg2, arg3) {
         let count = 0;
         let failed = 0;
         let progress_path = as_string(arg3);
-        let total = length(proxy_tags);
-        if (progress_path != "")
-            module_success(SERVICE_UI_UC, [ "latency-progress-state", progress_path, count, total, failed ]);
-
         // A requested batch can wait longer than a readiness or polling request.
-        let proxy_types = clash_proxy_type_map(base_url, CLASH_BATCH_PROXY_LIST_TIMEOUT_SECONDS);
-        if (proxy_types == null)
+        let entries = clash_proxy_entries(base_url, CLASH_BATCH_PROXY_LIST_TIMEOUT_SECONDS);
+        if (entries == null)
             return clash_json_error("Could not read proxy list from Clash API");
 
-        let member_proxy_tags = [];
-        let urltest_proxy_tags = [];
-        for (let proxy_tag in proxy_tags)
-            push(lc(as_string(proxy_types[proxy_tag])) == "urltest" ? urltest_proxy_tags : member_proxy_tags,
-                proxy_tag);
+        let targets = latency_probe_targets(entries, proxy_tags);
+        let leaves = targets.leaves, proxy_types = targets.proxy_types;
+        let total = length(leaves);
+        if (progress_path != "")
+            module_success(SERVICE_UI_UC, [ "latency-progress-state", progress_path, count, total, failed ]);
 
         let plan = {
             base_url,
@@ -1591,8 +1597,7 @@ function clash_api(action, arg1, arg2, arg3) {
             timeout: as_string(arg2 || "5000")
         };
         let progress = { completed: count, failed, total, path: progress_path };
-        for (let phase in [ member_proxy_tags, urltest_proxy_tags ])
-            progress = probe_proxy_latencies(plan, phase, progress);
+        progress = probe_proxy_latencies(plan, leaves, progress);
         count = progress.completed;
         failed = progress.failed;
 

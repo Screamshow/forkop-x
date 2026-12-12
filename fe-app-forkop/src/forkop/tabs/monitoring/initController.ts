@@ -1,3 +1,4 @@
+import { pollWhileVisible } from '../../helpers/pollWhileVisible';
 import { startDirectConnections } from './connectionsTransport';
 import {
   isReadOnlyForkopView,
@@ -95,7 +96,7 @@ let monitoringLifecycleRegistered = false;
 let monitoringControllerInitialized = false;
 let serviceStateUnsubscribe: (() => void) | null = null;
 let renderTimer: ReturnType<typeof setInterval> | null = null;
-let connectionsPollTimer: ReturnType<typeof setInterval> | null = null;
+let stopConnectionsPolling: (() => void) | null = null;
 let connectionsSocketUnsubscribe: (() => void) | null = null;
 let connectionsUpdatesId = 0;
 let renderSkippedForSelection = false;
@@ -419,7 +420,7 @@ function getSearchValues(connection: MonitoredConnection): string[] {
 
   return [
     connection.id,
-    target.primary,
+    target.searchValue,
     getNetwork(connection),
     getRoute(connection),
     getRouteReason(connection),
@@ -598,6 +599,7 @@ function renderControls() {
       serviceAvailability !== 'running' ||
       failed ||
       loading ||
+      monitoringPaused ||
       activeConnections.size === 0 ||
       closingAll;
   }
@@ -1060,7 +1062,7 @@ function setMonitoringPaused(paused: boolean) {
       return;
     }
 
-    if (connectionsPollTimer) {
+    if (stopConnectionsPolling && document.visibilityState !== 'hidden') {
       void pollConnectionsSnapshot();
       return;
     }
@@ -1298,7 +1300,7 @@ async function closeConnection(connectionId: string) {
 }
 
 export async function closeAllConnections() {
-  if (activeConnections.size === 0 || closingAll) {
+  if (monitoringPaused || activeConnections.size === 0 || closingAll) {
     return;
   }
 
@@ -1468,12 +1470,8 @@ async function pollConnectionsSnapshot() {
 }
 
 function startConnectionsPolling() {
-  if (connectionsPollTimer) {
-    return;
-  }
-
-  void pollConnectionsSnapshot();
-  connectionsPollTimer = setInterval(() => {
+  if (stopConnectionsPolling) return;
+  stopConnectionsPolling = pollWhileVisible(() => {
     void pollConnectionsSnapshot();
   }, CONNECTIONS_RPC_POLL_INTERVAL_MS);
 }
@@ -1518,10 +1516,8 @@ function startConnectionsUpdates() {
 function stopConnectionsUpdates() {
   connectionsUpdatesId += 1;
 
-  if (connectionsPollTimer) {
-    clearInterval(connectionsPollTimer);
-    connectionsPollTimer = null;
-  }
+  stopConnectionsPolling?.();
+  stopConnectionsPolling = null;
 
   connectionsSocketUnsubscribe?.();
   connectionsSocketUnsubscribe = null;

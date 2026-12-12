@@ -318,9 +318,7 @@ function renderDefaultState({
             E(
               'span',
               {
-                class: member.latency
-                  ? 'fkp_dashboard-page__outbound-grid__item__latency--green'
-                  : 'fkp_dashboard-page__outbound-grid__item__latency--empty',
+                class: getDashboardLatencyClass(member.latency),
               },
               member.latency ? `${member.latency}ms` : 'N/A',
             ),

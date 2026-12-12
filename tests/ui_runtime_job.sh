@@ -331,4 +331,17 @@ fi
 ui_ucode action-ack service "$job_id" >/dev/null ||
   fail "action-ack should acknowledge finished service action"
 
+# Return the post-refresh worker result in this request, then re-read
+# an atomically replaced record on the next request.
+ui_ucode get-ui-action-state | node -e '
+const state=JSON.parse(require("fs").readFileSync(0,"utf8"));
+if(!state.component.some(job=>job.job_id==="component-1" && job.running===false && job.success===false))process.exit(1);
+'
+printf '%s\n' '{"running":false,"success":true,"message":"finished"}' >"$component_job.tmp"
+mv "$component_job.tmp" "$component_job"
+FORKOP_UI_ACTION_ACKED_TTL_SECONDS=0 ui_ucode get-ui-action-state | node -e '
+const state=JSON.parse(require("fs").readFileSync(0,"utf8"));
+if(state.service.length || !state.component.some(job=>job.success===true && job.message==="finished"))process.exit(1);
+'
+
 printf 'UI runtime job checks passed\n'

@@ -59,8 +59,8 @@ describe('dashboard latency refresh', () => {
     expect(
       canUpdateDashboardLatenciesInline(prev, { ...prev, loading: true }),
     ).toBe(false);
-    expect([0, 40, 900, 1800].map(getDashboardLatencyClass)).toEqual(
-      ['empty', 'green', 'yellow', 'red'].map(
+    expect([0, 799, 800, 1499, 1500].map(getDashboardLatencyClass)).toEqual(
+      ['empty', 'green', 'yellow', 'yellow', 'red'].map(
         (suffix) =>
           `fkp_dashboard-page__outbound-grid__item__latency--${suffix}`,
       ),

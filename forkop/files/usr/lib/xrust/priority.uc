@@ -339,7 +339,11 @@ function finish_group_scan(state, group) {
 }
 
 function tick_group(state, group, probe) {
-    if (state.scan != null) {
+    // Preempt long background scans between probes. A successful active
+    // check leaves the cursor intact, failure replaces it with failover.
+    let check_active = state.active != "" && now_seconds() >= state.nextActiveCheck &&
+        (state.scan?.kind == "recovery" || state.scan?.kind == "fastest");
+    if (state.scan != null && !check_active) {
         if (advance_probe_scan(group, state.scan, probe))
             finish_group_scan(state, group);
         return true;
@@ -349,11 +353,11 @@ function tick_group(state, group, probe) {
     // crowd out recovery or fastest checks when other groups are busy.
     let kind = "active";
     let deadline = state.nextActiveCheck;
-    if (state.active != "" && state.levelIndex > 0 && state.nextRecoveryCheck < deadline) {
+    if (!check_active && state.active != "" && state.levelIndex > 0 && state.nextRecoveryCheck < deadline) {
         kind = "recovery";
         deadline = state.nextRecoveryCheck;
     }
-    if (state.active != "" && group.switch_to_faster_same_priority && state.nextFastestCheck < deadline) {
+    if (!check_active && state.active != "" && group.switch_to_faster_same_priority && state.nextFastestCheck < deadline) {
         kind = "fastest";
         deadline = state.nextFastestCheck;
     }

@@ -286,25 +286,23 @@ function restore_snapshot_server() {
     let additional = additional_dnsmasq_servers();
     let kind = uci_get(snapshot_path("server_kind"));
     let value = dnsmasq_option_value("forkop_dns_server");
-    // A pre-existing scoped scalar may have stayed active throughout the
-    // transaction. Preserve its original type unless new servers were added.
-    if (kind == "scalar")
-        additional = filter(additional, entry => !list_has(value, entry));
+    // Restore displaced globals in place. Scoped entries stayed live and
+    // may have been removed or replaced by the user since configure.
+    let original = type(value) == "array" ? value : words(value);
+    let values = filter(original, entry => !dnsmasq_server_is_scoped(entry) ||
+        index(additional, entry) >= 0);
+    for (let entry in additional)
+        if (index(values, entry) < 0)
+            push(values, entry);
+
     uci_delete(current_path);
-    if (kind == "list" || length(additional)) {
-        // In fixture mode UCI list values are serialized as whitespace-separated
-        // text; on OpenWrt get_all() returns the original ordered array.
-        let values = type(value) == "array" ? value :
-            (kind == "scalar" && as_string(value) != "" ? [ value ] : words(value));
-        for (let entry in additional)
-            if (index(values, entry) < 0)
-                push(values, entry);
+    if (kind == "scalar" && !length(values) && as_string(value) == "")
+        uci_set(current_path, "");
+    else if (kind == "scalar" && length(values) == 1)
+        uci_set(current_path, values[0]);
+    else
         for (let entry in values)
             uci_add_list(current_path, entry);
-    }
-    else if (kind == "scalar") {
-        uci_set(current_path, as_string(value));
-    }
     return true;
 }
 

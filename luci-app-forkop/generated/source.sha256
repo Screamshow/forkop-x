@@ -3,7 +3,7 @@
 22fccc7434b0efb4fcde78540656acd124ab31ba782c997da3f03a514dcf3bb4  htdocs/luci-static/resources/view/forkop/forkop.js
 3b9521a5faf3e2a7650dc37affe34b6115e9f39d26eea9f25441be3cfcd89c70  htdocs/luci-static/resources/view/forkop/local_devices.js
 715d6f41fd9cc4603f4a676dd3c46166e60b33e87b1514acaccc220df855fcd1  htdocs/luci-static/resources/view/forkop/monitoring.js
-76315e861ee015a6cb014e415565a78731f212d015286f96952086cd51bd2a73  htdocs/luci-static/resources/view/forkop/section.js
+4f2985ad793723f8a9d60f89e96f1acc712555dad2bb6f8dd142653a888af451  htdocs/luci-static/resources/view/forkop/section.js
 56f05e87000d27e03e30198a83bb372a314f8c75983184fb7252bf19f70a2bd0  htdocs/luci-static/resources/view/forkop/settings.js
 2fc9838d78ec93694200330021417bd9916d22b4454f02dc0eca27567f1ad499  htdocs/luci-static/resources/view/forkop/tailscale.js
 8ae43432f6ca9113ae27e456e7e7d54f35fd9f1b823d9e2b39b0e0d809dc9507  htdocs/luci-static/resources/view/forkop/updates.js

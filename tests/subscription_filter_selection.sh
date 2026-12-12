@@ -17,6 +17,12 @@ for (let outbound in config.outbounds || [])
         found=true;
     }
 assert(found, "generated pinned group exists");
+assert(index(fs.readfile(ARGV[0]), "__forkop_repaired_transport") < 0, "repair flag omitted from runtime config");
+let groups = {};
+for (let outbound in config.outbounds || [])
+    groups[outbound.tag] = outbound;
+assert(groups["aliases-urltest-inc-out"].outbounds[0] == "Alias" && groups.Alias.transport.type == "ws", "migrated include");
+assert(sprintf("%J", groups["aliases-urltest-exc-out"].outbounds) == sprintf("%J", ["Old"]), "migrated exclude");
 assert(index(fs.readfile(ARGV[0]), "filter-bindings") < 0, "private binding state omitted from runtime config");
 print("PASS: generated URLTest follows pinned connection\n");
 ' "$WORK/config.json"

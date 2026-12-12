@@ -522,7 +522,7 @@ function canonical_runtime_value(value) {
         });
 
         for (let name in names) {
-            if (name == "share_link" || name == "__forkop_filter_names")
+            if (name == "share_link" || name == "__forkop_filter_names" || name == "__forkop_repaired_transport")
                 continue;
             result[name] = canonical_runtime_value(value[name]);
         }
@@ -885,10 +885,12 @@ function add_tls(url, security, default_tls) {
 
 function add_transport(url) {
     let query = object_or_empty(url.query);
-    let transport = query.type || "";
-    if (transport == "" || transport == "tcp")
+    let transport = lc(as_string(query.type || ""));
+    if (transport == "" || transport == "tcp" || transport == "raw")
         return null;
-    if (lc(transport) == "kcp")
+    if (transport == "splithttp")
+        transport = "xhttp";
+    if (transport == "kcp")
         return { type: "kcp" };
 
     let path = query.path || "";
@@ -954,7 +956,7 @@ function add_transport(url) {
         return result;
     }
 
-    return null;
+    return { type: "unsupported" };
 }
 
 function valid_port(port) {
@@ -1393,7 +1395,7 @@ function process_vmess(raw) {
     return process_vmess_json(raw, trimmed);
 }
 
-function parse_share_link(line) {
+function parse_share_link(line, repairing_cache) {
     if (starts_with(line, "vmess://"))
         return process_vmess(line);
     if (starts_with(line, "ss://"))
@@ -1404,10 +1406,14 @@ function parse_share_link(line) {
         return null;
 
     try {
-        if (url.scheme == "vless")
-            return process_vless(line, url);
-        if (url.scheme == "trojan")
-            return process_trojan(line, url);
+        if (url.scheme == "vless" || url.scheme == "trojan") {
+            let outbound = url.scheme == "vless" ? process_vless(line, url) : process_trojan(line, url);
+            if (!repairing_cache && outbound?.transport?.type == "unsupported") {
+                warn("Unsupported proxy link transport; skipping entry\n");
+                return null;
+            }
+            return outbound;
+        }
         if (url.scheme == "hysteria2" || url.scheme == "hy2")
             return process_hysteria2(line, url);
     } catch (e) {
@@ -3467,6 +3473,25 @@ function legacy_uri_password(outbound, parsed) {
     return old_password;
 }
 
+// Before case normalization and the splithttp alias, these URI transports
+// were silently imported as TCP. A normal lowercase URI never needs migration.
+function legacy_transport_spelling(link) {
+    let original = parse_url(as_string(link))?.query?.type;
+    return original && index(["ws", "grpc", "http", "h2", "httpupgrade", "xhttp"], original) < 0;
+}
+
+function legacy_uri_transport(outbound) {
+    if (outbound.__forkop_repaired_transport !== true ||
+        (outbound.type != "vless" && outbound.type != "trojan") ||
+        !outbound.transport || !outbound.share_link || !legacy_transport_spelling(outbound.share_link))
+        return false;
+    let parsed = parse_share_link(outbound.share_link);
+    return same_link_endpoint(parsed, outbound) && parsed.password == outbound.password &&
+        parsed.transport && parsed.transport.type != "kcp" &&
+        sprintf("%J", canonical_runtime_value(parsed.transport)) ==
+            sprintf("%J", canonical_runtime_value(outbound.transport));
+}
+
 function repair_cached_xhttp_settings(transport, parsed, tls, parsed_tls) {
     if (type(transport) != "object" || type(parsed) != "object" || transport.type != "xhttp" ||
         parsed.type != "xhttp" || transport.path != parsed.path || transport.host != parsed.host ||
@@ -3487,18 +3512,20 @@ function repair_cached_xhttp_settings(transport, parsed, tls, parsed_tls) {
         transport.xmux.h_keep_alive_period = parsed.xmux.h_keep_alive_period;
 }
 
-function repair_cached_outbounds(outbounds) {
+function repair_cached_outbounds(outbounds, format) {
     for (let outbound in outbounds || []) {
         if (type(outbound) != "object")
             continue;
+        // Only the local URI cache can attest to a missing transport.
+        // Structured feeds may contain provider-supplied share links and fields.
+        if (format != "uri-list")
+            delete outbound.__forkop_repaired_transport;
         normalize_sing_box_xhttp_transport(outbound);
         // Old URI imports kept the original link. Use it to repair the same endpoint.
         let link = as_string(outbound.share_link);
-        let parsed = parse_share_link(link);
+        let parsed = parse_share_link(link, true);
         if (!same_link_endpoint(parsed, outbound))
             continue;
-        if (parsed.transport?.type == "kcp")
-            outbound.transport = parsed.transport;
         if (parsed.password != outbound.password) {
             // Repair only the value produced by the old form-style decoder.
             if ((outbound.type != "hysteria2" && outbound.type != "trojan") ||
@@ -3506,6 +3533,15 @@ function repair_cached_outbounds(outbounds) {
                 sprintf("%J", parsed.server_ports) != sprintf("%J", outbound.server_ports))
                 continue;
             outbound.password = parsed.password;
+        }
+        if (parsed.transport?.type == "kcp")
+            outbound.transport = parsed.transport;
+        else if ((format == null || format == "uri-list") &&
+            (outbound.type == "vless" || outbound.type == "trojan") && !outbound.transport &&
+            parsed.transport && legacy_transport_spelling(link)) {
+            outbound.transport = parsed.transport;
+            if (format == "uri-list" && parsed.transport.type != "unsupported")
+                outbound.__forkop_repaired_transport = true;
         }
         if (outbound.type == "vless" && outbound.finalmask == null && parsed.finalmask != null &&
             outbound.transport?.type == parsed.transport?.type) {
@@ -3590,7 +3626,7 @@ function repair_cached_subscription_file(path, subscription) {
     let changed = false;
     for (let outbound in subscription.outbounds) {
         let before = changed ? null : sprintf("%J", outbound);
-        repair_cached_outbounds([outbound]);
+        repair_cached_outbounds([outbound], subscription.format);
         if (!changed && before != sprintf("%J", outbound))
             changed = true;
     }
@@ -3633,6 +3669,7 @@ function normalize_sing_box_json_outbounds(candidates) {
     for (let outbound in candidates) {
         if (type(outbound) != "object")
             continue;
+        delete outbound.__forkop_repaired_transport;
         delete outbound.__forkop_xray_balancer;
         delete outbound.__forkop_xray_dependency;
         delete outbound.__forkop_xray_legacy_only;
@@ -4022,6 +4059,7 @@ function module_exports() {
         xhttp_apply_query_settings,
         repair_cached_outbounds,
         legacy_uri_password,
+        legacy_uri_transport,
         repair_cached_subscription_file
     };
 }

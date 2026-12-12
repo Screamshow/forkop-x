@@ -630,8 +630,7 @@ function finished_action_state_value(path, success, message, exit_code, updated_
     return value;
 }
 
-function stale_action_state_value(path, message, updated_at) {
-    let value = object_or_empty(read_json_file(path));
+function stale_action_state_value(value, message, updated_at) {
     if (value.running === true) {
         value.success = false;
         value.running = false;
@@ -667,8 +666,12 @@ function write_finished_action_state(path, success, message, exit_code) {
     return write_state_file(path, finished_action_state_value(path, success, message, exit_code, now_seconds()));
 }
 
-function write_stale_action_state(path, message) {
-    return write_state_file(path, stale_action_state_value(path, message, now_seconds()));
+function write_stale_action_state(path, message, observed) {
+    // A worker can finish or publish its PID during the liveness check.
+    let current = read_json_file(path);
+    if (current?.running !== true || current.pid !== observed.pid || current.started_at !== observed.started_at)
+        return false;
+    return write_state_file(path, stale_action_state_value(current, message, now_seconds()));
 }
 
 function pid_running(pid) {
@@ -682,8 +685,9 @@ function current_pid() {
     return separator > 0 ? substr(stat, 0, separator) : "";
 }
 
-function refresh_pid_job_state(path, stale_message) {
-    let value = read_json_file(path);
+function refresh_pid_job_state(path, stale_message, value) {
+    if (value == null)
+        value = read_json_file(path);
     if (type(value) != "object" || value.running !== true)
         return;
 
@@ -694,62 +698,57 @@ function refresh_pid_job_state(path, stale_message) {
     if (job_pid_valid(pid) && pid_running(pid))
         return;
 
-    if (!within_grace)
-        write_stale_action_state(path, stale_message);
+    if (!within_grace) {
+        write_stale_action_state(path, stale_message, value);
+        return true;
+    }
+    return false;
 }
 
-function state_file_ack_expired(path) {
-    let value = read_json_file(path);
-    if (type(value) != "object")
-        return false;
-
+function state_file_ack_expired(value, now) {
     let acked_at = unsigned_number(value.acked_at);
-    let now = now_seconds();
     let ttl = unsigned_number(ACTION_ACKED_TTL_SECONDS);
     return acked_at != null && now > 0 && ttl != null && now - acked_at >= ttl;
 }
 
-function cleanup_dir(dir) {
-    dir = as_string(dir);
+function cleanup_dir(dir, stale_message, collect) {
+    let result = [];
     let now = now_seconds();
     let ttl_minutes = unsigned_number(ACTION_FINISHED_TTL_MINUTES);
-
-    for (let path in fs.glob(dir + "/*.json")) {
+    for (let path in fs.glob(as_string(dir) + "/*.json")) {
         let value = read_json_file(path);
         if (!valid_action_state(value)) {
             remove_state_file(path);
             continue;
         }
-
-        if (value.running !== false)
-            continue;
-
-        if (state_file_ack_expired(path)) {
-            remove_state_file(path);
-            continue;
+        if (value.running === true) {
+            if (stale_message && refresh_pid_job_state(path, stale_message, value))
+                value = read_json_file(path);
         }
-
-        let stat = fs.stat(path);
-        if (stat != null && ttl_minutes != null && now - int(stat.mtime || 0) > ttl_minutes * 60)
-            remove_state_file(path);
+        else {
+            let stat = fs.stat(path);
+            if (state_file_ack_expired(value, now) ||
+                (stat != null && ttl_minutes != null && now - int(stat.mtime || 0) > ttl_minutes * 60)) {
+                remove_state_file(path);
+                continue;
+            }
+        }
+        if (collect && valid_action_state(value)) {
+            value.job_id = job_id_from_path(path);
+            push(result, value);
+        }
     }
+    return result;
 }
 
-function refresh_action_dirs() {
+function refresh_action_dirs(collect) {
     ensure_dirs();
-    cleanup_dir(SERVICE_ACTION_DIR);
-    cleanup_dir(LATENCY_ACTION_DIR);
-    cleanup_dir(COMPONENT_ACTION_DIR);
-    cleanup_dir(SUBSCRIPTION_ACTION_DIR);
-
-    for (let path in fs.glob(SERVICE_ACTION_DIR + "/*.json"))
-        refresh_pid_job_state(path, "Service action worker exited unexpectedly");
-    for (let path in fs.glob(LATENCY_ACTION_DIR + "/*.json"))
-        refresh_pid_job_state(path, "Latency test worker exited unexpectedly");
-    for (let path in fs.glob(COMPONENT_ACTION_DIR + "/*.json"))
-        refresh_pid_job_state(path, "Component action worker exited unexpectedly");
-    for (let path in fs.glob(SUBSCRIPTION_ACTION_DIR + "/*.json"))
-        refresh_pid_job_state(path, "Subscription update worker exited unexpectedly");
+    return {
+        service: cleanup_dir(SERVICE_ACTION_DIR, "Service action worker exited unexpectedly", collect),
+        latency: cleanup_dir(LATENCY_ACTION_DIR, "Latency test worker exited unexpectedly", collect),
+        component: cleanup_dir(COMPONENT_ACTION_DIR, "Component action worker exited unexpectedly", collect),
+        subscription: cleanup_dir(SUBSCRIPTION_ACTION_DIR, "Subscription update worker exited unexpectedly", collect)
+    };
 }
 
 function active_service_action_default() {
@@ -762,33 +761,8 @@ function service_action_idle() {
     exit(active_service_action_value() == "" ? 0 : 1);
 }
 
-function action_state_from_dir(dir) {
-    let result = [];
-
-    for (let path in fs.glob(as_string(dir) + "/*.json")) {
-        let value = read_json_file(path);
-        if (!valid_action_state(value))
-            continue;
-
-        value.job_id = job_id_from_path(path);
-        push(result, value);
-    }
-
-    return result;
-}
-
-function action_state_from_dirs() {
-    return {
-        service: action_state_from_dir(SERVICE_ACTION_DIR),
-        latency: action_state_from_dir(LATENCY_ACTION_DIR),
-        component: action_state_from_dir(COMPONENT_ACTION_DIR),
-        subscription: action_state_from_dir(SUBSCRIPTION_ACTION_DIR)
-    };
-}
-
 function ui_action_state_json() {
-    refresh_action_dirs();
-    write_json(action_state_from_dirs());
+    write_json(refresh_action_dirs(true));
 }
 
 function acquire_dir_lock(lock_dir) {
@@ -989,8 +963,6 @@ function monitoring_runtime_config(procd_services) {
 }
 
 function current_ui_state_json() {
-    refresh_action_dirs();
-
     let capabilities = capability_flags();
     let restart_blocked = module_success(STATE_UC, [ "sing-box-process-conflict" ]);
     // Ownership checks may wait for a transient CLI process to exit. Sample
@@ -1008,7 +980,14 @@ function current_ui_state_json() {
     let sing_box_is_enabled = sing_box_enabled() ? 1 : 0;
     let forkop_status = service_status_text(forkop_is_running, forkop_is_enabled);
     let sing_box_status = service_status_text(sing_box_is_running, sing_box_is_enabled);
-    let active_action = active_service_action_value();
+    let actions = refresh_action_dirs(true);
+    let active_action = "";
+    for (let job in actions.service) {
+        if (job.running === true && as_string(job.action) != "") {
+            active_action = as_string(job.action);
+            break;
+        }
+    }
     let config_error = trim(as_string(fs.readfile(RUNTIME_CONFIG_ERROR_FILE)));
 
     if (active_action == "start" || (active_action == "" && package_upgrade_transition_active()))
@@ -1052,7 +1031,7 @@ function current_ui_state_json() {
         config_error,
         subscription_error: read_json_file(SUBSCRIPTION_APPLY_ERROR_FILE),
         capabilities,
-        actions: action_state_from_dirs()
+        actions
     });
 }
 

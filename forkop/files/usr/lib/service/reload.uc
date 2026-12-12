@@ -10,41 +10,6 @@ function arg_bool(value) {
     return value === true || value == "true" || value == "1" || value == 1;
 }
 
-function whitespace_fields(value) {
-    value = as_string(value);
-    let result = [];
-
-    for (let item in split(trim(value), /[ \t\r\n]+/))
-        if (item != "")
-            push(result, item);
-
-    return result;
-}
-
-function list_has_item(items, needle) {
-    needle = as_string(needle);
-    if (needle == "")
-        return false;
-
-    for (let item in whitespace_fields(items))
-        if (item == needle)
-            return true;
-
-    return false;
-}
-
-function new_urltest_enabled_sections(previous_sections, current_sections, previous_known) {
-    if (!arg_bool(previous_known))
-        return "";
-
-    let result = [];
-    for (let section in whitespace_fields(current_sections))
-        if (!list_has_item(previous_sections, section))
-            push(result, section);
-
-    return join(" ", result);
-}
-
 function emit(name, value) {
     print(name, "\t", as_string(value), "\n");
 }
@@ -118,12 +83,6 @@ function emit_reload_plan(previous, current, context) {
         needs.cron_refresh ||
         needs.list_update;
 
-    emit("urltest_new_enabled_sections", new_urltest_enabled_sections(
-        previous.urltest_sections,
-        current.urltest_sections,
-        previous.urltest_sections_known
-    ));
-
     emit_bool("changed_service_triggers", changed.service_triggers);
     emit_bool("changed_dnsmasq", changed.dnsmasq);
     emit_bool("changed_sing_box", changed.sing_box);
@@ -141,15 +100,14 @@ function emit_reload_plan(previous, current, context) {
 }
 
 function reload_plan() {
+    // Keep positional arguments 7, 8 and 15 reserved for legacy callers.
     let previous = {
         service_trigger: as_string(ARGV[1]),
         dnsmasq: as_string(ARGV[2]),
         sing_box: as_string(ARGV[3]),
         nft: as_string(ARGV[4]),
         list: as_string(ARGV[5]),
-        cron: as_string(ARGV[6]),
-        urltest_sections_known: arg_bool(ARGV[7]),
-        urltest_sections: as_string(ARGV[8])
+        cron: as_string(ARGV[6])
     };
 
     let current = {
@@ -159,7 +117,6 @@ function reload_plan() {
         nft: as_string(ARGV[12]),
         list: as_string(ARGV[13]),
         cron: as_string(ARGV[14]),
-        urltest_sections: as_string(ARGV[15]),
         dont_touch_dhcp: arg_bool(ARGV[16])
     };
 
@@ -180,7 +137,6 @@ function read_state_file(path) {
         return null;
 
     let state = {};
-    let has = {};
 
     for (let line in split(data, "\n")) {
         if (line == "")
@@ -192,10 +148,8 @@ function read_state_file(path) {
             continue;
 
         state[key] = equals >= 0 ? substr(line, equals + 1) : "";
-        has[key] = true;
     }
 
-    state.__has = has;
     return state;
 }
 
@@ -212,8 +166,6 @@ function plan_state_from_file(path) {
         nft: as_string(state.nft_signature),
         list: as_string(state.list_signature),
         cron: as_string(state.cron_signature),
-        urltest_sections_known: state.__has.urltest_enabled_sections === true,
-        urltest_sections: as_string(state.urltest_enabled_sections),
         dont_touch_dhcp: arg_bool(state.dont_touch_dhcp)
     };
 }

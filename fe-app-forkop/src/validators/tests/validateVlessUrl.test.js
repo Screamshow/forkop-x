@@ -2,6 +2,9 @@ import { describe, it, expect } from 'vitest';
 import { validateVlessUrl } from '../validateVlessUrl';
 
 const validUrls = [
+  ['Uppercase WS', 'vless://uuid@127.0.0.1:443?type=WS'],
+  ['HTTP alias', 'vless://uuid@127.0.0.1:443?type=h2'],
+  ['XHTTP alias', 'vless://uuid@127.0.0.1:443?type=splithttp'],
   // TCP
   [
     'tcp + none',
@@ -70,6 +73,8 @@ const validUrls = [
 ];
 
 const invalidUrls = [
+  ['Unsupported UDP', 'vless://uuid@127.0.0.1:443?type=udp'],
+  ['Unsupported flow', 'vless://uuid@127.0.0.1:443?flow=other'],
   ['No prefix', 'uuid@host:443?type=tcp&security=tls'],
   ['No uuid', 'vless://@127.0.0.1:443?type=tcp&security=tls'],
   ['No host', 'vless://uuid@:443?type=tcp&security=tls'],

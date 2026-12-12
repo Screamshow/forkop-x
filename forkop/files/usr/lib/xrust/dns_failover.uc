@@ -172,7 +172,8 @@ function now_seconds() {
 function choose_index(kind, state, current_index, timeout_seconds, recovery) {
     let values = kind == "main" ? state.main_servers : state.bootstrap_servers;
     if (length(values) <= 1)
-        return { index: 0, reason: "single", alive: true };
+        return { index: 0, reason: "single", alive: recovery || kind != "main" ||
+            length(values) == 0 || probe_canonical_main(timeout_seconds) };
 
     if (recovery) {
         for (let i = 0; i < current_index; i++)

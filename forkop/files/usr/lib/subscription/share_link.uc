@@ -188,7 +188,7 @@ function add_tls_query(params, outbound, trojan_default_tls) {
     let tls = type(outbound.tls) == "object" ? outbound.tls : null;
     if (!tls || tls.enabled === false) {
         if (trojan_default_tls)
-            add_query(params, "security", "tls");
+            add_query(params, "security", tls ? "none" : "tls");
         return;
     }
 
@@ -231,6 +231,7 @@ function add_transport_query(params, outbound) {
     add_query(params, "type", transport_type != "" ? transport_type : "tcp");
 
     if (transport_type == "ws") {
+        add_query(params, "ed", transport.max_early_data);
         add_query(params, "path", transport.path);
         if (type(transport.headers) == "object")
             add_query(params, "host", transport.headers.Host || transport.headers.host);
@@ -342,6 +343,9 @@ function serialize_hysteria2(outbound) {
         return "";
 
     let params = [];
+    add_query(params, "network", outbound.network);
+    add_query(params, "upmbps", outbound.up_mbps);
+    add_query(params, "downmbps", outbound.down_mbps);
     let tls = type(outbound.tls) == "object" ? outbound.tls : null;
     if (tls) {
         add_query(params, "sni", tls.server_name);

@@ -1,5 +1,5 @@
 import { ValidationResult } from './types';
-import { IS_FORKOP_LITE } from '../constants';
+import { validateProxyTransport } from './validateProxyTransport';
 import { parseQueryString } from '../helpers/parseQueryString';
 import { isValidPort, parseHostPort } from './hostPort';
 
@@ -60,59 +60,10 @@ export function validateVlessUrl(url: string): ValidationResult {
 
     const params = parseQueryString(queryString);
 
-    const validTypes = [
-      'tcp',
-      'raw',
-      'udp',
-      'grpc',
-      'http',
-      'httpupgrade',
-      'xhttp',
-      'ws',
-    ];
-    const validSecurities = ['tls', 'reality', 'none'];
-    const transportType = params.type || 'tcp';
-
-    if (!validTypes.includes(transportType))
-      return {
-        valid: false,
-        message: 'Invalid VLESS URL: unsupported or missing type',
-      };
-
-    if (params.security && !validSecurities.includes(params.security))
-      return {
-        valid: false,
-        message: 'Invalid VLESS URL: unsupported security',
-      };
-
-    if (
-      IS_FORKOP_LITE &&
-      transportType === 'xhttp' &&
-      (!params.security || params.security === 'tls') &&
-      !params.pbk &&
-      params.alpn?.trim() === 'h3'
-    ) {
-      return {
-        valid: false,
-        message: _('XHTTP over HTTP/3 is unavailable in Xrust Lite'),
-      };
+    if (params.flow && params.flow !== 'xtls-rprx-vision') {
+      return { valid: false, message: _('Unsupported VLESS flow') };
     }
-
-    if (params.security === 'reality' && !params.pbk)
-      return {
-        valid: false,
-        message: 'Invalid VLESS URL: missing pbk for reality',
-      };
-
-    if (params.flow === 'xtls-rprx-vision-udp443') {
-      return {
-        valid: false,
-        message:
-          'Invalid VLESS URL: flow xtls-rprx-vision-udp443 is not supported',
-      };
-    }
-
-    return { valid: true, message: _('Valid') };
+    return validateProxyTransport(params, 'vless');
   } catch (_e) {
     return { valid: false, message: _('Invalid VLESS URL: parsing failed') };
   }

@@ -1,3 +1,4 @@
+import { pollWhileVisible } from '../../helpers/pollWhileVisible';
 import {
   observeConnections,
   closedConnections,
@@ -52,7 +53,7 @@ const SECTIONS_REFRESH_INTERVAL_MS = 10000;
 const LATENCY_TEST_BUTTON_CLASS = 'dashboard-sections-grid-item-test-latency';
 const LATENCY_TEST_BUTTON_LABEL_CLASS =
   'dashboard-sections-grid-item-test-latency__label';
-let sectionsRefreshTimer: ReturnType<typeof setInterval> | null = null;
+let stopSectionsPolling: (() => void) | null = null;
 let sectionsRefreshPromise: Promise<boolean> | null = null;
 let sectionsRefreshQueued = false;
 let actionStateUnsubscribe: (() => void) | null = null;
@@ -618,10 +619,8 @@ function stopDashboardDataUpdates() {
   dashboardDataUpdatesStarted = false;
   dashboardDataUpdatesId += 1;
 
-  if (sectionsRefreshTimer) {
-    clearInterval(sectionsRefreshTimer);
-    sectionsRefreshTimer = null;
-  }
+  stopSectionsPolling?.();
+  stopSectionsPolling = null;
 
   sectionsRefreshQueued = false;
   stopMetricsPolling?.();
@@ -641,11 +640,10 @@ function startDashboardDataUpdates() {
 
   dashboardDataUpdatesStarted = true;
   const dataUpdatesId = ++dashboardDataUpdatesId;
-  void fetchDashboardSections({ force: true });
-  connectToClashSockets(dataUpdatesId);
-  sectionsRefreshTimer = setInterval(() => {
+  stopSectionsPolling = pollWhileVisible(() => {
     void fetchDashboardSections();
   }, SECTIONS_REFRESH_INTERVAL_MS);
+  connectToClashSockets(dataUpdatesId);
 }
 
 function syncDashboardServiceAvailability() {
@@ -685,6 +683,7 @@ export async function handleChooseOutbound(
     return;
   }
 
+  const mountId = dashboardMountId;
   setSelectorSwitching(sectionName, tag);
 
   try {
@@ -699,7 +698,28 @@ export async function handleChooseOutbound(
     logger.error('[DASHBOARD]', 'handleChooseOutbound: failed', error);
     if (!pageUnloading) showToast(_('Failed to select server'), 'error');
   } finally {
-    await fetchDashboardSections({ force: true });
+    const refreshed = await fetchDashboardSections({ force: true });
+    if (!refreshed && dashboardMounted && mountId === dashboardMountId) {
+      // A stale selection would disable the previous server, preventing a switch back.
+      const current = store.get().sectionsWidget;
+      store.set({
+        sectionsWidget: {
+          ...current,
+          data: current.data.map((item) =>
+            item.sectionName === sectionName
+              ? {
+                  ...item,
+                  outbounds: item.outbounds.map((outbound) => ({
+                    ...outbound,
+                    selected: false,
+                  })),
+                }
+              : item,
+          ),
+        },
+      });
+      void fetchDashboardSections();
+    }
     setSelectorSwitching(sectionName);
   }
 }
@@ -786,22 +806,6 @@ function formatUrlTestModalValue(value: unknown) {
   return text || _('No');
 }
 
-function getUrlTestLatencyClass(latency: number) {
-  if (!latency) {
-    return 'fkp_dashboard-page__outbound-grid__item__latency--empty';
-  }
-
-  if (latency < 800) {
-    return 'fkp_dashboard-page__outbound-grid__item__latency--green';
-  }
-
-  if (latency < 1500) {
-    return 'fkp_dashboard-page__outbound-grid__item__latency--yellow';
-  }
-
-  return 'fkp_dashboard-page__outbound-grid__item__latency--red';
-}
-
 function formatUrlTestLatency(latency: number) {
   return latency ? `${latency}ms` : 'N/A';
 }
@@ -885,7 +889,7 @@ function renderUrlTestSelectedValue(info: Forkop.UrlTestInfo) {
         ? [
             E(
               'span',
-              { class: getUrlTestLatencyClass(selectedMember.latency) },
+              { class: getDashboardLatencyClass(selectedMember.latency) },
               formatUrlTestLatency(selectedMember.latency),
             ),
           ]
@@ -987,7 +991,7 @@ function renderUrlTestInfoModal(outbound: Forkop.Outbound) {
                     [
                       E(
                         'span',
-                        { class: getUrlTestLatencyClass(member.latency) },
+                        { class: getDashboardLatencyClass(member.latency) },
                         formatUrlTestLatency(member.latency),
                       ),
                     ],
@@ -1224,7 +1228,7 @@ function renderPrioritySelectedValue(info: Forkop.PriorityInfo) {
         ? [
             E(
               'span',
-              { class: getUrlTestLatencyClass(selectedMember.latency) },
+              { class: getDashboardLatencyClass(selectedMember.latency) },
               formatUrlTestLatency(selectedMember.latency),
             ),
           ]
@@ -1382,7 +1386,7 @@ function renderPriorityInfoModal(outbound: Forkop.Outbound) {
                     [
                       E(
                         'span',
-                        { class: getUrlTestLatencyClass(member.latency) },
+                        { class: getDashboardLatencyClass(member.latency) },
                         formatUrlTestLatency(member.latency),
                       ),
                     ],
@@ -1907,6 +1911,7 @@ function updateDashboardLatenciesInline(widget: StoreType['sectionsWidget']) {
   const updates: Array<[HTMLElement, number]> = [];
   for (const section of widget.data) {
     for (const outbound of section.outbounds) {
+      if (outbound.providerBalancer) continue;
       const element = elements.get(
         JSON.stringify([section.sectionName, outbound.code]),
       );

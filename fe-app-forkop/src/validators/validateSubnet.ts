@@ -18,7 +18,7 @@ export function validateSubnet(value: string): ValidationResult {
     };
   }
 
-  if (cidr) {
+  if (cidr !== undefined) {
     if (!/^\d+$/.test(cidr)) {
       return {
         valid: false,

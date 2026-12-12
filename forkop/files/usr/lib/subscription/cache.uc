@@ -632,7 +632,7 @@ function restore_persistent_subscription_cache(source_section, tmp_dir, persiste
     if (backup != null && record.profile.metadata == null && source_cache.same_profile(record.profile, backup.profile))
         record.profile.metadata = backup.profile.metadata;
 
-    subscription_parser().repair_cached_outbounds(record.payload.outbounds);
+    subscription_parser().repair_cached_outbounds(record.payload.outbounds, record.payload.format);
     return source_cache.publish(source_json_path(tmp_dir, source_section), record.payload, record.profile, runtime.text);
 }
 
@@ -1640,7 +1640,8 @@ function prefetch_direct_sources(dir, force, target_section, target_index) {
     return true;
 }
 
-function download_subscription_into_cache(section_name_value, parsed, proxy, source_index, cache_section, metadata_output_path, staged) {
+function download_subscription_into_cache(section, entry, parsed, proxy, source_index, cache_section, metadata_output_path, staged) {
+    let section_name_value = section_name(section);
     if (proxy == null) {
         log_message("Selected subscription download proxy is unavailable for rule '" + section_name_value + "'", "warn");
         return 1;
@@ -1681,7 +1682,8 @@ function download_subscription_into_cache(section_name_value, parsed, proxy, sou
     let unchanged = parser.runtime_outbounds_values_equal(result.payload, previous.payload);
     let payload = previous.payload;
     if (!unchanged)
-        payload = filter_identity.inherit_names(previous.payload, result.payload);
+        payload = filter_identity.inherit_names(previous.payload, result.payload,
+            filter_selection.selected_aliases(section, entry));
     // Keep only the selected body while deriving metadata, serializing and
     // publishing. Both profiles remain available for identity checks.
     delete previous.payload;
@@ -1778,7 +1780,7 @@ function update_subscription_source(section_name_value, index_value, entry, phas
 
     let proxy = get_subscription_download_proxy_address(section_name_value, parsed, phase || "runtime");
     return download_subscription_into_cache(
-        section_name_value, parsed, proxy, index, source_section, as_string(metadata_output_path), staged
+        section, entry, parsed, proxy, index, source_section, as_string(metadata_output_path), staged
     );
 }
 
@@ -2094,7 +2096,7 @@ function ensure_subscription_source_for_prepare(state, section, source_index, en
     let metadata_output_path = metadata_tmpfile != "" ? temp_path(TMP_SUBSCRIPTION_FOLDER, source_section, "metadata-output") : "";
     let proxy = get_subscription_download_proxy_address(section_name_value, parsed, state.phase);
     let update_result = download_subscription_into_cache(
-        section_name_value, parsed, proxy, source_index, source_section, metadata_output_path
+        section, entry, parsed, proxy, source_index, source_section, metadata_output_path
     );
 
     if (update_result == 0 || update_result == 2) {

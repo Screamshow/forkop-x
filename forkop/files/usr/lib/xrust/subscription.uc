@@ -338,7 +338,7 @@ function read_source_outbounds(source_section, source_entry, expected_user_agent
         return [];
     let outbounds = array_or_empty(record.payload?.outbounds);
     subscription_parser.check_cached_socks_transport(outbounds, record.payload?.format);
-    return subscription_parser.repair_cached_outbounds(outbounds);
+    return subscription_parser.repair_cached_outbounds(outbounds, record.payload?.format);
 }
 
 function new_section_state(section_name) {
