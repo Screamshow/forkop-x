@@ -1889,8 +1889,8 @@ msgstr "Исходящий"
 msgid "Uploaded"
 msgstr "Отдано"
 
-msgid "URL must start with vless://, vmess://, ss://, trojan://, socks4://, socks4a://, socks5://, hysteria2://, or hy2://"
-msgstr "URL должен начинаться с vless://, vmess://, ss://, trojan://, socks4://, socks4a://, socks5://, hysteria2:// или hy2://"
+msgid "URL must start with vless://, trojan://, socks5://, hysteria2://, or hy2://"
+msgstr "URL должен начинаться с vless://, trojan://, socks5://, hysteria2:// или hy2://"
 
 msgid "URL must use one of the following protocols:"
 msgstr "URL должен использовать один из следующих протоколов:"
@@ -1964,8 +1964,8 @@ msgstr "Посмотреть логи"
 msgid "Visible name of this section"
 msgstr "Видимое имя этой секции"
 
-msgid "vless://, vmess://, ss://, trojan://, hy2/hysteria2://, socks5:// links"
-msgstr "Ссылки vless://, vmess://, ss://, trojan://, hy2/hysteria2://, socks5://"
+msgid "vless://, trojan://, hy2/hysteria2://, socks5:// links"
+msgstr "Ссылки vless://, trojan://, hy2/hysteria2://, socks5://"
 
 msgid "SOCKS proxy links are unavailable with the Forkop Xrust client"
 msgstr "Клиент Xrust в Forkop не поддерживает прокси-ссылки SOCKS"
@@ -2449,3 +2449,24 @@ msgstr "Выбрать файл"
 
 msgid "No file selected"
 msgstr "Файл не выбран"
+
+msgid "VMess and Shadowsocks are unavailable with the Forkop Xrust client"
+msgstr "Клиент Forkop Xrust не поддерживает VMess и Shadowsocks"
+
+msgid "The check timeout cannot exceed 65535 ms"
+msgstr "Таймаут проверки не должен превышать 65535 мс"
+
+msgid "Unsupported proxy transport"
+msgstr "Неподдерживаемый транспорт прокси"
+
+msgid "Unsupported proxy security mode"
+msgstr "Неподдерживаемый режим защиты прокси"
+
+msgid "Trojan requires TLS"
+msgstr "Для Trojan требуется TLS"
+
+msgid "REALITY requires a public key"
+msgstr "Для REALITY требуется открытый ключ"
+
+msgid "Unsupported VLESS flow"
+msgstr "Неподдерживаемое значение flow для VLESS"

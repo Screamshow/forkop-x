@@ -2709,7 +2709,7 @@ msgid "Uploaded"
 msgstr ""
 
 #: src/validators/validateProxyUrl.ts:42
-msgid "URL must start with vless://, vmess://, ss://, trojan://, socks4://, socks4a://, socks5://, hysteria2://, or hy2://"
+msgid "URL must start with vless://, trojan://, socks5://, hysteria2://, or hy2://"
 msgstr ""
 
 #: src/validators/validateUrl.ts:18
@@ -2834,7 +2834,7 @@ msgid "Visible name of this section"
 msgstr ""
 
 #: ../luci-app-forkop/htdocs/luci-static/resources/view/forkop/section.js:5482
-msgid "vless://, vmess://, ss://, trojan://, hy2/hysteria2://, socks5:// links"
+msgid "vless://, trojan://, hy2/hysteria2://, socks5:// links"
 msgstr ""
 
 #: ../luci-app-forkop/htdocs/luci-static/resources/view/forkop/section.js:5202
@@ -3348,4 +3348,25 @@ msgstr ""
 
 #: src/forkop/tabs/updates/configurationBackup.ts
 msgid "No file selected"
+msgstr ""
+
+msgid "VMess and Shadowsocks are unavailable with the Forkop Xrust client"
+msgstr ""
+
+msgid "The check timeout cannot exceed 65535 ms"
+msgstr ""
+
+msgid "Unsupported proxy transport"
+msgstr ""
+
+msgid "Unsupported proxy security mode"
+msgstr ""
+
+msgid "Trojan requires TLS"
+msgstr ""
+
+msgid "REALITY requires a public key"
+msgstr ""
+
+msgid "Unsupported VLESS flow"
 msgstr ""
