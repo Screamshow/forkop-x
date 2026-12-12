@@ -1541,9 +1541,9 @@ function nft_commit_candidate_batch(path, table) {
 
 function nft_apply_candidate_batch(path, table) {
     // Backward-compatible one-shot candidate application for paths which do
-    // not also transition sing-box. Cross-component transitions validate via
+    // not also transition Xrust. Cross-component transitions validate via
     // nft_validate_candidate_batch() before any live state changes, then call
-    // nft_commit_candidate_batch() only after sing-box is ready.
+    // nft_commit_candidate_batch() only after Xrust is ready.
     return nft_validate_candidate_batch(path) && nft_commit_candidate_batch(path, table);
 }
 

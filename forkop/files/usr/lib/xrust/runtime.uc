@@ -439,9 +439,9 @@ function check_with_subscription_recovery(config_path, output_path) {
     return result;
 }
 
-// A full sing-box check parses every outbound eagerly and can briefly use far
+// A full Xrust check parses every outbound eagerly and can briefly use far
 // more memory than the long-running runtime. Call this only when no managed
-// sing-box process is alive (the lifecycle owns that serialization).
+// Xrust process is alive (the lifecycle owns that serialization).
 function validate_config_stage(stage_path) {
     let check_log = temp_path();
     if (as_string(stage_path) == "" || check_log == "") {
@@ -598,7 +598,7 @@ function commit_config_stage(stage_path, backup_path, applied_path) {
         return false;
 
     // The reload lifecycle creates this backup before the first live config
-    // change. It is consumed only after nft and sing-box reach the same state.
+    // change. It is consumed only after nft and Xrust reach the same state.
     if (file_exists(config_path)) {
         if (!fs.chmod(config_path, 0600) ||
             (file_exists(backup_path) && !fs.chmod(backup_path, 0600)) ||

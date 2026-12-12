@@ -2574,7 +2574,7 @@ function ensure_materialized_remote_list_ruleset(config, section_name, kind) {
 
     // Plain remote lists are downloaded and converted into this source rule-set
     // by the transactional list generation.  Never publish an nft interception
-    // without the corresponding sing-box matcher: a missing or malformed
+    // without the corresponding Xrust matcher: a missing or malformed
     // materialized file is a generation/configuration failure, not an empty
     // matcher that could fall through to final/direct.
     if (type(ruleset) != "object" || type(ruleset.rules) != "array")
@@ -2795,7 +2795,7 @@ function push_dns_matcher_rule(config, rule) {
 }
 
 function section_dns_server(section) {
-    // Domain-only bypass still needs to enter sing-box so its direct route is
+    // Domain-only bypass still needs to enter Xrust so its direct route is
     // visible in the connection monitor. Source-aware bypass is handled by
     // add_source_aware_bypass_dns_rules() and fully-routed devices keep their
     // real-address DNS path in add_fully_routed_ips_rules().

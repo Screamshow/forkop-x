@@ -401,7 +401,7 @@ function hup_sing_box_runtime() {
     if (pid <= 0 || !pid_is_sing_box(pid))
         exit(1);
 
-    command_success_from_args([ "logger", "-t", "forkop", "[info] Applying DNS failover with sing-box SIGHUP reload" ]);
+    command_success_from_args([ "logger", "-t", "forkop", "[info] Applying DNS failover with Xrust SIGHUP reload" ]);
     if (!command_success_from_args([ "kill", "-HUP", as_string(pid) ]))
         exit(1);
 }
@@ -489,9 +489,9 @@ function sing_box_runtime_provenance() {
 }
 
 // A service PID on its own only proves that procd has one expected child. It
-// does not exclude an older or orphaned sing-box process which could still
+// does not exclude an older or orphaned Xrust process which could still
 // own sockets or serve traffic. Require that the procd-owned process is the
-// sole sing-box executable before accepting the runtime as healthy. Do not
+// sole Xrust executable before accepting the runtime as healthy. Do not
 // kill by executable name here: ownership of a non-procd process is unknown.
 function sing_box_single_owned_service_runtime() {
     return sing_box_runtime_provenance() != null;
@@ -595,7 +595,7 @@ function log_controlled_transition_failure(reason, provenance) {
         " (expected_pid=" + as_string(expected_pid) +
         ", expected_start_ticks=" + as_string(expected_ticks) +
         ", observed_procd_pid=" + as_string(observed_pid) +
-        ", sing_box_process_count=" + as_string(process_count) + ")"
+        ", xrust_process_count=" + as_string(process_count) + ")"
     ]);
 }
 
@@ -613,9 +613,9 @@ function stopped_owned_pid_observation(expected_ticks, current_ticks, owned_iden
 }
 
 // procd can briefly keep reporting an exited child after /proc no longer has
-// any sing-box executable. This is safe to wait out, but it is not authority
+// any Xrust executable. This is safe to wait out, but it is not authority
 // to signal the reported PID: it may already have been reused. Fail closed if
-// a real sing-box appears before the stale service state converges.
+// a real Xrust appears before the stale service state converges.
 function wait_for_stale_sing_box_service_pid(timeout, transition) {
     timeout = int(timeout || 15);
 
@@ -625,7 +625,7 @@ function wait_for_stale_sing_box_service_pid(timeout, transition) {
 
         if (process_count > 0) {
             log_controlled_transition_failure(
-                "real sing-box appeared while waiting for stale procd PID before " + as_string(transition),
+                "Xrust process appeared while waiting for stale procd PID before " + as_string(transition),
                 null
             );
             return false;
@@ -638,7 +638,7 @@ function wait_for_stale_sing_box_service_pid(timeout, transition) {
             service_pid = sing_box_service_pid_runtime();
             if (process_count > 0) {
                 log_controlled_transition_failure(
-                    "real sing-box appeared while confirming stale procd PID cleanup before " + as_string(transition),
+                    "Xrust process appeared while confirming stale procd PID cleanup before " + as_string(transition),
                     null
                 );
                 return false;
@@ -662,7 +662,7 @@ function wait_for_stale_sing_box_service_pid(timeout, transition) {
 
 // Stop only a sole, procd-owned Forkop runtime and wait for that exact
 // PID/starttime to disappear. A foreign or unexpected process is never
-// stopped, and no replacement is allowed while any sing-box remains.
+// stopped, and no replacement is allowed while any Xrust remains.
 function stop_managed_sing_box_and_wait(timeout) {
     timeout = int(timeout || 15);
     let process_count = sing_box_process_count();
@@ -698,7 +698,7 @@ function stop_managed_sing_box_and_wait(timeout) {
         );
         if (observation == "reused" || observation == "extra") {
             log_controlled_transition_failure(observation == "reused" ?
-                "old PID was reused" : "extra Xrust appeared while stopping", provenance);
+                "old PID was reused" : "extran Xrust appeared while stopping", provenance);
             return false;
         }
         if (observation == "exited")
@@ -714,7 +714,7 @@ function stop_managed_sing_box_and_wait(timeout) {
     return false;
 }
 
-// Only an explicit user Stop may remove every sing-box runtime. Reload and
+// Only an explicit user Stop may remove every Xrust runtime. Reload and
 // package transitions still require sole procd ownership before touching it.
 function signal_all_sing_box_processes(signal) {
     for (let exe_path in fs.glob("/proc/[0-9]*/exe")) {
@@ -773,7 +773,7 @@ function start_managed_sing_box_and_verify(timeout) {
     }
 
     // A Forkop start invoked by procd can inherit fd 1000. Detach the nested
-    // sing-box service command from that lock, then verify its actual state.
+    // Xrust service command from that lock, then verify its actual state.
     if (!command_start_without_procd_lock([ XRUST_INIT, "start" ])) {
         log_controlled_transition_failure("Xrust start command failed", null);
         return false;

@@ -121,7 +121,7 @@ function show_help() {
     print("    check_xrust          Check Xrust installation and status\n");
     print("    check_logs              Show Forkop logs from system journal\n");
     print("    check_xrust_logs     Show Xrust logs\n");
-    print("    check_fakeip            Test sing-box FakeIP DNS\n");
+    print("    check_fakeip            Test Xrust FakeIP DNS\n");
     print("    clash_api               Clash API interface for managing proxies and groups\n");
     print("    show_config             Display current Forkop configuration\n");
     print("    show_version            Show Forkop version\n");
@@ -141,7 +141,7 @@ function show_help() {
     print("    latency_test_async      Start a dashboard latency test in the background\n");
     print("    latency_test_status     Get background latency test status\n");
     print("    ui_action_ack           Acknowledge a finished UI action state\n");
-    print("    component_action        Manage Forkop and sing-box components\n");
+    print("    component_action        Manage Forkop and Xrust components\n");
     print("    component_action_async  Start a component action in the background\n");
     print("    component_action_status Get background component action status\n");
     print("    forkop_releases         List mirrored releases available for GUI installation\n");

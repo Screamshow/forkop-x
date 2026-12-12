@@ -695,6 +695,8 @@ function print_lines(lines, start, end) {
         print_line(lines[i]);
 }
 
+const UDP_HTTP_NOTICE = "Xrust does not support UDP traffic through HTTP outbounds. Forkop hides repeated warnings.";
+
 function is_udp_unsupported_outbound_log(line) {
     return index(as_string(line), "UDP is not supported by outbound:") >= 0;
 }
@@ -713,9 +715,9 @@ function render_matching_log_tail(needle, max_lines) {
             continue;
         if (needle == "xrust" ? is_xrust_log(line) : line_contains(line, needle))
         {
-            if (needle == "sing-box" && is_udp_unsupported_outbound_log(line)) {
+            if (needle == "xrust" && is_udp_unsupported_outbound_log(line)) {
                 if (!udp_http_notice_emitted) {
-                    push(filtered, "UDP traffic through HTTP outbounds is not supported by sing-box; repeated UDP warnings for HTTP outbounds are hidden by Forkop.");
+                    push(filtered, UDP_HTTP_NOTICE);
                     udp_http_notice_emitted = true;
                 }
                 continue;
@@ -742,19 +744,21 @@ function render_forkop_logs() {
     for (let line in lines) {
         if (line == "")
             continue;
-        if (!line_contains(line, "forkop") && !line_contains(line, "sing-box") && !is_xrust_log(line))
+        if (!line_contains(line, "forkop") && !is_xrust_log(line))
             continue;
 
-        if (line_contains(line, "sing-box") && is_udp_unsupported_outbound_log(line)) {
+        if (is_xrust_log(line) && is_udp_unsupported_outbound_log(line)) {
             if (!udp_http_notice_emitted) {
-                push(filtered, "UDP traffic through HTTP outbounds is not supported by sing-box; repeated UDP warnings for HTTP outbounds are hidden by Forkop.");
+                push(filtered, UDP_HTTP_NOTICE);
                 udp_http_notice_emitted = true;
             }
             continue;
         }
 
-        if (line_contains(line, "forkop") && line_contains(line, "Starting Forkop"))
+        if (line_contains(line, "forkop") && line_contains(line, "Starting Forkop")) {
             start = length(filtered);
+            udp_http_notice_emitted = false;
+        }
 
         push(filtered, line);
     }

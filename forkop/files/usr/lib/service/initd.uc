@@ -38,7 +38,7 @@ const START_RETRY_DELAY_SECONDS = getenv("FORKOP_START_RETRY_DELAY_SECONDS") || 
 // A package upgrade can start Forkop while the previous process is still
 // completing a list-content reload.  Use the same inter-process lock as
 // reload_service() so that start never classifies that expected transient as
-// an orphaned sing-box process.
+// an orphaned Xrust process.
 const START_RUNTIME_LOCK_WAIT_SECONDS = getenv("FORKOP_START_RUNTIME_LOCK_WAIT_SECONDS") || "30";
 const SERVICE_TRIGGER_SYNC_FILE = getenv("FORKOP_SERVICE_TRIGGER_SYNC_FILE") || RUNTIME_STATE_DIR + "/service-triggers.sync";
 const INTERNAL_CONFIG_TRIGGER_GUARD = getenv("FORKOP_INTERNAL_CONFIG_TRIGGER_GUARD") || "/var/run/forkop.internal-config-change";
@@ -511,7 +511,7 @@ function retry_start_on_wan_up(owner_pid) {
 
     command_success_from_args([ "logger", "-t", SERVICE_NAME, "[info] Retrying failed Forkop start after WAN came up" ]);
     // A failed cold start has no Forkop runtime to tear down. Re-enter the
-    // guarded start path so foreign/ambiguous sing-box processes remain
+    // guarded start path so foreign/ambiguous Xrust processes remain
     // untouched instead of using restart's destructive stop phase.
     let status = command_status_from_args([ SERVICE_INIT, "start", "triggered" ]);
     if (status == 0)

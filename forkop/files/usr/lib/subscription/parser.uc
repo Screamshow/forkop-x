@@ -540,7 +540,7 @@ function runtime_outbounds_values_equal(left_value, right_value) {
 
     // Providers may return the same proxy set in a different order. Forkop
     // keeps the previously applied order, so ordering alone must not turn a
-    // periodic refresh into a sing-box reload that drops active connections.
+    // periodic refresh into an Xrust reload that drops active connections.
     // Nested arrays remain order-sensitive because their order may be part of
     // an individual outbound's runtime configuration.
     let counts = {};
@@ -3012,8 +3012,8 @@ function xray_observatory_fields(config) {
 function xray_config_urltest_options(observers) {
     let observatory = object_or_empty(observers.simple);
     let ping_config = observers.ping;
-    // Xray's leastLoad tolerance is a probe failure ratio, while sing-box URLTest
-    // tolerance is a latency delta in milliseconds. Keep the sing-box defaults
+    // Xray's leastLoad tolerance is a probe failure ratio, while Xrust URLTest
+    // tolerance is a latency delta in milliseconds. Keep the Xrust defaults
     // explicit instead of copying a value with incompatible semantics.
     let result = {
         tolerance: 175,

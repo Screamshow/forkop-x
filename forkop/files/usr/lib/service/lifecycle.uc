@@ -853,7 +853,7 @@ function restore_reload_config(backup_path) {
 }
 
 function restore_guarded_singbox_runtime(backup_path, guard_active) {
-    // The stock sing-box init script may watch config.json too. Ensure that no
+    // The service may monitor config.json for changes. Ensure that no
     // managed runtime can observe the restored file before we publish it.
     if (as_string(backup_path) == "" || module_status(STATE_UC, [
         "stop-managed-sing-box-runtime",
@@ -952,7 +952,7 @@ function prepare_lists_for_cold_start() {
     let status = 0;
     if (proxy != "") {
         status = module_status(SINGBOX_UC, [ "configure-service" ]);
-        // Config checks also run sing-box briefly. Preserve the existing
+        // Config checks also run Xrust briefly. Preserve the existing
         // no-runtime-during-check rule, then publish only after proven exit.
         // PID reuse, extra processes and ambiguous owners fail closed.
         if (status == 0)
@@ -1180,7 +1180,7 @@ function start_impl() {
 
     if (module_success(STATE_UC, [ "has-list-update-sources" ])) {
         // Serialize the two network workers. The rule-set refresh may reload
-        // sing-box and must not tear down the service proxy during list I/O.
+        // Xrust and must not tear down the service proxy during list I/O.
         write_file(RULESET_REFRESH_AFTER_LIST_FILE, "due\n");
         write_file(POST_START_LATENCY_FILE, "pending\n");
         module_background(UPDATES_UC, [ "list-update-after-start" ]);
@@ -1197,7 +1197,7 @@ function stop_main(allow_process_conflict) {
 
     let process_conflict = module_success(STATE_UC, [ "sing-box-process-conflict" ]);
     // Reload must preserve the working dataplane until process ownership is
-    // settled. An explicit Stop removes interception and every sing-box.
+    // settled. An explicit Stop removes interception and every Xrust process.
     if (process_conflict && !allow_process_conflict) {
         log_message("Refusing Forkop stop: Xrust process ownership is ambiguous; preserving the existing runtime", "fatal");
         return 2;
@@ -1604,7 +1604,7 @@ function start() {
         return 1;
     }
 
-    // A second sing-box is not safely attributable from its executable name.
+    // A second Xrust process is not safely attributable from its executable name.
     // Do not turn this detection into a stop/restart cycle: that could remove
     // the old working nft policy while an orphan remains alive.
     if (module_success(STATE_UC, [ "sing-box-process-conflict" ])) {
@@ -1618,7 +1618,7 @@ function start() {
     // reload.lock, so by the time this call acquires it the first start may
     // already have completed. Treat that coherent, sole procd-owned runtime
     // as a successful idempotent start. Without this check the second call
-    // reaches start_managed_sing_box_and_verify() with a live sing-box and
+    // reaches start_managed_sing_box_and_verify() with a live Xrust process and
     // incorrectly classifies the first start's process as unexpected.
     //
     // Do not relax the ownership safety rule: the full stable-runtime
@@ -1804,7 +1804,7 @@ function append_reload_action(actions, enabled, label) {
 
 function reload_actions_summary(plan) {
     let actions = "";
-    actions = append_reload_action(actions, plan.needs_sing_box_reload, "sing-box");
+    actions = append_reload_action(actions, plan.needs_sing_box_reload, "Xrust");
     actions = append_reload_action(actions, plan.needs_nft_rebuild, "nftables");
     actions = append_reload_action(actions, plan.needs_dnsmasq_configure || plan.needs_dnsmasq_restore, "dnsmasq");
     actions = append_reload_action(actions, plan.needs_cron_refresh, "scheduled jobs");
@@ -1960,7 +1960,7 @@ function reload(reason, cold_restart, backup_rollback) {
     }
     let status;
     // This remains false until a complete nft transaction was accepted or a
-    // sing-box process reload was requested. Candidate preparation and its
+    // Xrust process reload was requested. Candidate preparation and its
     // check/apply failures have not changed the live policy.
     let runtime_changed = false;
     let force_runtime_reload = reason == "on_config_change" ? 0 : 1;
@@ -1979,7 +1979,7 @@ function reload(reason, cold_restart, backup_rollback) {
 
     // This gate must precede every reload-state capture and candidate nft
     // operation. A reload can otherwise rebuild the live dataplane before a
-    // later sing-box transition notices that procd ownership is unsettled.
+    // later Xrust transition notices that procd ownership is unsettled.
     // Preserve the coherent runtime until ownership has converged instead.
     if (module_success(STATE_UC, [ "sing-box-process-conflict" ])) {
         log_message("Reload refused: multiple or non-procd Xrust processes were detected; preserving the existing runtime", "fatal");
@@ -2167,7 +2167,7 @@ function reload(reason, cold_restart, backup_rollback) {
     let list_materialization_prepared = list_change_rollback_dir != "";
 
     // A staged config and a checked nft batch must both exist before the
-    // first live transition. The old sing-box process keeps its in-memory
+    // first live transition. The old Xrust process keeps its in-memory
     // config while this preparation runs.
     let staged_singbox_config = "";
     let staged_singbox_backup = "";
@@ -2237,7 +2237,7 @@ function reload(reason, cold_restart, backup_rollback) {
             nft_candidate_finish(false);
             return abort_reload(1, false);
         }
-        // When sing-box also changes, retain this checked candidate until the
+        // When Xrust also changes, retain this checked candidate until the
         // new process is ready behind the temporary fail-closed guard.
         if (needs_singbox_transition && !nft_candidate_validate()) {
             nft_candidate_finish(false);

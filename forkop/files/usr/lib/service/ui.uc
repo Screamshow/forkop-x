@@ -970,7 +970,7 @@ function current_ui_state_json() {
     // than reporting it stopped alongside an already-cleared restart block.
     let forkop_is_running = forkop_running() ? 1 : 0;
     // Health requires sole procd ownership, but Stop must remain available
-    // when that check fails while a sing-box or Forkop nft policy remains.
+    // when that check fails while an Xrust or Forkop nft policy remains.
     let stop_available = forkop_is_running ||
         int(trim(command_output_from_args([ "ucode", "-L", LIB_DIR, STATE_UC, "sing-box-process-count" ]))) > 0 ||
         dns_configured() ||

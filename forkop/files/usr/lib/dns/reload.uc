@@ -166,7 +166,7 @@ function ready(entries, before, old_processes, old_instances, deadline) {
             }
             let inodes = socket_inodes(proc.pid);
             if (!owns_port(inodes, udp, entry.port) || !owns_port(inodes, tcp, entry.port)) return false;
-            // CHAOS is answered locally, without depending on WAN or sing-box.
+            // CHAOS is answered locally, without depending on WAN or Xrust.
             // REFUSED is also a valid reply when version disclosure is disabled.
             let timeout = int((deadline - monotonic()) * 1000);
             if (timeout < 1) return false;

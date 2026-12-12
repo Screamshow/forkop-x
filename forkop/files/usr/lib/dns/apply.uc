@@ -491,7 +491,7 @@ function dnsmasq_configure(force, preserve_on_failure) {
 
     if (as_string(force) != "force" && uci_get(CONFIG_NAME + ".settings.shutdown_correctly") == "0") {
         if (dnsmasq_default_config_is_complete() && fs.stat(RESTORE_PENDING) == null) {
-            log("Previous Forkop shutdown was unclean; dnsmasq already points to sing-box", "info");
+            log("Previous Forkop shutdown was unclean; dnsmasq already points to Xrust", "info");
             return true;
         }
         log("Previous Forkop shutdown was unclean and dnsmasq is not ready; applying Forkop DNS settings", "info");
@@ -503,7 +503,7 @@ function dnsmasq_configure(force, preserve_on_failure) {
     }
 
     let before = preserve_on_failure ? dnsmasq_reload_state() : null;
-    log("Configuring dnsmasq to forward DNS to sing-box", "info");
+    log("Configuring dnsmasq to forward DNS to Xrust", "info");
     dnsmasq_cleanup_legacy_instance();
     if (!dnsmasq_configure_default_instance())
         return false;

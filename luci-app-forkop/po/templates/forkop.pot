@@ -305,7 +305,7 @@ msgstr ""
 #: src/forkop/tabs/diagnostic/checks/runDnsCheck.ts:27
 #: src/forkop/tabs/diagnostic/checks/runNftCheck.ts:28
 #: src/forkop/tabs/diagnostic/checks/runSectionsCheck.ts:46
-#: src/forkop/tabs/diagnostic/checks/runSingBoxCheck.ts:27
+#: src/forkop/tabs/diagnostic/checks/runXrustCheck.ts:27
 msgid "Cannot receive checks result"
 msgstr ""
 
@@ -346,7 +346,7 @@ msgstr ""
 #: src/forkop/tabs/diagnostic/checks/runFakeIPCheck.ts:15
 #: src/forkop/tabs/diagnostic/checks/runNftCheck.ts:13
 #: src/forkop/tabs/diagnostic/checks/runSectionsCheck.ts:34
-#: src/forkop/tabs/diagnostic/checks/runSingBoxCheck.ts:15
+#: src/forkop/tabs/diagnostic/checks/runXrustCheck.ts:15
 msgid "Checking, please wait"
 msgstr ""
 
@@ -417,10 +417,6 @@ msgstr ""
 
 #: ../luci-app-forkop/htdocs/luci-static/resources/view/forkop/forkop.js:363
 msgid "Components"
-msgstr ""
-
-#: src/forkop/helpers/singBoxVariant.ts:76
-msgid "compressed"
 msgstr ""
 
 #: ../luci-app-forkop/htdocs/luci-static/resources/view/forkop/section.js:4767
@@ -1785,8 +1781,6 @@ msgstr ""
 msgid "Not implement yet"
 msgstr ""
 
-#: src/forkop/helpers/singBoxVariant.ts:50
-#: src/forkop/helpers/singBoxVariant.ts:62
 #: src/forkop/tabs/updates/initController.ts:833
 msgid "Not installed"
 msgstr ""
@@ -2583,10 +2577,6 @@ msgstr ""
 msgid "Time in seconds for DNS record caching (default: 60)"
 msgstr ""
 
-#: src/forkop/helpers/singBoxVariant.ts:78
-msgid "tiny"
-msgstr ""
-
 #: ../luci-app-forkop/htdocs/luci-static/resources/view/forkop/section.js:2069
 #: src/forkop/tabs/dashboard/initController.ts:920
 #: src/forkop/tabs/dashboard/initController.ts:1161
@@ -2653,7 +2643,6 @@ msgstr ""
 msgid "unique UCI identifier"
 msgstr ""
 
-#: src/forkop/helpers/singBoxVariant.ts:49
 #: src/forkop/services/systemInfo.service.ts:10
 #: src/forkop/services/systemInfo.service.ts:11
 #: src/forkop/services/systemInfo.service.ts:12

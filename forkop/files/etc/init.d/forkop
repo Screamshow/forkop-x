@@ -40,8 +40,8 @@ sync_service_triggers_payload() {
 
 start_dns_watchdog() {
     # This worker deliberately lives in Forkop's procd service, not in the
-    # sing-box service it observes.  It can therefore restore dnsmasq when
-    # sing-box was stopped separately or cannot be respawned.
+    # Xrust service it observes.  It can therefore restore dnsmasq when
+    # Xrust was stopped separately or cannot be respawned.
     procd_open_instance "dns-watchdog"
     procd_set_param command ucode -L "$FORKOP_LIB" "$FORKOP_LIB/service/watchdog.uc"
     procd_set_param respawn 3600 5 5
@@ -50,7 +50,7 @@ start_dns_watchdog() {
 
 start_service() {
     # rcS/procd keeps its service transaction on fd 1000. Forkop starts and
-    # verifies the separate sing-box procd service, so doing the full workflow
+    # verifies the separate Xrust procd service, so doing the full workflow
     # inside that transaction deadlocks nested service control until procd's
     # timeout. Detach the tracked worker and let rcS continue; LuCI reports the
     # action as "starting" until service/initd.uc completes it.

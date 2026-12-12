@@ -236,3 +236,4 @@ ops/deployed-nginx/
 !/tests/proxy_transport.uc
 !/tests/proxy_transport_ownership_vm.sh
 !/tests/restart_cache_candidate.sh
+!/tests/xrust_log_output.sh

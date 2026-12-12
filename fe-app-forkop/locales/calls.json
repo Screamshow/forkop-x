@@ -493,7 +493,7 @@
       "src/forkop/tabs/diagnostic/checks/runDnsCheck.ts:27",
       "src/forkop/tabs/diagnostic/checks/runNftCheck.ts:28",
       "src/forkop/tabs/diagnostic/checks/runSectionsCheck.ts:46",
-      "src/forkop/tabs/diagnostic/checks/runSingBoxCheck.ts:27"
+      "src/forkop/tabs/diagnostic/checks/runXrustCheck.ts:27"
     ]
   },
   {
@@ -558,7 +558,7 @@
       "src/forkop/tabs/diagnostic/checks/runFakeIPCheck.ts:15",
       "src/forkop/tabs/diagnostic/checks/runNftCheck.ts:13",
       "src/forkop/tabs/diagnostic/checks/runSectionsCheck.ts:34",
-      "src/forkop/tabs/diagnostic/checks/runSingBoxCheck.ts:15"
+      "src/forkop/tabs/diagnostic/checks/runXrustCheck.ts:15"
     ]
   },
   {
@@ -670,13 +670,6 @@
     "key": "Components",
     "places": [
       "../luci-app-forkop/htdocs/luci-static/resources/view/forkop/forkop.js:363"
-    ]
-  },
-  {
-    "call": "compressed",
-    "key": "compressed",
-    "places": [
-      "src/forkop/helpers/singBoxVariant.ts:76"
     ]
   },
   {
@@ -2992,8 +2985,6 @@
     "call": "Not installed",
     "key": "Not installed",
     "places": [
-      "src/forkop/helpers/singBoxVariant.ts:50",
-      "src/forkop/helpers/singBoxVariant.ts:62",
       "src/forkop/tabs/updates/initController.ts:833"
     ]
   },
@@ -4242,13 +4233,6 @@
     ]
   },
   {
-    "call": "tiny",
-    "key": "tiny",
-    "places": [
-      "src/forkop/helpers/singBoxVariant.ts:78"
-    ]
-  },
-  {
     "call": "Tolerance",
     "key": "Tolerance",
     "places": [
@@ -4363,7 +4347,6 @@
     "call": "unknown",
     "key": "unknown",
     "places": [
-      "src/forkop/helpers/singBoxVariant.ts:49",
       "src/forkop/services/systemInfo.service.ts:10",
       "src/forkop/services/systemInfo.service.ts:11",
       "src/forkop/services/systemInfo.service.ts:12",
