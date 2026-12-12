@@ -14,6 +14,13 @@ wget -qO- https://mirror.51343.ru/forkop/install.sh | sh
 ```sh
 wget -qO- https://mirror.51343.ru/forkop/install.sh | sh -s -- --channel canary
 ```
+
+### Lite ветка
+
+```sh
+wget -O /tmp/forkop-install-lite.sh https://mirror.51343.ru/forkop/install-lite.sh &&
+sh /tmp/forkop-install-lite.sh
+```
 OpenWrt SNAPSHOT и 25.12-SNAPSHOT поддерживаются условно.
 
 [Beam WRT](https://github.com/timofey-maykov/be7000-openwrt) для Xiaomi BE7000
@@ -26,9 +33,9 @@ OpenWrt SNAPSHOT и 25.12-SNAPSHOT поддерживаются условно.
 ⚙️ Что было сделано:
 - Собственное зеркало OpenWRT под Mediatek/Filogic устройства, исключительно OpenWRT 24.10/25.12+
 - Собственные зеркала для полной установки Forkop X со всеми зависимостями и листами маршрутизации при блокировке Github и репозиториев OpenWRT
-- Общий вес 6-8мб во Flash
+- Общий вес 8-11мб во Flash со всеми зависимостями
 - Кастомное ядро Xrust
-- Нативная поддержка Tailscale
+- Нативная поддержка Tailscale/Routerich
 - Нативная поддержка AmneziaWG
 - Расширенное обнаружение торрентов
 - Поддержка hotswap правил маршрутизации без прерывания соединения
@@ -41,9 +48,6 @@ OpenWrt SNAPSHOT и 25.12-SNAPSHOT поддерживаются условно.
 - Измененный парсинг xray_json для поддержки URLTest от провайдера
 
 ✅ И естественно установка в 1 команду на свежем роутере. 
-
-❗️ Важные нюансы:
-- Сторонние подписки поддерживаются, но корректная работа не гарантируется
 
 **User-Agent для подписок** (в порядке запроса)
 
