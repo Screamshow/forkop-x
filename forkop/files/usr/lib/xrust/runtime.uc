@@ -757,8 +757,13 @@ function init_config(populate_nft, caches_prepared, no_refresh, prepared_deferre
         remove_file(runtime_log);
         exit(1);
     }
+    // A subscription-only rebuild with an explicit applied path cannot
+    // replace nftables. Only lifecycle's cold start may introduce guards.
+    let cold = as_string(stage_path) == "" && as_string(applied_path) == "" &&
+        getenv("FORKOP_RULESET_COLD_START") == "1";
     let generate_status = command_status(
-        command_env({ FORKOP_APPLIED_XRUST_CONFIG_PATH: config_path }) + " " +
+        command_env({ FORKOP_APPLIED_XRUST_CONFIG_PATH: config_path,
+            FORKOP_RULESET_GUARD_MAP: cold ? "1" : "0" }) + " " +
         module_command([
             LIB_DIR + "/xrust/generator.uc",
             "generate-config",
@@ -787,7 +792,7 @@ function init_config(populate_nft, caches_prepared, no_refresh, prepared_deferre
     }
     log_file_lines(runtime_log, "warn", "Xrust config generator: ");
 
-    // Cold start can bootstrap missing remote lists in its background worker.
+    // Cold start keeps the service proxy available behind a scoped guard.
     // A live transition must resolve every newly declared list before ACK:
     // refreshing the old manifest cannot discover a new UCI list declaration.
     // Existing valid caches remain offline; a failed download rejects the stage.
@@ -795,7 +800,7 @@ function init_config(populate_nft, caches_prepared, no_refresh, prepared_deferre
     // declaration would prune the existing last-known-good ruleset cache.
     if (getenv("FORKOP_LIFECYCLE_LIST_BOOTSTRAP") != "1" &&
         !module_success([ RULESET_CACHE_UC, "materialize-config", temp_config,
-            as_string(stage_path) != "" ? "required" : "cache-only",
+            cold ? "cache-only" : (as_string(stage_path) != "" ? "required" : "cache-required"),
             as_string(stage_path) != "" ? "stage" : "" ])) {
         log_message("[rule-set-unavailable] A required rule-set could not be downloaded or validated. Settings were not applied; the previous running configuration is preserved.", "error");
         discard_config_stage(temp_config);

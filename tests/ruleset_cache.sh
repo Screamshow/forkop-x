@@ -42,6 +42,9 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 [ "$speed_time" = 15 ] && [ "$speed_limit" = 1 ] || exit 1
+if [ -n "${RULESET_TEST_REQUESTS:-}" ]; then
+  printf '%s\n' "$url" >>"$RULESET_TEST_REQUESTS"
+fi
 case "$url" in
   *.json)
     if [ "${RULESET_TEST_BOOTSTRAP:-}" = 1 ] && [ "$resolved" != 'example.test:443:192.0.2.10' ]; then
@@ -71,6 +74,81 @@ fi
 [ -f "$5" ] && [ "$6" = forkop-validation.invalid ] || exit 1
 EOF
 chmod +x "$WORK_DIR/bin/curl" "$WORK_DIR/bin/dig" "$FORKOP_XRUST_BIN"
+
+# A built-in list and an explicit upstream URL can name the same asset.
+# Both tags must use the same generation regardless of declaration order.
+for order in mirror-first upstream-first; do (
+  export PATH="$WORK_DIR/bin:$PATH" RULESET_TEST_SOURCE_SRS="$WORK_DIR/source.srs"
+  export SRS_MAIN_URL=https://mirror.test/community
+  export SRS_FALLBACK_MAIN_URL=https://github.com/itdoginfo/allow-domains/releases/latest/download
+  export FORKOP_RULESET_CACHE_DIR="$WORK_DIR/$order"
+  export FORKOP_RULESET_CACHE_MANIFEST="$FORKOP_RULESET_CACHE_DIR/manifest.json"
+  export FORKOP_RULESET_RUNTIME_CACHE_DIR="$WORK_DIR/$order-ram"
+  export FORKOP_RULESET_RUNTIME_MANIFEST="$WORK_DIR/$order-ram.json"
+  export RULESET_TEST_REQUESTS="$WORK_DIR/$order.requests"
+  config="$WORK_DIR/$order.json"
+  mirror="$SRS_MAIN_URL/example.srs"
+  upstream="$SRS_FALLBACK_MAIN_URL/example.srs"
+  pair() {
+    cat >"$config" <<EOF
+{"route":{"rule_set":[
+  {"type":"remote","tag":"first","format":"binary","url":"$1"},
+  {"type":"remote","tag":"second","format":"${3:-binary}","url":"$2"}
+]}}
+EOF
+  }
+  materialize_pair() { ucode -L "$FORKOP_LIB" "$RULESET_CACHE_UC" materialize-config "$config" "$1"; }
+  if [ "$order" = mirror-first ]; then pair "$mirror" "$upstream"; else pair "$upstream" "$mirror"; fi
+  cp "$config" "$config.remote"
+  materialize_pair required || fail "mirror aliases rejected ($order)"
+  [ "$(cat "$RULESET_TEST_REQUESTS")" = "$mirror" ] || fail "expected one mirror request ($order)"
+  ucode -e '
+    let fs = require("fs"), sets = json(fs.readfile(ARGV[0])).route.rule_set;
+    assert(length(sets) == 2 && sets[0].tag == "first" && sets[1].tag == "second");
+    assert(sets[0].type == "local" && sets[1].type == "local" && sets[0].path == sets[1].path);
+    assert(fs.stat(sets[0].path) != null);
+  ' "$config"
+  cp "$config.remote" "$config"
+  materialize_pair cache-required || fail "offline reuse rejected ($order)"
+  pair "$upstream" "$mirror" source
+  if materialize_pair required; then fail "conflicting alias formats accepted"; fi
+  # The difference polynomial (x^2 - 1)^8 vanishes modulo 2^24 at both
+  # hash12 multipliers, 33 and 131. These distinct names share a real key.
+  pair https://lists.test/1000a000s000a0001.srs https://lists.test/0080E0h0-0h0E0800.srs
+  if materialize_pair required; then fail "unrelated hash collision accepted"; fi
+  [ "$(cat "$RULESET_TEST_REQUESTS")" = "$mirror" ] || fail "unexpected network attempt ($order)"
+  pair https://lists.test/1000a000s000a0001.srs https://lists.test/1000a000s000a0001.srs
+  materialize_pair required
+  FORKOP_SING_BOX_CONFIG_PATH="$config" ucode -L "$FORKOP_LIB" "$RULESET_CACHE_UC" prune-applied
+  pair https://lists.test/0080E0h0-0h0E0800.srs https://lists.test/0080E0h0-0h0E0800.srs
+  if materialize_pair cache-required 2>/dev/null; then fail "cache reused across hash collision"; fi
+
+  # A lone upstream may be the only generation available when a second
+  # tag enables the mirror. Exercise flash, the ACK journal and RAM.
+  for store in flash applied ram; do
+    export FORKOP_RULESET_CACHE_DIR="$WORK_DIR/$order-$store-cache"
+    export FORKOP_RULESET_CACHE_MANIFEST="$FORKOP_RULESET_CACHE_DIR/manifest.json"
+    export FORKOP_RULESET_RUNTIME_CACHE_DIR="$WORK_DIR/$order-$store-runtime"
+    export FORKOP_RULESET_RUNTIME_MANIFEST="$WORK_DIR/$order-$store-boot.json"
+    if [ "$store" = ram ]; then export FORKOP_PERSISTENT_LIST_CACHE_AVAILABLE_BYTES=1; fi
+    : >"$RULESET_TEST_REQUESTS"
+    printf '{"route":{"rule_set":[{"type":"remote","tag":"only","format":"binary","url":"%s"}]}}' "$upstream" >"$config.single"
+    cp "$config.single" "$config"
+    materialize_pair required
+    if [ "$store" = applied ]; then
+      FORKOP_SING_BOX_CONFIG_PATH="$config" ucode -L "$FORKOP_LIB" "$RULESET_CACHE_UC" prune-applied
+      printf 'broken' >"$FORKOP_RULESET_CACHE_MANIFEST"
+    elif [ "$store" = ram ]; then
+      grep -Fq "$FORKOP_RULESET_RUNTIME_CACHE_DIR/" "$config" || fail "expected a RAM-only generation"
+    fi
+    cp "$config.remote" "$config"
+    materialize_pair cache-required || fail "offline mirror addition failed ($store, $order)"
+    cp "$config.single" "$config"
+    materialize_pair cache-required || fail "offline mirror removal failed ($store, $order)"
+    [ "$(cat "$RULESET_TEST_REQUESTS")" = "$upstream" ] || fail "unexpected offline request"
+    unset FORKOP_PERSISTENT_LIST_CACHE_AVAILABLE_BYTES
+  done
+); done
 
 cat >"$WORK_DIR/config.json" <<'EOF'
 {"route":{"rule_set":[
@@ -225,7 +303,7 @@ PATH="$WORK_DIR/bin:$PATH" RULESET_TEST_SOURCE_JSON="$WORK_DIR/partial-old.json"
 unset FORKOP_RULESET_CACHE_DIR FORKOP_RULESET_CACHE_MANIFEST
 
 cat >"$WORK_DIR/offline.json" <<'EOF'
-{"route":{"rule_set":[{"type":"remote","tag":"offline","format":"binary","url":"https://offline.test/missing.srs"}]}}
+{"route":{"rule_set":[{"type":"remote","tag":"offline","format":"binary","url":"https://offline.test/missing.srs"}],"rules":[{"rule_set":"offline","inbound":"tproxy-in","outbound":"via","port":443}]}}
 EOF
 cat >"$WORK_DIR/bin/curl" <<'EOF'
 #!/bin/sh
@@ -239,11 +317,12 @@ FORKOP_RULESET_CACHE_MANIFEST="$WORK_DIR/cache/manifest.json" \
   ucode -L "$FORKOP_LIB" "$RULESET_CACHE_UC" materialize-config "$WORK_DIR/offline.json" 2>/dev/null
 ucode -e '
   let fs = require("fs");
-  let value = json(fs.readfile(ARGV[0])).route.rule_set[0];
-  let source = json(fs.readfile(value.path));
-  if (value.type != "local" || value.format != "source" || length(source.rules) != 0)
+  let route = json(fs.readfile(ARGV[0])).route;
+  let rule = route.rules[0];
+  if (length(route.rule_set) || rule.rule_set || rule.outbound || rule.action != "reject" ||
+      rule.port != 443 || rule.inbound != "tproxy-in")
     exit(1);
-' "$WORK_DIR/offline.json" || fail "first offline start must use an empty local rule set instead of blocking sing-box"
+' "$WORK_DIR/offline.json" || fail "first offline start must guard unresolved alternatives"
 
 cat >"$WORK_DIR/cache-only.json" <<'EOF'
 {"route":{"rule_set":[{"type":"remote","tag":"private","format":"binary","url":"https://private.test/rules.srs"}]}}

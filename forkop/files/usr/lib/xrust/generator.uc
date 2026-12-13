@@ -3414,10 +3414,24 @@ function reserve_section_outbound_tags(sections, taken) {
 }
 
 function add_route_for_section(config, section) {
+    let first = length(config.route.rules);
+    let first_dns = length(config.dns.rules);
     if (option(section, "action", "") == "dns")
         add_dns_action_rules_for_section(config, section);
     else
         add_combined_route_for_section(config, section);
+    // Private handoff to materialize-config only. Preserve the owner even
+    // for shared tags, nested exclusions and multiple rules per section.
+    if (getenv("FORKOP_RULESET_GUARD_MAP") == "1") {
+        if (option(section, "action", "") == "dns") {
+            for (let i = first_dns; i < length(config.dns.rules); i++)
+                config.dns.rules[i]._forkop_dns_policy = true;
+        }
+        else {
+            for (let i = first; i < length(config.route.rules); i++)
+                config.route.rules[i]._forkop_section = section[".name"];
+        }
+    }
 }
 
 function service_route_check_section(sections) {

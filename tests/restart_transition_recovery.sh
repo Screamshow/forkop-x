@@ -57,6 +57,7 @@ let fs = require("fs");
 let common = require("core.common");
 let reload_core_transaction;
 let work = getenv("FORKOP_TEST_WORK");
+let RULESET_GUARD = work + "/guard.json", read_json_file = common.read_json_file;
 let current = work + "/current.json";
 let xrust = { CONFIG_PATH: current, APPLIED_CONFIG_PATH_FILE: work + "/applied-config-path" };
 let DNS_FAILOVER_STATE_FILE = work + "/dns-failover.json";

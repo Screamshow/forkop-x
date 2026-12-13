@@ -853,27 +853,16 @@ function mask_sing_box_config(path) {
     write_json(type(config) == "object" ? mask_sing_box_value(config) : "MASKED");
 }
 
-function prepare_check_proxy_config(input_path, output_path, cache_path) {
-    let config = object_or_empty(read_json_file(input_path));
-    config.inbounds = [];
-    config.services = [];
-    if (type(config.experimental) == "object") {
-        if (type(config.experimental.cache_file) == "object")
-            config.experimental.cache_file.path = as_string(cache_path);
-        delete config.experimental.clash_api;
-    }
-
-    if (!write_json_file(output_path, config))
-        exit(1);
-}
-
 function check_proxy_outbound_tag(config_path, domain) {
     let config = object_or_empty(read_json_file(config_path));
     for (let rule in array_or_empty(config.route && config.route.rules)) {
         if (type(rule) != "object")
             continue;
-        if (contains(array_or_empty(rule.domain), domain)) {
-            print_line(as_string(rule.outbound || ""));
+        if (rule.action != null && rule.action != "route")
+            continue;
+        if (rule.domain == domain || contains(array_or_empty(rule.domain), domain)) {
+            if (type(rule.outbound) == "string" && !match(rule.outbound, /[\r\n]/))
+                print_line(rule.outbound);
             return;
         }
     }
@@ -1059,8 +1048,6 @@ else if (mode == "mask-sing-box-config")
     mask_sing_box_config(ARGV[1]);
 else if (mode == "proxy-response-is-retryable-error")
     exit(proxy_response_is_retryable_error() ? 0 : 1);
-else if (mode == "prepare-check-proxy-config")
-    prepare_check_proxy_config(ARGV[1], ARGV[2], ARGV[3]);
 else if (mode == "check-proxy-outbound-tag")
     check_proxy_outbound_tag(ARGV[1], ARGV[2]);
 else if (mode == "clash-set-group-proxy-result")

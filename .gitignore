@@ -192,12 +192,14 @@ ops/deployed-nginx/
 !/tests/config_migration_transaction.sh
 !/tests/monitoring_runtime_config.sh
 !/tests/luci_runtime_metadata.sh
+!/tests/luci_dependency_space.sh
 !/tests/priority_scheduler.sh
 !/tests/dns_failover_startup_grace.sh
 !/tests/service_memory.uc
 !/tests/rust_x_hot_reload.sh
 !/tests/list_cache_runtime_preservation.sh
 !/tests/ruleset_required_reload.sh
+!/tests/srs_guard.sh
 !/tests/retired_rule_connections.sh
 !/tests/luci_apply_holdoff.cjs
 !/tests/quic_modes.sh
@@ -237,3 +239,4 @@ ops/deployed-nginx/
 !/tests/proxy_transport_ownership_vm.sh
 !/tests/restart_cache_candidate.sh
 !/tests/xrust_log_output.sh
+!/tests/openwrt_ip_namespace.py

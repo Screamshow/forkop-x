@@ -22,6 +22,7 @@ const TRANSPORT_UPGRADE_LOCK = (getenv("FORKOP_PROXY_TRANSPORT_RUN_DIR") || "/va
     "/forkop-proxy-transport-upgrade";
 const TRANSPORT_RETRY_SECONDS = 15;
 const RUNTIME_STATE_DIR = getenv("FORKOP_RUNTIME_STATE_DIR") || "/var/run/forkop";
+const RULESET_GUARD = (getenv("FORKOP_RULESET_RUNTIME_CACHE_DIR") || "/tmp/xrust/ruleset-cache") + "/guard.json";
 const RELOAD_LOCK_DIR = getenv("FORKOP_RELOAD_LOCK_DIR") || "/var/run/forkop.reload.lock";
 const INTERVAL_SECONDS = int(getenv("FORKOP_WATCHDOG_INTERVAL_SECONDS") || "5");
 const UPDATE_CHECK_INTERVAL_SECONDS = int(getenv("FORKOP_WATCHDOG_UPDATE_CHECK_INTERVAL_SECONDS") || "60");
@@ -170,6 +171,9 @@ function main() {
             resume_due_latency_test(int(clock()[0]));
             if (now >= next_update_check) {
                 next_update_check = now + update_check_interval;
+                if (fs.stat(RULESET_GUARD) != null)
+                    system("ucode -L " + quote(LIB_DIR) + " " + quote(LIFECYCLE_UC) +
+                        " retry-guarded-rulesets </dev/null >/dev/null 2>&1 &");
                 // The update workers own their locks and can download independently
                 // without delaying the watchdog's runtime health checks.
                 for (let command in [ "list_update_if_due", "component_updates_if_due" ])
@@ -183,7 +187,9 @@ function main() {
                 log("Xrust became unavailable; waiting " + FAILURE_SECONDS + " seconds before DNS rollback", "warn");
             }
             else if (now - failed_since >= FAILURE_SECONDS) {
-                log("Xrust remained unavailable; stopping Forkop and restoring dnsmasq DNS", "fatal");
+                log(fs.stat(RULESET_GUARD) != null
+                    ? "Xrust remained unavailable; keeping rule-set protection and retrying the managed core"
+                    : "Xrust remained unavailable; stopping Forkop and restoring dnsmasq DNS", "fatal");
                 recover_runtime();
                 failed_since = null;
             }

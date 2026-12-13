@@ -1372,13 +1372,13 @@ function stage_forkop_rollback_packages() {
     return staged;
 }
 
-function forkop_package_space_error(overlay_kib, tmp_kib, target_bytes, rollback_bytes, recovery_bytes) {
+function forkop_package_space_error(overlay_kib, tmp_kib, target_bytes, rollback_bytes, recovery_bytes, dependency_kib) {
     let target_kib = int((target_bytes + 1023) / 1024);
     let rollback_kib = int((rollback_bytes + 1023) / 1024);
     // Flash reserve is independent of the temporary workspace allowance.
     // Budget the larger extracted payload and allow for package metadata.
     let payload_kib = target_kib > rollback_kib ? target_kib : rollback_kib;
-    let overlay_need = payload_kib + int(((recovery_bytes || 0) + 1023) / 1024) + 256;
+    let overlay_need = payload_kib + int(((recovery_bytes || 0) + 1023) / 1024) + (dependency_kib || 0) + 256;
     // The downloaded package archives already occupy tmpfs. Package managers
     // unpack directly to flash; do not reserve another payload copy in RAM.
     let tmp_need = 8192;
@@ -1406,7 +1406,7 @@ function forkop_package_preflight(backend_file, app_file, i18n_file, rollback_pa
     return { target_bytes, rollback_bytes };
 }
 
-function forkop_package_preflight_space(plan, rollback_packages) {
+function forkop_package_preflight_space(plan, rollback_packages, dependency_kib) {
     let target_bytes = plan.target_bytes;
     let rollback_bytes = plan.rollback_bytes;
     let recovery_bytes = file_bytes(forkop_configuration_backup || "/etc/config/forkop");
@@ -1414,12 +1414,13 @@ function forkop_package_preflight_space(plan, rollback_packages) {
         recovery_bytes += file_bytes(item.path);
     let overlay_kib = available_kib("/usr/bin");
     let tmp_kib = temporary_available_kib();
-    let error = forkop_package_space_error(overlay_kib, tmp_kib, target_bytes, rollback_bytes, recovery_bytes);
+    let error = forkop_package_space_error(overlay_kib, tmp_kib, target_bytes, rollback_bytes, recovery_bytes, dependency_kib);
     if (error == "")
         updates_log("Forkop package preflight passed: flash " + overlay_kib + " KiB, tmp " +
             tmp_kib + " KiB, target " + int((target_bytes + 1023) / 1024) +
             " KiB, rollback " + int((rollback_bytes + 1023) / 1024) +
-            " KiB, persistent recovery archives " + int((recovery_bytes + 1023) / 1024) + " KiB");
+            " KiB, persistent recovery archives " + int((recovery_bytes + 1023) / 1024) +
+            " KiB, new dependencies " + (dependency_kib || 0) + " KiB");
     return error;
 }
 
@@ -1615,38 +1616,90 @@ function save_forkop_configuration_backup(config_dir, backup_dir) {
 
 // Packages the release files would newly pull from the feeds: dependencies
 // that are new to this release (flock in 2.4.1, for example). A dry run lists
-// them, nested ones included, without changing anything. null when the dry
-// run fails, e.g. on a conflict that is only removed later in the upgrade.
+// them, nested ones included, without changing anything. Unlike legacy
+// migration, this updater does not remove conflicting packages later.
 function release_dependencies_to_preinstall(files) {
     let args = is_apk() ? [ "apk", "add", "--simulate", "--allow-untrusted" ] :
         [ "opkg", "install", "--noaction", "--force-overwrite", "--force-downgrade" ];
     for (let file in files)
         if (as_string(file) != "")
             push(args, file);
-    if (!run_logged("Checking dependencies of the Forkop release", command_from_args(args) + " </dev/null"))
+    if (!run_logged("Checking dependencies of the Forkop release", command_from_args(args) + " </dev/null") ||
+        trim(last_logged_output) == "")
         return null;
-    let names = [];
+    let dependencies = [];
+    let seen = {};
+    let staged = [ constants.FORKOP_PACKAGE, constants.FORKOP_LUCI_PACKAGE,
+        constants.FORKOP_I18N_PACKAGE, constants.XRUST_PACKAGE ];
     for (let line in split(last_logged_output, "\n")) {
         // apk: "(1/2) Installing flock (2.40-r1)"; opkg: "Installing flock (2.40-1) to root..."
-        let parsed = match(trim(line), /^(\([0-9]+\/[0-9]+\) )?Installing ([A-Za-z0-9][A-Za-z0-9._+-]*) \(/);
-        if (parsed != null && !array_has([ constants.FORKOP_PACKAGE, constants.FORKOP_LUCI_PACKAGE, constants.FORKOP_I18N_PACKAGE, constants.XRUST_PACKAGE ], parsed[2]) &&
-            !array_has(names, parsed[2]))
-            push(names, parsed[2]);
+        if (!match(line, /(^|[ \t])Installing([ \t]|$)/))
+            continue;
+        let parsed = match(trim(line), /^(\( *[0-9]+\/[0-9]+\) )?Installing ([A-Za-z0-9][A-Za-z0-9._+-]*) \(([^() \t]+)\)/);
+        if (!parsed)
+            return null;
+        let name = parsed[2], version = parsed[3];
+        if (array_has(staged, name))
+            continue;
+        if (seen[name] != null && seen[name] !== version)
+            return null;
+        if (seen[name] == null && !pkg_is_installed(name))
+            push(dependencies, { name, version });
+        seen[name] = version;
     }
-    return names;
+    return dependencies;
+}
+
+// opkg info omits Installed-Size and list --size reports compressed bytes.
+// Stream the cached indexes once, keeping only the selected name/version pairs.
+function opkg_dependency_kib(dependencies) {
+    let config = match(read_file("/etc/opkg.conf"), /(^|\n)[ \t]*lists_dir[ \t]+[^ \t\n]+[ \t]+([^ \t\r\n]+)/);
+    let dir = config ? config[2] : "/var/opkg-lists";
+    let wanted = join("\n", map(dependencies, dep => dep.name + " " + dep.version));
+    let feeds = "for feed in " + shell_quote(dir) + "/*; do " +
+        "[ -f \"$feed\" ] || continue; case \"$feed\" in *.sig) continue;; esac; " +
+        "if [ \"$(head -c 1 \"$feed\")\" = P ]; then cat \"$feed\"; else gzip -dc \"$feed\"; fi; echo; done";
+    let sum = "BEGIN { n = split(selected, keys, \"\\n\"); for (i=1; i<=n; i++) wanted[keys[i]]=1 } " +
+        "/^Package: / { name=$2; key=\"\" } /^Version: / { key=name \" \" $2 } " +
+        "/^Installed-Size: / && key in wanted && $2 ~ /^[0-9]+$/ { " +
+        "if (!(key in sizes) || $2 > sizes[key]+0) sizes[key]=$2 } " +
+        "END { for (key in wanted) { if (!(key in sizes)) exit 1; total+=int((sizes[key]+1023)/1024) } print total+0 }";
+    let result = trim(command_output(feeds + " | " + command_from_args([ "awk", "-v", "selected=" + wanted, sum ])));
+    return match(result, /^[0-9]+$/) ? int(result) : null;
+}
+
+function release_dependency_kib(dependencies) {
+    if (!length(dependencies))
+        return 0;
+    if (!is_apk())
+        return opkg_dependency_kib(dependencies);
+    let total = 0;
+    for (let dep in dependencies) {
+        let bytes = null;
+        try {
+            let packages = json(command_output_from_args([ "apk", "--no-network", "query",
+                "--from", "repositories", "--format", "json", "--fields", "name,version,installed-size", dep.name ]));
+            for (let pkg in packages) {
+                let size = pkg["installed-size"];
+                if (pkg.name == dep.name && pkg.version == dep.version && type(size) == "int" &&
+                    size >= 0 && (bytes == null || size > bytes))
+                    bytes = size;
+            }
+        }
+        catch (e) { return null; }
+        if (bytes == null)
+            return null;
+        total += int((bytes + 1023) / 1024);
+    }
+    return total;
 }
 
 // Install them while Forkop still routes the router's own traffic: once it
 // stops, the router can be offline until the new release starts, and a
 // dependency download at that point fails the whole upgrade.
-function preinstall_release_dependencies(files) {
-    let names = release_dependencies_to_preinstall(files);
-    if (names == null) {
-        updates_log("New Forkop dependencies could not be listed in advance; the package manager installs them during the upgrade", "warn");
-        return true;
-    }
-    for (let name in names)
-        if (!run_logged("Installing new Forkop dependency " + name + " before stopping Forkop", pkg_install_name_command(name)))
+function preinstall_release_dependencies(dependencies) {
+    for (let dep in dependencies)
+        if (!run_logged("Installing new Forkop dependency " + dep.name + " before stopping Forkop", pkg_install_name_command(dep.name)))
             return false;
     return true;
 }
@@ -1741,14 +1794,22 @@ function install_forkop(requested_version) {
     if (xrust != null)
         unshift(rollback_packages, xrust.rollback);
     let preflight = forkop_package_preflight(backend_file, app_file, i18n_file, rollback_packages, latest_version, xrust);
-    let preflight_error = preflight.error || forkop_package_preflight_space(preflight, rollback_packages);
-    if (preflight_error != "")
-        action_fail("forkop", "install", preflight_error, FORKOP_VERSION, latest_version);
+    if (preflight.error)
+        action_fail("forkop", "install", preflight.error, FORKOP_VERSION, latest_version);
     let release_files = filter([ app_file, i18n_file, backend_file ], file => file != "");
     let dependency_files = slice(release_files, 0);
     if (xrust != null)
         push(dependency_files, xrust.target.path);
-    if (!preinstall_release_dependencies(dependency_files))
+    let dependencies = release_dependencies_to_preinstall(dependency_files);
+    if (dependencies == null)
+        action_fail("forkop", "install", "Cannot determine new Forkop dependencies from package simulation", FORKOP_VERSION, latest_version);
+    let dependency_kib = release_dependency_kib(dependencies);
+    if (dependency_kib == null)
+        action_fail("forkop", "install", "Cannot determine installed size of new Forkop dependencies", FORKOP_VERSION, latest_version);
+    let preflight_error = forkop_package_preflight_space(preflight, rollback_packages, dependency_kib);
+    if (preflight_error != "")
+        action_fail("forkop", "install", preflight_error, FORKOP_VERSION, latest_version);
+    if (!preinstall_release_dependencies(dependencies))
         action_fail("forkop", "install", "Failed to install new dependencies of the Forkop release", FORKOP_VERSION, latest_version);
     if (is_apk() && !run_logged("Checking offline installation of the Forkop release",
         pkg_install_files_command(dependency_files, true)))

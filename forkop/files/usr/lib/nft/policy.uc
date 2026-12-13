@@ -19,7 +19,7 @@ function priority_action(section) {
     return "";
 }
 
-function section_priority_inputs(section, sources) {
+function section_priority_inputs(section, sources, guarded) {
     let action = priority_action(section);
     if (action == "")
         return null;
@@ -32,7 +32,7 @@ function section_priority_inputs(section, sources) {
     let has_ip = ip_values != "" || dynamic;
     let fully = length(list_option(section, "fully_routed_ips")) > 0;
     let port_only = ports != "" && !has_ip && !connections.has_dns_matchers(section);
-    if (!fully && !has_ip && !port_only)
+    if (!fully && !has_ip && !port_only && !guarded)
         return null;
 
     let rulesets = length(sources.rule_set_with_subnets) > 0;

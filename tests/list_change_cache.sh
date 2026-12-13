@@ -76,6 +76,10 @@ printf '{"format":"2","generation":"gen-empty-corrupt","signature":"%s","files":
 if ucode -L "$LIB" "$LIB/components/updates.uc" runtime-list-cache-active; then
   fail 'empty manifest accepted while sources are required'
 fi
+sed '/"name":"source-1"/d' "$WORK/full-manifest" >"$WORK/generation/manifest.json"
+if ucode -L "$LIB" "$LIB/components/updates.uc" runtime-list-cache-active; then
+  fail 'partial generation accepted with a missing source'
+fi
 cp "$WORK/full-manifest" "$WORK/generation/manifest.json"
 
 # An old manifest must match the complete old declaration before migration.

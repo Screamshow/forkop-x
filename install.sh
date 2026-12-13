@@ -1905,6 +1905,21 @@ else if (mode == "pinned-xrust-update-busy" || mode == "bridge-xrust-switch-busy
 }
 else if (mode == "sing-box-exe-path-fixture")
     exit(sing_box_exe_path(ARGV[1]) ? 0 : 1);
+else if (mode == "dependency-apk-size") {
+    let packages = read_stdin_json();
+    let bytes = null;
+    if (type(packages) == "array") {
+        for (let pkg in packages) {
+            let size = pkg["installed-size"];
+            if (pkg.name == ARGV[1] && pkg.version == ARGV[2] && type(size) == "int" &&
+                size >= 0 && (bytes == null || size > bytes))
+                bytes = size;
+        }
+    }
+    if (bytes == null)
+        exit(1);
+    print(bytes);
+}
 else
     exit(1);
 EOF
@@ -2418,6 +2433,62 @@ temporary_available_space_kb() {
     printf '%s\n' "$tmp_free"
 }
 
+# OpenWrt 24 opkg info drops Installed-Size and list --size reports the
+# compressed download. Read the cached feed indexes once for all selections.
+opkg_lists_dir() {
+    lists_dir="$(awk '$1 == "lists_dir" {print $3; exit}' /etc/opkg.conf 2>/dev/null || true)"
+    printf '%s\n' "${lists_dir:-/var/opkg-lists}"
+}
+
+opkg_dependency_space_kb() {
+    for feed in "$(opkg_lists_dir)"/*; do
+        [ -f "$feed" ] || continue
+        case "$feed" in *.sig) continue ;; esac
+        if [ "$(head -c 1 "$feed")" = P ]; then
+            cat "$feed"
+        else
+            gzip -dc "$feed" 2>/dev/null
+        fi
+        echo
+    done | awk '
+        NR == FNR { wanted[$1 " " $2] = 1; next }
+        /^Package: / { package = $2; current = "" }
+        /^Version: / { current = package " " $2 }
+        /^Installed-Size: / && current in wanted && $2 ~ /^[0-9]+$/ {
+            if (!(current in sizes) || $2 > sizes[current] + 0) sizes[current] = $2
+        }
+        END {
+            for (key in wanted) {
+                if (!(key in sizes)) {
+                    print "Cannot determine installed size of " key >"/dev/stderr"
+                    exit 1
+                }
+                total += int((sizes[key] + 1023) / 1024)
+            }
+            print total + 0
+        }
+    ' "$1" -
+}
+
+release_dependency_space_kb() {
+    [ -s "$1" ] || { echo 0; return; }
+    if [ "$PKG_IS_APK" -eq 0 ]; then
+        opkg_dependency_space_kb "$1"
+        return
+    fi
+    dependency_kb=0
+    while read -r dependency version; do
+        bytes="$(apk --no-network query --from repositories --format json --fields name,version,installed-size "$dependency" |
+            install_json_ucode dependency-apk-size "$dependency" "$version")" || {
+            warn "Cannot determine installed size of $dependency ($version)" >&2
+            return 1
+        }
+        case "$bytes" in ''|*[!0-9]*) return 1 ;; esac
+        dependency_kb=$((dependency_kb + (bytes + 1023) / 1024))
+    done < "$1"
+    printf '%s\n' "$dependency_kb"
+}
+
 forkop_install_required_space_kb() {
     target_kb=0
     for package_file in "$FORKOP_BACKEND_FILE" "$FORKOP_APP_FILE" "$FORKOP_I18N_FILE"; do
@@ -2434,7 +2505,9 @@ forkop_install_required_space_kb() {
         done < "$UPDATE_ROLLBACK_MANIFEST"
     fi
     [ "$target_kb" -ge "$rollback_kb" ] || target_kb="$rollback_kb"
-    printf '%s\n' "$((target_kb + 256 + ${CORE_PACKAGE_SPACE_KB:-0}))"
+    list_release_dependencies >"$TMP_DIR/release-dependencies.list" || return 1
+    dependency_kb="$(release_dependency_space_kb "$TMP_DIR/release-dependencies.list")" || return 1
+    printf '%s\n' "$((target_kb + dependency_kb + 256 + ${CORE_PACKAGE_SPACE_KB:-0}))"
 }
 
 package_payload_size_kb() {
@@ -2879,6 +2952,53 @@ prepare_bridge_xrust() {
     bridge_xrust_ready || fail "Could not verify the bridge Xrust package and executable"
 }
 
+# The installed backend stops Tailscale before the new package scripts are
+# available. Older handlers flush the whole table when this marker exists.
+# Never hold their network lock across component_action (stop needs it).
+tailscale_upgrade_safe() (
+    owned=/var/run/forkop/ui-state/tailscale-lan-owned
+    [ "${FORKOP_EDITION:-full}" != lite ] || exit 0
+    [ -f "$owned" ] || [ -e "$owned.upgrade" ] || exit 0
+    exec 9>/var/lock/forkop-tailscale-network.lock || exit 1
+    flock -xn 9 || exit 1
+    [ ! -e "$owned.upgrade" ] || exit 1
+    [ -f "$owned" ] || exit 0
+    [ -r "$owned" ] || exit 1
+    ip_cmd=/usr/libexec/ip-full
+    [ -x "$ip_cmd" ] || ip_cmd="$(command -v ip)" || exit 1
+    rule_proto=0
+    route_proto=3
+    if grep -q '^p243 ' "$owned"; then
+        rule_proto=243
+        route_proto=243
+    fi
+    export LC_ALL=C
+    for family in -4 -6; do
+        rules="$("$ip_cmd" "$family" -N -details rule show)" || exit 1
+        rules="$(printf '%s\n' "$rules" | awk '$1=="104:" {$1=$1; print}')" || exit 1
+        [ -z "$rules" ] || [ "$rules" = "104: from all fwmark 0x880000/0xff0000 lookup 52743 proto $rule_proto" ] || exit 1
+        if ! rows="$("$ip_cmd" "$family" -N -details route show table 52743 2>&1)"; then
+            case "$rows" in
+                'Error: ipv4: FIB table does not exist.'*|'Error: ipv6: FIB table does not exist.'*) continue ;;
+                *) exit 1 ;;
+            esac
+        fi
+        [ -n "$rows" ] || continue
+        rows="$(printf '%s\n' "$rows" | awk '{sub(/ linkdown( |$)/," "); $1=$1; print}')" || exit 1
+        case "$family" in
+            -4) expected="1 100.64.0.0/10 dev forkop-tslan proto $route_proto scope 253" ;;
+            -6) expected="1 fd7a:115c:a1e0::/48 dev forkop-tslan proto $route_proto scope 0 metric 1024 pref medium" ;;
+        esac
+        [ "$rows" = "$expected" ] || exit 1
+    done
+    exit 0
+)
+
+check_tailscale_upgrade() {
+    tailscale_upgrade_safe ||
+        fail "Cannot confirm exclusive Tailscale ownership of table 52743 and priority 104. Retry when idle. For shared entries, run the corrected lan.sh prepare-upgrade from a trusted copy over LAN before updating both packages."
+}
+
 upgrade_forkop_with_pinned_xrust() {
     [ "$INSTALL_MODE" = "update" ] && [ -x /usr/bin/forkop ] ||
         fail "Forkop X $FORKOP_BRIDGE_VERSION is required before updating to $FORKOP_RELEASE_TAG"
@@ -2888,6 +3008,7 @@ upgrade_forkop_with_pinned_xrust() {
     msg "Updating Forkop $FORKOP_RELEASE_TAG with Xrust $FORKOP_XRUST_VERSION"
     while :; do
         if ! forkop_component_action_in_progress; then
+            check_tailscale_upgrade
             installed_release="$(installed_forkop_package_version "${FORKOP_BACKEND_PACKAGE:-forkop}" 2>/dev/null)" ||
                 fail "Cannot determine the installed Forkop release for recovery"
             recovery_hook=""
@@ -3375,6 +3496,7 @@ repair_xrust() {
         flash_free="$(df -Pk /usr/bin | tail -n 1 | awk '{print $4}')"
         [ "$flash_free" -ge "$((target_payload + 256))" ] 2>/dev/null ||
             fail "Not enough flash to replace Xrust and keep rollback space"
+        check_tailscale_upgrade
         acquire_xrust_repair_quiesce ||
             fail "Another Forkop service action is in progress. Retry the Xrust repair after it finishes."
         [ "$(cat "$REPAIR_XRUST_LOCK/pid" 2>/dev/null)" = "$$" ] ||
@@ -3645,7 +3767,7 @@ download_forkop_packages() {
 # Forkop service is stopped: once it stops, the router can be offline until
 # the new release starts, and a download at that point fails the update.
 # A dry run lists them, nested ones included, without changing anything.
-preinstall_release_dependencies() {
+list_release_dependencies() {
     set -- "$FORKOP_BACKEND_FILE" "$FORKOP_APP_FILE"
     [ -z "$FORKOP_I18N_FILE" ] || set -- "$@" "$FORKOP_I18N_FILE"
     [ -z "$XRUST_PACKAGE_FILE" ] || set -- "$@" "$XRUST_PACKAGE_FILE"
@@ -3656,18 +3778,72 @@ preinstall_release_dependencies() {
         opkg_with_lock_retry install --noaction --force-overwrite --force-downgrade "$@" >"$dependency_check" 2>&1
     fi || {
         # For example a conflict that the update removes later.
-        warn "New Forkop dependencies could not be listed in advance; the package manager installs them during the update"
+        if [ "$INSTALL_MODE" = clean ]; then
+            warn "Cannot calculate dependency space for a fresh Forkop installation" >&2
+            return 1
+        fi
+        warn "New Forkop dependencies could not be listed in advance; their size is excluded and the package manager installs them during the update" >&2
         return 0
     }
     # apk: "(1/2) Installing flock (2.40-r1)"; opkg: "Installing flock (2.40-1) to root..."
-    for dependency in $(sed -n -E 's/^(\([0-9]+\/[0-9]+\) )?Installing ([A-Za-z0-9][A-Za-z0-9._+-]*) \(.*/\2/p' "$dependency_check" | sort -u); do
+    # apk right-aligns the counter for larger transactions, e.g. "( 1/22)".
+    # A successful command can still produce truncated output. Check the
+    # transaction before emitting any names to the preinstallation loop.
+    set -- "$FORKOP_BACKEND_PACKAGE"
+    [ -z "$FORKOP_APP_FILE" ] || set -- "$@" "$FORKOP_APP_PACKAGE"
+    [ -z "$FORKOP_I18N_FILE" ] || set -- "$@" "$FORKOP_I18N_PACKAGE"
+    [ -z "$XRUST_PACKAGE_FILE" ] || set -- "$@" "$FORKOP_CORE_PACKAGE"
+    dependency_rows="$TMP_DIR/release-dependencies.rows"
+    awk -v mode="$INSTALL_MODE" -v apk="$PKG_IS_APK" -v staged="$*" '
+        NF { output = 1 }
+        {
+            sub(/^[ \t]+/, "")
+            if (match($0, /^\( *[0-9]+\/[0-9]+\) /)) {
+                split(substr($0, 2, RLENGTH-3), counter, "/")
+                if (mode == "clean" && (++step != counter[1]+0 || (total && total != counter[2]+0))) exit 1
+                total = counter[2]+0
+                $0 = substr($0, RLENGTH+1)
+            }
+        }
+        /(^|[ \t])Installing([ \t]|$)/ {
+            if ($1 != "Installing" || $2 !~ /^[A-Za-z0-9][A-Za-z0-9._+-]*$/ || $3 !~ /^\([^()]+\)$/) exit 1
+            version = substr($3, 2, length($3)-2)
+            if ($2 in versions && "v" versions[$2] != "v" version) exit 1
+            versions[$2] = version
+        }
+        END {
+            if (!output) exit 1
+            if (mode == "clean") {
+                if (apk && (!total || step != total)) exit 1
+                count = split(staged, packages, " ")
+                for (i=1; i<=count; i++) if (!(packages[i] in versions)) exit 1
+            }
+            for (name in versions) print name, versions[name]
+        }
+    ' "$dependency_check" >"$dependency_rows" || {
+        warn "Incomplete or inconsistent Forkop dependency simulation" >&2
+        return 1
+    }
+    sort -u "$dependency_rows" | while read -r dependency version; do
         case "$dependency" in "$FORKOP_BACKEND_PACKAGE"|"$FORKOP_APP_PACKAGE"|"$FORKOP_I18N_PACKAGE") continue ;; esac
         if [ "$dependency" = "$FORKOP_CORE_PACKAGE" ] && [ -n "$XRUST_PACKAGE_FILE" ]; then
             continue
         fi
+        pkg_is_installed "$dependency" && continue
+        printf '%s %s\n' "$dependency" "$version"
+    done
+}
+
+preinstall_release_dependencies() {
+    dependencies="$TMP_DIR/release-dependencies.list"
+    if [ ! -f "$dependencies" ]; then
+        list_release_dependencies >"$dependencies" || fail "Could not list Forkop dependencies"
+    fi
+    while read -r dependency version; do
         msg "Installing new Forkop dependency before stopping Forkop: $dependency"
         pkg_install_name "$dependency" || fail "Failed to install Forkop dependency $dependency"
-    done
+    done < "$dependencies"
+    rm -f "$dependencies"
 }
 
 install_backend_package() {
@@ -3766,6 +3942,9 @@ main() {
 
     [ "$FORKOP_EDITION" = lite ] || detect_legacy_installation
     detect_install_mode
+    if [ "$INSTALL_MODE" = update ]; then
+        check_tailscale_upgrade
+    fi
     decide_i18n_installation
 
     pkg_list_update || fail "Failed to update package lists"
@@ -3811,6 +3990,7 @@ main() {
             ''|*[!0-9]*) ;;
             *)
                 if [ "$installed_major" -ge 3 ]; then
+                    check_tailscale_upgrade
                     FORKOP_MIRROR_BASE_URL="$MIRROR_BASE_URL" /usr/bin/forkop \
                         component_action forkop install "$FORKOP_RELEASE_TAG" ||
                         fail "Forkop rollback failed"

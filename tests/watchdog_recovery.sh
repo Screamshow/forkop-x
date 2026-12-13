@@ -10,6 +10,7 @@ trap 'rm -rf "$WORK"' EXIT
     cat <<'UC'
 const GRACE_SECONDS = 0, FAILURE_SECONDS = 2, INTERVAL_SECONDS = 1, UPDATE_CHECK_INTERVAL_SECONDS = 60;
 const BIN_PATH = "forkop";
+const RULESET_GUARD = "ruleset-guard";
 const CONFIG_NAME = "forkop";
 const TRANSPORT_UC = "proxy_transport.uc", TRANSPORT_UPGRADE_LOCK = "upgrade", TRANSPORT_RETRY_SECONDS = 2;
 let uci = { reload: () => true };
@@ -136,11 +137,19 @@ const TRANSITION_RECOVERY_FILE = work + "/journal";
 const DNS_FAILOVER_STATE_FILE = work + "/dns-state";
 const STATE_UC = "state", SINGBOX_UC = "xrust", UI_UC = "ui";
 const WATCHDOG_READY_FILE = work + "/ready", RELOAD_STOPPED_FILE = work + "/stopped";
+const RULESET_GUARD = work + "/ruleset-guard";
+const NFT_TABLE_NAME = "forkop";
+let guard_chain = false;
+function command_success_from_args(args) {
+    assert(join(" ", args) == "nft list chain inet forkop guard_forward");
+    return guard_chain;
+}
 const RELOAD_LOCK_DIR = work + "/lock", CONFIG_NAME = "forkop";
 let backup = work + "/old-config", section_txn = SECTION_CACHE_DIR + ".reload.42";
 let reload_core_transaction = { path: "live", previous_path: "old", published: false };
 let list_change_rollback_dir = "snapshot", nft_candidate_batch_file = "batch";
 let calls = [], guarded = true, ambiguous = false, kind = "absent", dns_status = 0;
+function start_sing_box_and_wait() { push(calls, "retry-guarded-core"); return 0; }
 function owner_pid() { return fs.readlink("/proc/self"); }
 function transition_guard_present() { return guarded; }
 function remove_file(path) { if (path) fs.unlink(path); }
@@ -171,8 +180,9 @@ function restore_reload_workers(path) {
 }
 function discard_singbox_config_stage(path) { push(calls, "discard-stage"); }
 function discard_reload_config_backup(path) { push(calls, "discard-backup"); }
-function stop_main(allow_conflict) {
+function stop_main(allow_conflict, keep_guard) {
     assert(allow_conflict == false, "automatic recovery allowed stopping an unowned process");
+    assert(!!keep_guard == guard_chain, "failed cold startup removed interception");
     push(calls, "stop-owned-runtime");
     guarded = false;
     fs.unlink(WATCHDOG_READY_FILE);
@@ -220,6 +230,19 @@ dns_status = 7;
 fs.writefile(WATCHDOG_READY_FILE, "1\n");
 assert(watchdog_recover() == 7, "dnsmasq failure was lost");
 assert(index(calls, "clean") < 0 && fs.stat(WATCHDOG_READY_FILE) != null, "failed restore was marked clean or stopped retrying");
+
+calls = [];
+guard_chain = true;
+assert(cleanup_failed_runtime() == 1 && !length(calls), "installed guard removed without its marker");
+assert(cleanup_failed_runtime(true) == 1 && join(",", calls) == "stop-owned-runtime,restore-dnsmasq",
+    "failed start retained a partial core that would suppress the next WAN retry");
+assert(fs.stat(WATCHDOG_READY_FILE) == null && guard_chain);
+calls = [];
+fs.writefile(WATCHDOG_READY_FILE, "1\n");
+guard_chain = false;
+fs.writefile(RULESET_GUARD, "{}");
+assert(watchdog_recover() == 0 && join(",", calls) == "acquire-runtime-dir-lock,retry-guarded-core,release",
+    "SRS outage removed interception");
 
 calls = [];
 kind = "ambiguous";

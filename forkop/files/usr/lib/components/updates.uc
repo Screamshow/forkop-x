@@ -22,6 +22,7 @@ const TMP_SUBSCRIPTION_FOLDER = getenv("TMP_SUBSCRIPTION_FOLDER") || TMP_XRUST_F
 const RUNTIME_STATE_DIR = getenv("FORKOP_RUNTIME_STATE_DIR") || "/var/run/forkop";
 const PERSISTENT_LIST_CACHE_DIR = getenv("FORKOP_PERSISTENT_LIST_CACHE_DIR") || "/etc/forkop/list-cache";
 const PERSISTENT_RULESET_CACHE_DIR = getenv("FORKOP_RULESET_CACHE_DIR") || "/etc/forkop/ruleset-cache";
+const RULESET_GUARD = (getenv("FORKOP_RULESET_RUNTIME_CACHE_DIR") || "/tmp/xrust/ruleset-cache") + "/guard.json";
 const PERSISTENT_LIST_CACHE_MANIFEST = getenv("FORKOP_PERSISTENT_LIST_CACHE_MANIFEST") || PERSISTENT_LIST_CACHE_DIR + "/manifest.json";
 const PERSISTENT_LIST_CACHE_FORMAT = getenv("FORKOP_PERSISTENT_LIST_CACHE_FORMAT") || "2";
 const LEGACY_PERSISTENT_LIST_CACHE_FORMAT = "1";
@@ -699,8 +700,11 @@ function list_generation_validation(root, expected_signature, allow_legacy) {
         return { valid: false, reason: "generation signature is stale for the current list configuration", key: "signature" };
     if (type(manifest.files) != "array")
         return { valid: false, reason: "generation file list is invalid", key: "files" };
-    if (length(manifest.files) == 0 && length(list_preflight_entries(uci_sections("section"))) > 0)
-        return { valid: false, reason: "empty generation cannot satisfy required list sources", key: "empty-sources" };
+    // The configuration signature alone cannot prove the manifest still
+    // contains every source required to rebuild the nft projection.
+    let required_sources = {};
+    for (let source in list_preflight_entries(uci_sections("section")))
+        required_sources[source.url] = source.format;
     let names = {};
     let sources = 0;
     let rulesets = 0;
@@ -715,9 +719,16 @@ function list_generation_validation(root, expected_signature, allow_legacy) {
         if (!checked.valid)
             return checked;
         bytes += checked.bytes;
-        if (as_string(entry.kind) == "source") sources++;
+        if (as_string(entry.kind) == "source") {
+            if (required_sources[entry.url] == null || required_sources[entry.url] != entry.source_format)
+                return { valid: false, reason: "generation source identity mismatch", key: "source-identity-" + name };
+            delete required_sources[entry.url];
+            sources++;
+        }
         if (as_string(entry.kind) == "ruleset") rulesets++;
     }
+    if (length(keys(required_sources)))
+        return { valid: false, reason: "generation lacks required list sources", key: "missing-sources" };
     if (migrate_signature) {
         // Keep the old digest for older readers. Only record the narrower
         // identity after the exact old configuration and all files matched.
@@ -2845,11 +2856,13 @@ function download_to_file_once(url, filepath, proxy_address, resolve) {
 }
 
 function download_to_file_with_bootstrap(url, filepath, proxy_address) {
-    let status = download_to_file_once(url, filepath, proxy_address, null);
+    let recovery = as_string(proxy_address) == "" && fs.stat(RULESET_GUARD) != null
+        ? bootstrap_dns.resolve_url(url, bootstrap_dns.configured()) : null;
+    let status = download_to_file_once(url, filepath, proxy_address, recovery);
     // A configured proxy owns destination DNS. Do not bypass it with a direct
     // Bootstrap connection; the direct path uses this fallback only on curl's
     // explicit name-resolution failure code.
-    if (status == 6 && as_string(proxy_address) == "") {
+    if (status == 6 && as_string(proxy_address) == "" && recovery == null) {
         let resolved = bootstrap_dns.resolve_url(url, bootstrap_dns.configured());
         if (resolved != null) {
             log_message("Retrying remote list download with Bootstrap DNS", "info");
@@ -2969,6 +2982,8 @@ function cached_list_change_sources() {
     return sources;
 }
 
+let defer_remote_projections = false;
+
 function prepare_list_downloads(sections, proxy_address, reuse_sources) {
     list_download_cache = {};
     list_download_metadata = [];
@@ -2984,6 +2999,8 @@ function prepare_list_downloads(sections, proxy_address, reuse_sources) {
     let cached = reuse_sources ? cached_list_change_sources() : {};
     let network_ready = !reuse_sources;
     for (let entry in list_preflight_entries(sections)) {
+        if (defer_remote_projections && entry.format != "plain")
+            continue;
         list_download_sequence++;
         let path = list_download_staging_dir + "/source-" + as_string(list_download_sequence);
         let source = object_or_empty(cached[entry.url]);
@@ -3341,6 +3358,8 @@ function import_rule_sets_with_subnets_from_rule(section, settings) {
                 ok = false;
         }
         else if (match(reference, /^https?:\/\//) != null) {
+            if (defer_remote_projections)
+                continue;
             let format = extension == "json" ? "source" : (extension == "srs" ? "binary" : xrust_rulesets_module().remote_format(reference));
             if (!import_custom_ruleset_subnets_from_remote(reference, format, section, "Rule set " + reference, settings))
                 ok = false;
@@ -3471,6 +3490,8 @@ function import_subnets_from_remote_subnet_lists(section, settings) {
         log_message("Importing subnets from " + safe_remote_source_identity(url, section_name(section)), "info");
         let extension = xrust_rulesets_module().file_extension(url);
         log_message("Detected file extension: '" + extension + "'", "debug");
+        if (defer_remote_projections && (extension == "json" || extension == "srs"))
+            continue;
         if (extension == "json") {
             log_message("Import subnets from a remote JSON list", "info");
             if (!import_subnets_from_remote_json_file(url, section, settings))
@@ -3689,6 +3710,28 @@ function apply_persistent_list_cache(allow_local_only) {
     list_download_cache_only = false;
     list_download_cache = {};
     list_download_metadata = [];
+    return ok;
+}
+
+// Cold-only fallback. Collect all other sources under the usual validation
+// and proxy policy. Never publish this subset as a complete list generation.
+// The lifecycle keeps affected ports in Xrust until a full transaction ACKs.
+function prepare_guarded_list_nft() {
+    let sections = uci_sections("section");
+    let settings = uci_settings();
+    if (!getenv("FORKOP_PREPARED_LIST_NFT_FILE") ||
+        !length(filter(list_preflight_entries(sections), entry => entry.format != "plain")))
+        return false;
+    defer_remote_projections = true;
+    let ok = prepare_list_downloads(sections, service_proxy_address(settings, "lists"), true) &&
+        begin_list_nft_candidate();
+    list_download_cache_only = true;
+    let stage = ok ? prepare_materialized_lists(sections, settings) : false;
+    ok = stage != false && publish_materialized_lists(stage) && publish_prepared_list_nft();
+    if (stage != false)
+        command_success_from_args([ "rm", "-rf", stage ]);
+    discard_list_nft_candidate();
+    cleanup_list_downloads();
     return ok;
 }
 
@@ -4241,6 +4284,10 @@ function subscription_update_common_locked(force, target_section, target_source_
         return true;
     if (!uci_core.reload(CONFIG_NAME))
         return subscription_apply_failure("config_read_failed", "previous");
+    if (fs.stat(RULESET_GUARD) != null) {
+        log_message("Subscription cache refreshed; guarded rules require a full nft and Xrust reload", "info");
+        return mark_pending_reload("subscription_ruleset_recovery");
+    }
     let xrust_config_path = file_first_line_value(xrust.APPLIED_CONFIG_PATH_FILE);
     if (xrust_config_path == "" || xrust_config_path != option(uci_settings(), "config_path", "")) {
         log_message("Subscription cache refreshed; queued a full reload for the changed Xrust configuration path", "info");
@@ -4560,6 +4607,8 @@ else if (mode == "apply-list-cache")
     exit(with_file_lock(LIST_CACHE_LOCK_FILE, () => apply_persistent_list_cache(ARGV[1] == "local-only")) ? 0 : 1);
 else if (mode == "prepare-cached-list-nft")
     exit(with_file_lock(LIST_CACHE_LOCK_FILE, prepare_cached_list_nft) ? 0 : 1);
+else if (mode == "prepare-guarded-list-nft")
+    exit(prepare_guarded_list_nft() ? 0 : 1);
 else if (mode == "apply-prepared-list-nft")
     exit(apply_prepared_list_nft(ARGV[1]) ? 0 : 1);
 else if (mode == "invalidate-list-cache")

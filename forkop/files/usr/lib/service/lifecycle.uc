@@ -107,6 +107,10 @@ const PRIORITY_UC = LIB_DIR + "/xrust/priority.uc";
 const DNS_FAILOVER_UC = LIB_DIR + "/xrust/dns_failover.uc";
 const SUBSCRIPTION_CACHE_UC = LIB_DIR + "/subscription/cache.uc";
 const RULESET_CACHE_UC = LIB_DIR + "/xrust/ruleset_cache.uc";
+const RULESET_GUARD = (getenv("FORKOP_RULESET_RUNTIME_CACHE_DIR") || "/tmp/xrust/ruleset-cache") + "/guard.json";
+const COLD_LIST_NFT = RUNTIME_STATE_DIR + "/cold-lists.nft";
+let projection_pending = false;
+let cold_ruleset_guard = "";
 const UPDATES_UC = LIB_DIR + "/components/updates.uc";
 const STATE_UC = LIB_DIR + "/service/state.uc";
 const RELOAD_UC = LIB_DIR + "/service/reload.uc";
@@ -278,6 +282,7 @@ function lifecycle_env() {
         FORKOP_PENDING_RELOAD_FILE: PENDING_RELOAD_FILE,
         FORKOP_RELOAD_LOCK_DIR: RELOAD_LOCK_DIR,
         FORKOP_NFT_BATCH_FILE: nft_candidate_batch_file,
+        FORKOP_RULESET_GUARD_FILE: cold_ruleset_guard,
         FORKOP_NFT_CANDIDATE_FAIL_PHASE: getenv("FORKOP_NFT_CANDIDATE_FAIL_PHASE") || "",
         FORKOP_SINGBOX_CONFIG_FAIL_PHASE: getenv("FORKOP_SINGBOX_CONFIG_FAIL_PHASE") || "",
         // Test-only bounded readiness fault injection is forwarded to the
@@ -781,10 +786,12 @@ function applied_xrust_config_path(fallback) {
 
 function singbox_init_config(list_materialization_prepared) {
     let result = command_capture(command_env({
+        FORKOP_RULESET_COLD_START: "1",
+        FORKOP_RULESET_PROJECTION_PENDING: projection_pending ? "1" : "0",
         FORKOP_LIST_MATERIALIZATION_PREPARED: list_materialization_prepared ? "1" : "0"
     }) + " " + module_command(SINGBOX_UC, [
         "init-config",
-        as_string(nft_populate_enabled),
+        "0",
         subscription_caches_prepared,
         subscription_runtime_no_refresh,
         subscription_deferred_sections
@@ -940,6 +947,16 @@ function start_phase_failed(phase, status) {
     return status;
 }
 
+// A missing SRS can be independent of the projected list cache. Cover its
+// scope before network preparation and until the final atomic replacement.
+function guard_cold_lists() {
+    if (!nft_candidate_begin())
+        return 1;
+    let guarded = module_status(NFT_UC, [ "guard-cold-lists", NFT_TABLE_NAME ]);
+    nft_candidate_finish(false);
+    return guarded;
+}
+
 // The reload lock owns this preparation runtime. It is the same procd service
 // as the final runtime, and cannot authorize a second or foreign process.
 function prepare_lists_for_cold_start() {
@@ -976,11 +993,19 @@ function prepare_lists_for_cold_start() {
                 "wait-managed-sing-box-config-listeners", config_path, "15"
             ]);
     }
-    if (status == 0)
-        status = module_status_with_env(UPDATES_UC, [ "list-update" ], {
-            FORKOP_LIST_UPDATE_PREPARE_ONLY: "1",
-            FORKOP_MANUAL_RESTART_LOCK_HELD: "1"
-        });
+    // Install capture before waiting for a missing remote projection's
+    // network retries. Keep any bootstrap proxy for other required sources.
+    if (status == 0) {
+        remove_file(COLD_LIST_NFT);
+        projection_pending = module_status_with_env(UPDATES_UC, [ "prepare-guarded-list-nft" ], {
+            FORKOP_PREPARED_LIST_NFT_FILE: COLD_LIST_NFT
+        }) == 0 && fs.stat(COLD_LIST_NFT)?.type == "file";
+        if (!projection_pending)
+            status = module_status_with_env(UPDATES_UC, [ "list-update" ], {
+                FORKOP_LIST_UPDATE_PREPARE_ONLY: "1",
+                FORKOP_MANUAL_RESTART_LOCK_HELD: "1"
+            });
+    }
     if (managed) {
         let stopped = module_status(STATE_UC, [ "stop-managed-sing-box-runtime", "15" ]);
         if (stopped != 0)
@@ -1019,6 +1044,9 @@ function start_main() {
     if (status != 0)
         return start_phase_failed("runtime-dirs", status);
 
+    status = guard_cold_lists();
+    if (status != 0)
+        return start_phase_failed("cold-list-guard", status);
     module_success(STATE_UC, [ "sync-time-if-needed" ]);
 
     if (!acquire_start_subscription_update_lock())
@@ -1036,7 +1064,7 @@ function start_main() {
     if (has_list_sources && !module_success(UPDATES_UC, [ "restore-list-cache" ])) {
         log_message("No valid list cache is available; downloading the configured lists before starting", "info");
         status = prepare_lists_for_cold_start();
-        if (status != 0 || !module_success(UPDATES_UC, [ "runtime-list-cache-active" ])) {
+        if (status != 0 || (!projection_pending && !module_success(UPDATES_UC, [ "runtime-list-cache-active" ]))) {
             // Missing downloaded data is retryable once the connection or
             // list source becomes available. Discard stale config failures.
             permanent_start_failure = false;
@@ -1044,14 +1072,6 @@ function start_main() {
             log_message("Configured lists could not be downloaded; Forkop was not started. Check the list source and download connection", "fatal");
             return start_phase_failed("list-download", status == 0 ? 1 : status);
         }
-    }
-
-    if (!nft_candidate_begin())
-        return start_phase_failed("nft-candidate-begin", 1);
-    status = nft_rebuild_runtime();
-    if (status != 0) {
-        nft_candidate_finish(false);
-        return start_phase_failed("nft-rebuild", status);
     }
 
     status = module_status(SINGBOX_UC, [ "configure-service" ]);
@@ -1062,28 +1082,20 @@ function start_main() {
 
     // Downloaded lists require a complete generation. Local-only nft
     // projections can be prepared from the local files even on a clean boot.
-    let materialize_lists = has_list_sources
+    let materialize_lists = projection_pending || (has_list_sources
         ? module_success(UPDATES_UC, [ "runtime-list-cache-active" ]) ||
             module_success(UPDATES_UC, [ "list-cache-valid" ])
-        : module_success(STATE_UC, [ "has-nft-list-update-sources" ]);
-    if (materialize_lists) {
-        status = module_status(UPDATES_UC, [ "apply-list-cache", has_list_sources ? "" : "local-only" ]);
+        : module_success(STATE_UC, [ "has-nft-list-update-sources" ]));
+    if (materialize_lists && !projection_pending) {
+        status = command_capture(command_env({
+            FORKOP_PREPARED_LIST_NFT_FILE: COLD_LIST_NFT
+        }) + " " + module_command(UPDATES_UC, [ "prepare-cached-list-nft" ])).status;
         if (status != 0) {
             nft_candidate_finish(false);
             log_message("Configured list data could not be applied. Aborted.", "fatal");
             return start_phase_failed("active-list-generation", status);
         }
     }
-    status = nft_populate_runtime_sets();
-    if (status != 0) {
-        nft_candidate_finish(false);
-        return start_phase_failed("nft-runtime-sets", status);
-    }
-    if (!nft_candidate_finish(true)) {
-        log_message("Candidate nftables policy could not be applied; the active policy was left unchanged", "fatal");
-        return start_phase_failed("nft-candidate-apply", 1);
-    }
-
     status = singbox_init_config(materialize_lists);
     if (status == runtime_constants.PROVIDER_DNS_UNAVAILABLE) {
         clear_start_failure();
@@ -1095,6 +1107,35 @@ function start_main() {
         permanent_start_failure = true;
         return start_phase_failed("sing-box-config", status);
     }
+
+    // One nft transaction includes both the validated list projection and
+    // the scoped interception for any unavailable Xrust alternatives.
+    let candidate_guard = RULESET_GUARD + ".candidate";
+    let guarded = fs.stat(candidate_guard) != null;
+    if (guarded) {
+        cold_ruleset_guard = candidate_guard;
+        log_message("Remote rule sets unavailable; guarding affected traffic and retrying in background", "warn");
+    }
+    if (!nft_candidate_begin())
+        return start_phase_failed("nft-candidate-begin", 1);
+    status = nft_rebuild_runtime();
+    if (status == 0 && materialize_lists)
+        status = module_status(UPDATES_UC, [ "apply-prepared-list-nft", COLD_LIST_NFT ]);
+    remove_file(COLD_LIST_NFT);
+    if (status == 0)
+        status = nft_populate_runtime_sets();
+    cold_ruleset_guard = "";
+    if (status != 0) {
+        nft_candidate_finish(false);
+        return start_phase_failed("nft-runtime-sets", status);
+    }
+    if (!nft_candidate_finish(true)) {
+        log_message("Candidate nftables policy could not be applied; the active policy was left unchanged", "fatal");
+        return start_phase_failed("nft-candidate-apply", 1);
+    }
+    if (guarded ? !fs.rename(candidate_guard, RULESET_GUARD) :
+        (fs.stat(RULESET_GUARD) != null && !fs.unlink(RULESET_GUARD)))
+        return start_phase_failed("ruleset-guard-publish", 1);
 
     status = refresh_cron();
     if (status != 0)
@@ -1135,6 +1176,19 @@ function refresh_rulesets_after_start() {
 
     if (status != 1)
         log_message("Rule-set cache refresh failed", "warn");
+}
+
+function retry_guarded_rulesets() {
+    let locks = require("core.locks");
+    let lock = RULESET_GUARD + ".retry";
+    if (!locks.acquire(lock, owner_pid()))
+        return;
+    if (fs.stat(RULESET_GUARD) != null && fs.stat(WATCHDOG_READY_FILE) != null &&
+        fs.stat(RELOAD_STOPPED_FILE) == null && !locks.held(RELOAD_LOCK_DIR) &&
+        !module_success(UI_UC, [ "package-upgrade-transition-active" ]) &&
+        trim(module_output(STATE_UC, [ "xrust-watchdog-runtime-kind" ])) == "current")
+        refresh_rulesets_after_start();
+    locks.release(lock);
 }
 
 function start_impl() {
@@ -1192,7 +1246,7 @@ function start_impl() {
     return 0;
 }
 
-function stop_main(allow_process_conflict) {
+function stop_main(allow_process_conflict, keep_guard) {
     let status = 0;
 
     let process_conflict = module_success(STATE_UC, [ "sing-box-process-conflict" ]);
@@ -1218,11 +1272,11 @@ function stop_main(allow_process_conflict) {
     if (!module_success(UPDATES_UC, [ "runtime-list-cache-active" ]))
         command_success_from_args([ "find", TMP_RULESET_FOLDER, "-mindepth", "1", "-maxdepth", "1", "-type", "f", "-delete" ]);
 
-    if (command_success_from_args([ "nft", "list", "table", "inet", NFT_TABLE_NAME ]) &&
+    if (!keep_guard && command_success_from_args([ "nft", "list", "table", "inet", NFT_TABLE_NAME ]) &&
         !command_success_from_args([ "nft", "delete", "table", "inet", NFT_TABLE_NAME ]))
         status = 1;
 
-    if (!module_success(NFT_UC, [ "remove-tproxy-routing", RT_TABLE_NAME, NFT_FAKEIP_MARK ]))
+    if (!keep_guard && !module_success(NFT_UC, [ "remove-tproxy-routing", RT_TABLE_NAME, NFT_FAKEIP_MARK ]))
         status = 1;
 
     let sing_box_status = module_status(STATE_UC, [
@@ -1230,13 +1284,24 @@ function stop_main(allow_process_conflict) {
         getenv("FORKOP_SING_BOX_RELOAD_PID_TIMEOUT") || "15"
     ]);
     status = status || sing_box_status;
-    if (status == 0 && !module_success(NFT_UC, [ "restore-bridge-netfilter" ]))
+    if (!keep_guard && status == 0 && !module_success(NFT_UC, [ "restore-bridge-netfilter" ]))
         status = 1;
 
     return status;
 }
 
-function cleanup_failed_runtime() {
+function cleanup_failed_runtime(failed_start) {
+    // The installed chain remains authoritative even if publishing its
+    // bookkeeping file failed after the nft transaction.
+    if (command_success_from_args([ "nft", "list", "chain", "inet", NFT_TABLE_NAME, "guard_forward" ])) {
+        log_message("Keeping the installed rule-set guard after a runtime failure", "error");
+        // A partially started core would satisfy the duplicate-start and
+        // WAN retry checks even though DNS, workers or reload state failed.
+        // Preserve a live reload's rollback state, but unwind a failed start.
+        if (failed_start && stop_main(false, true) != 2)
+            dnsmasq_restore_fail_safe();
+        return 1;
+    }
     log_message("Cleaning up Forkop runtime after failed start/reload", "info");
 
     let status = stop_main(false);
@@ -1495,8 +1560,12 @@ function watchdog_recover() {
         !module_success(UI_UC, [ "package-upgrade-transition-active" ])) {
         if (transition_guard_present())
             status = recover_guarded_reload();
-        else if (trim(module_output(STATE_UC, [ "xrust-watchdog-runtime-kind" ])) == "absent")
-            status = cleanup_failed_runtime();
+        else if (trim(module_output(STATE_UC, [ "xrust-watchdog-runtime-kind" ])) == "absent") {
+            if (fs.stat(RULESET_GUARD) != null)
+                status = start_sing_box_and_wait();
+            else
+                status = cleanup_failed_runtime();
+        }
 
         // If DNS was still unavailable, allow the watchdog to verify again.
         // A successful cleanup set the stopped state and removed the marker.
@@ -1546,9 +1615,7 @@ function abort_guarded_transition(status, stage_path, backup_path, guard_active)
         return abort_reload(status, false);
     }
 
-    // This is transition protection, not a persistent kill switch. Only after
-    // rollback has failed restore ordinary DNS and direct internet access.
-    log_message("Cross-component transition rollback failed; restoring direct access. Recovery config retained at " + backup_path, "fatal");
+    log_message("Cross-component transition rollback failed. Recovery config retained at " + backup_path, "fatal");
     cleanup_failed_runtime();
     remove_file(RELOAD_STATE_SNAPSHOT_FILE);
     return status == 0 ? 1 : status;
@@ -1644,7 +1711,7 @@ function start() {
     release_start_subscription_update_lock();
 
     if (status != 0) {
-        cleanup_failed_runtime();
+        cleanup_failed_runtime(true);
         if (permanent_start_failure)
             mark_start_failure("sing_box_config");
         return status;
@@ -1662,7 +1729,7 @@ function start() {
     ]);
     if (status != 0) {
         log_message("Startup verification failed after Forkop was started; rolling back DNS changes", "warn");
-        cleanup_failed_runtime();
+        cleanup_failed_runtime(true);
         return status;
     }
 
@@ -1722,6 +1789,10 @@ function stop() {
 }
 
 function restart_runtime_for_reload(reason) {
+    if (fs.stat(RULESET_GUARD) != null && fs.stat(WATCHDOG_READY_FILE) != null) {
+        log_message("Cannot restart an incomplete guarded runtime without removing interception; retrying recovery", "warn");
+        return 1;
+    }
     let status;
     let selector_state = capture_selector_state();
 
@@ -1733,7 +1804,7 @@ function restart_runtime_for_reload(reason) {
 
     status = start_impl();
     if (status != 0) {
-        cleanup_failed_runtime();
+        cleanup_failed_runtime(true);
         return status;
     }
 
@@ -1747,7 +1818,7 @@ function restart_runtime_for_reload(reason) {
     ]);
     if (status != 0) {
         log_message("Reload runtime restart verification failed after Forkop was started; rolling back DNS changes", "fatal");
-        cleanup_failed_runtime();
+        cleanup_failed_runtime(true);
         return status;
     }
 
@@ -2047,6 +2118,14 @@ function reload(reason, cold_restart, backup_rollback) {
     }
 
     let plan = parse_reload_plan(plan_result.output);
+    let guarded = read_json_file(RULESET_GUARD);
+    if (guarded != null && (plan.has_work || reason == "ruleset-cache" || cold_restart)) {
+        plan.has_work = 1;
+        plan.needs_nft_rebuild = 1;
+        plan.needs_sing_box_reload = 1;
+        if (guarded.projection && list_update_sources && !module_success(UPDATES_UC, [ "runtime-list-cache-active" ]))
+            plan.changed_list = 1;
+    }
     // A changed source must first become a complete active generation. Do not
     // publish a freshly rebuilt table without its replacement list data.
     if (reason == "list-source-retry") {
@@ -2355,6 +2434,8 @@ function reload(reason, cold_restart, backup_rollback) {
         finish_reload_section_cache(false);
         if (!module_success(SINGBOX_UC, [ "commit-ruleset-stage", staged_singbox_config ]))
             log_message("Configuration applied, but the remote rule-set schedule could not be saved", "warn");
+        if (guarded != null)
+            remove_file(RULESET_GUARD);
         discard_singbox_config_stage(staged_singbox_config);
         discard_reload_config_backup(staged_singbox_backup);
         finish_list_change_files(false);
@@ -2525,7 +2606,7 @@ function restart() {
 
     status = start_impl();
     if (status != 0) {
-        cleanup_failed_runtime();
+        cleanup_failed_runtime(true);
         return status;
     }
 
@@ -2542,7 +2623,7 @@ function restart() {
     }
 
     log_message("Restart verification failed after Forkop was started; stopping Forkop runtime", "fatal");
-    cleanup_failed_runtime();
+    cleanup_failed_runtime(true);
     return 1;
 }
 
@@ -2718,6 +2799,10 @@ else if (mode == "restore-routing")
     status = restore_routing();
 else if (mode == "watchdog-recover")
     status = watchdog_recover();
+else if (mode == "retry-guarded-rulesets") {
+    retry_guarded_rulesets();
+    status = 0;
+}
 else if (mode == "dns-failover-apply")
     status = dns_failover_apply(ARGV[1] || "");
 else if (mode == "restart")

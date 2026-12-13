@@ -15,7 +15,8 @@ export TEST_WORK="$work" TEST_FORKOP="$work/forkop" TEST_HOOK="$work/boot-hook"
 
 sed -n '/^install_json_helper_path() {/,/^install_json_ucode() {/ { /^install_json_ucode() {/d; p; }' \
     "$ROOT/install.sh" > "$work/functions.sh"
-sed -n '/^forkop_component_action_in_progress() {/,/^}/p; /^upgrade_forkop_with_pinned_xrust() {/,/^}/p' \
+sed -n '/^forkop_component_action_in_progress() {/,/^}/p; /^tailscale_upgrade_safe() (/,/^)/p;
+    /^check_tailscale_upgrade() {/,/^}/p; /^upgrade_forkop_with_pinned_xrust() {/,/^}/p' \
     "$ROOT/install.sh" | sed 's@/usr/bin/forkop@${TEST_FORKOP}@g; s@/etc/rc.d/S98forkop-upgrade-recovery@${TEST_HOOK}@g' >> "$work/functions.sh"
 . "$work/functions.sh"
 

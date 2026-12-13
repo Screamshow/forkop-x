@@ -24,6 +24,8 @@ const LIST_FILES = {
     update_reload: getenv("FORKOP_LIST_UPDATE_RELOAD_FILE") || RUN + "/list-update.reload",
     list_manifest: getenv("FORKOP_PERSISTENT_LIST_CACHE_MANIFEST") || PERSISTENT + "/manifest.json",
     ruleset_manifest: getenv("FORKOP_RULESET_CACHE_MANIFEST") || RULESETS + "/manifest.json",
+    ruleset_applied: RULESETS + "/applied.json",
+    ruleset_guard: RULESETS_RUNTIME + "/guard.json",
     ruleset_runtime_manifest: getenv("FORKOP_RULESET_RUNTIME_MANIFEST") || "/var/run/forkop/ruleset-cache-runtime.json"
 };
 const RULESET_DIRECTORIES = { rulesets: RULESETS, rulesets_runtime: RULESETS_RUNTIME };

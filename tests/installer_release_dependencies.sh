@@ -10,9 +10,9 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 
-APK_DRY_RUN='(1/3) Installing flock (2.40.2-r1)
-(2/3) Installing libsmartcols1 (2.40.2-r1)
-(3/3) Upgrading forkop (2.3.7-r1 -> 2.4.4-r1)
+APK_DRY_RUN='( 1/12) Installing flock (2.40.2-r1)
+(10/12) Installing libsmartcols1 (2.40.2-r1)
+(12/12) Upgrading forkop (2.3.7-r1 -> 2.4.4-r1)
 OK: 0 MiB in 0 packages'
 OPKG_DRY_RUN='Upgrading forkop on root from 2.3.7 to 2.4.4...
 Installing flock (2.40.2-1) to root...
@@ -25,10 +25,12 @@ msg() { :; }
 warn() { printf '%s\n' "$*" >>"$work/warnings"; }
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 TMP_DIR="$work"
+INSTALL_MODE=update
 FORKOP_BACKEND_FILE="$work/forkop.pkg"
 FORKOP_APP_FILE="$work/luci-app-forkop.pkg"
 FORKOP_I18N_FILE="$work/luci-i18n-forkop-ru.pkg"
 pkg_install_name() { printf '%s\n' "$1" >>"$work/installed"; }
+pkg_is_installed() { return 1; }
 
 PKG_IS_APK=1
 apk() {
@@ -88,10 +90,12 @@ function extract(start_text) {
 let apk = ARGV[1] == "apk";
 let output = apk ? ARGV[2] : ARGV[3];
 let code = "let last_logged_output = \"\", installed = [], dry_run_ok = true, dry_run = \"\";\n" +
+    "let constants = { FORKOP_PACKAGE: \"forkop\", FORKOP_LUCI_PACKAGE: \"luci-app-forkop\", FORKOP_I18N_PACKAGE: \"luci-i18n-forkop-ru\", XRUST_PACKAGE: \"rust-x\" };\n" +
     "function is_apk() { return " + (apk ? "true" : "false") + "; }\n" +
     "function as_string(v) { return v == null ? \"\" : \"\" + v; }\n" +
     "function command_from_args(args) { return join(\" \", args); }\n" +
     "function updates_log(m, l) {}\n" +
+    "function pkg_is_installed(name) { return false; }\n" +
     "function pkg_install_name_command(name) { return \"install \" + name; }\n" +
     "function run_logged(d, command) {\n" +
     "  if (index(command, \"install \") == 0) { push(installed, substr(command, 8)); return true; }\n" +
@@ -101,11 +105,11 @@ let code = "let last_logged_output = \"\", installed = [], dry_run_ok = true, dr
     extract("function array_has(") + "\n" +
     extract("function release_dependencies_to_preinstall(") + "\n" +
     extract("function preinstall_release_dependencies(") + "\n" +
-    "assert(preinstall_release_dependencies([ \"/p/forkop\", \"/p/app\", \"\" ]), \"preinstall succeeds\");\n" +
+    "assert(preinstall_release_dependencies(release_dependencies_to_preinstall([ \"/p/forkop\", \"/p/app\", \"\" ])), \"preinstall succeeds\");\n" +
     "assert(index(dry_run, \"/p/app </dev/null\") > 0, \"dry run did not include every release file: \" + dry_run);\n" +
     "assert(join(\",\", installed) == " + (apk ? "\"flock,libsmartcols1\"" : "\"flock\"") + ", \"installed: \" + join(\",\", installed));\n" +
     "installed = []; dry_run_ok = false;\n" +
-    "assert(preinstall_release_dependencies([ \"/p/forkop\" ]), \"failed dry run keeps the update going\");\n" +
+    "assert(release_dependencies_to_preinstall([ \"/p/forkop\" ]) == null, \"unresolved dry run did not fail\");\n" +
     "assert(length(installed) == 0, \"failed dry run installed packages\");\n";
 let path = "/tmp/forkop-release-dependencies." + fs.readlink("/proc/self") + ".uc";
 fs.writefile(path, code);
@@ -116,13 +120,16 @@ exit(status);
 done
 awk '
   /^function install_forkop\(/ { in_fn = 1 }
-  in_fn && /forkop_package_preflight_space\(/ && !flash { flash = NR; next }
-  in_fn && /forkop_package_preflight_space\(/ { recheck = NR }
+  in_fn && /release_dependencies_to_preinstall\(dependency_files\)/ { list = NR }
+  in_fn && /if \(dependencies == null\)/ { reject = NR }
+  in_fn && /release_dependency_kib\(dependencies\)/ { measure = NR }
+  in_fn && /forkop_package_preflight_space\(preflight, rollback_packages, dependency_kib\)/ { flash = NR }
+  in_fn && /forkop_package_preflight_space\(preflight, rollback_packages\)/ { recheck = NR }
   in_fn && /preinstall_release_dependencies/ && !pre { pre = NR }
   in_fn && /pkg_install_files_command\(dependency_files, true\)/ { offline = NR }
   in_fn && /prepare_forkop_runtime_for_package_upgrade/ && !stop { stop = NR }
   in_fn && /^}/ { exit }
-  END { exit !(flash && pre > flash && offline > pre && recheck > offline && stop > recheck) }
+  END { exit !(list && reject > list && measure > reject && flash > measure && pre > flash && offline > pre && recheck > offline && stop > recheck) }
 ' "$ACTION" || fail 'LuCI update must check space and offline APK readiness before stopping Forkop'
 
 awk '

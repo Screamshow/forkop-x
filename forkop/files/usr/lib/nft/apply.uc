@@ -16,6 +16,10 @@ const CONFIG_NAME = getenv("FORKOP_CONFIG_NAME") || "forkop";
 const DNS_SOURCE_SET = "forkop_dns_sources";
 const DNS_SOURCE6_SET = "forkop_dns_sources6";
 const NFT_BATCH_FILE = getenv("FORKOP_NFT_BATCH_FILE") || "";
+const RULESET_GUARD_FILE = getenv("FORKOP_RULESET_GUARD_FILE") || "";
+const RULESET_GUARD = RULESET_GUARD_FILE ? common.read_json_file(RULESET_GUARD_FILE) : null;
+if (RULESET_GUARD_FILE && type(RULESET_GUARD?.sections) != "object")
+    exit(1);
 // Test-only candidate failure injection. Empty in production.
 const NFT_CANDIDATE_FAIL_PHASE = getenv("FORKOP_NFT_CANDIDATE_FAIL_PHASE") || "";
 const NFT_TRANSITION_GUARD_CHAIN = "forkop_transition_guard";
@@ -418,6 +422,7 @@ function section_priority_sets(section) {
         subnets6: prefix + "_subnets6",
         ports: prefix + "_ports",
         ruleset_core_ports: prefix + "_ruleset_core_ports",
+        guarded_ports: prefix + "_guarded_ports",
         ip_ports: prefix + "_ip_ports",
         ip6_ports: prefix + "_ip6_ports",
         udp_ip_ports: prefix + "_udp_ip_ports",
@@ -433,10 +438,15 @@ function section_priority_sets(section) {
     };
 }
 
+let cold_list_scopes = null;
+
 function section_priority_plan(section) {
-    let plan = policy.section_priority_inputs(section);
-    if (plan != null)
+    let guarded = (cold_list_scopes ?? RULESET_GUARD?.sections)?.[section[".name"]];
+    let plan = policy.section_priority_inputs(section, null, guarded);
+    if (plan != null) {
         plan.sets = section_priority_sets(section);
+        plan.guarded = guarded || (RULESET_GUARD?.projection && plan.projected);
+    }
     return plan;
 }
 
@@ -462,10 +472,13 @@ function nft_create_priority_sets(table, plan) {
         if (pair[0] && (!pair[3](table, pair[1]) || !pair[4](table, pair[2])))
             return false;
     return (!plan.port_only || nft_create_inet_service_set(table, sets.ports)) &&
+        (!plan.guarded || nft_create_inet_service_set(table, sets.guarded_ports)) &&
         (!plan.projected || nft_create_inet_service_set(table, sets.ruleset_core_ports));
 }
 
 function nft_priority_verdict_args(priority_action, mark) {
+    if (priority_action == "drop")
+        return [ "counter", "drop" ];
     if (priority_action == "bypass")
         return [ "counter", "accept" ];
     return [ "meta", "l4proto", "{ tcp, udp }", "meta", "mark", "set", mark, "counter", "accept" ];
@@ -531,7 +544,8 @@ function nft_add_section_priority_rules(table, section, localv4_set, localv6_set
         return true;
     if (!nft_create_priority_sets(table, plan))
         return false;
-    if (!nft_add_fully_routed_priority_rules(table, plan, localv4_set, localv6_set, mark,
+    if ((!cold_list_scopes || plan.action == "bypass") &&
+        !nft_add_fully_routed_priority_rules(table, plan, localv4_set, localv6_set, mark,
         default_arg(fakeip_range, "198.18.0.0/15"), default_arg(fakeip6_range, "2001:2::/112")))
         return false;
 
@@ -539,6 +553,10 @@ function nft_add_section_priority_rules(table, section, localv4_set, localv6_set
     // Keep fallback capture ahead of lower-priority nft rules. Chain and
     // protocol order in each group matches the existing priority behavior.
     let matches = [
+        // Only LAN clients. Earlier bypass verdicts, router management,
+        // local destinations and the router's own downloads stay outside.
+        { enabled: plan.guarded, set4: sets.guarded_ports, set6: sets.guarded_ports, kind: "ports",
+            protocols: [ "tcp", "udp" ], action: cold_list_scopes ? "drop" : "capture", clients_only: true },
         { enabled: plan.projected, set4: sets.ruleset_core_ports, set6: sets.ruleset_core_ports, kind: "ports",
             protocols: [ "tcp", "udp" ], action: "capture" },
         { enabled: plan.plain, set4: sets.subnets, set6: sets.subnets6, kind: "ips", protocols: [ "" ] },
@@ -548,8 +566,11 @@ function nft_add_section_priority_rules(table, section, localv4_set, localv6_set
         { enabled: plan.port_only, set4: sets.ports, set6: sets.ports, kind: "ports", protocols: [ "tcp", "udp" ] }
     ];
     for (let entry in matches) {
-        if (!entry.enabled) continue;
+        if (!entry.enabled || (cold_list_scopes && !entry.clients_only &&
+            (entry.action == "capture" || plan.action != "bypass"))) continue;
         for (let chain in [ "priority_rules", "priority_output_rules" ]) {
+            if ((cold_list_scopes || entry.clients_only) && chain != "priority_rules")
+                continue;
             let chain_mark = chain == "priority_rules" ? mark : ROUTER_MARK;
             for (let protocol in entry.protocols) {
                 let args4 = nft_priority_destination_match(4, entry.set4, entry.kind, protocol);
@@ -612,6 +633,16 @@ function mark_union_hex(first, second) {
     return sprintf("0x%08x", left | right);
 }
 
+function nft_add_client_interfaces(table, interface_set, source_interfaces) {
+    for (let interface in whitespace_values(source_interfaces))
+        if (!nft_add_set_elements(table, interface_set, interface))
+            return false;
+    // Native Rust X exit clients use the same classifiers as LAN clients.
+    return constants.FORKOP_LITE || !fs.stat('/etc/forkop-tailscale/enabled') ||
+        !fs.stat('/etc/forkop-tailscale/exit-enabled') || fs.stat(xrust.PATH) == null ||
+        nft_add_set_elements(table, interface_set, 'forkop-tslan');
+}
+
 function nft_create_runtime_base(table, localv4_set, common_set, port_set, ip_port_set, interface_set, source_interfaces, fakeip_mark, outbound_mark, fakeip_range, tproxy_port, exclude_ntp, localv6_set, common6_set, ip_port6_set, fakeip6_range, tproxy6_address) {
     localv6_set = default_arg(localv6_set, "localv6");
     common6_set = default_arg(common6_set, "forkop_subnets6");
@@ -637,15 +668,7 @@ function nft_create_runtime_base(table, localv4_set, common_set, port_set, ip_po
         !nft_create_ifname_set(table, interface_set))
         return false;
 
-    for (let interface in whitespace_values(source_interfaces))
-        if (!nft_add_set_elements(table, interface_set, interface))
-            return false;
-
-    // Native Rust X exit clients use the same classifiers as LAN clients.
-    // Rebuild membership with each nft candidate; never persist it in UCI.
-    if (!constants.FORKOP_LITE && fs.stat('/etc/forkop-tailscale/enabled') && fs.stat('/etc/forkop-tailscale/exit-enabled') &&
-        fs.stat(xrust.PATH) != null &&
-        !nft_add_set_elements(table, interface_set, 'forkop-tslan'))
+    if (!nft_add_client_interfaces(table, interface_set, source_interfaces))
         return false;
 
     if (!nft_create_chain(table, "dns_redirect", "{ type nat hook prerouting priority -101; policy accept; }") ||
@@ -654,6 +677,15 @@ function nft_create_runtime_base(table, localv4_set, common_set, port_set, ip_po
         !nft_create_chain(table, service_bypass.CHAIN, "") ||
         !nft_create_priority_chains(table) ||
         !nft_create_chain(table, "proxy", "{ type filter hook prerouting priority -100; policy accept; }"))
+        return false;
+
+    // A netifd restart can remove policy routes while nft is still marking
+    // packets. Never forward a marked client packet over the ordinary WAN.
+    if (RULESET_GUARD != null &&
+        (!nft_create_chain(table, "guard_forward", "{ type filter hook forward priority -2; policy accept; }") ||
+         !nft_add_rule(table, "guard_forward", [ "iifname", "@" + as_string(interface_set),
+            "meta", "mark", "&", fakeip_mark, "!=", "0", "counter", "drop" ]) ||
+         !nft_add_rule(table, "mangle", [ "fib", "daddr", "type", "local", "return" ])))
         return false;
 
     if (!nft_add_rule(table, "dns_redirect", [ "iifname", "@" + as_string(interface_set), "ip", "saddr", "@" + DNS_SOURCE_SET, "tcp", "dport", "53", "counter", "redirect", "to", ":" + as_string(runtime_constants.SOURCE_DNS_INBOUND_PORT) ]) ||
@@ -1688,6 +1720,8 @@ function nft_populate_runtime_set_for_section(section, deferred_sections, table,
     if (deferred_sections[as_string(section[".name"])])
         return true;
 
+    if (plan.guarded && !nft_add_set_elements(table, sets.guarded_ports, plan.ports || "1-65535"))
+        return false;
     if (plan.fully && !nft_add_section_fully_routed_sources(section, sets, table, 5000))
         return false;
     if (!nft_add_inline_ip_cidr_matchers(plan.ip_values, plan.ports, table, sets.subnets, sets.ip_ports, 5000, sets.subnets6, sets.ip6_ports))
@@ -1852,9 +1886,62 @@ function nft_populate_runtime_sets_from_uci(populate_enabled, deferred_section_n
     return nft_populate_runtime_sets_from_sections(uci_sections("section"), populate_enabled, deferred_section_names, table, common_set, port_set, ip_port_set, interface_set, localv4_set, mark, common6_set, ip_port6_set, localv6_set);
 }
 
+// Before any proxy bootstrap the core is unavailable. Use only a forward
+// hook, preserving static bypass priority, LAN exclusions and router DNS.
+// Never replace a policy from a previous attempt or expose a partial batch.
+function nft_guard_cold_lists(table, sections, settings) {
+    if (!NFT_BATCH_FILE)
+        return false;
+    if (nft_table_present(table))
+        return true;
+    cold_list_scopes = {};
+    let selected = [];
+    for (let section in sections) {
+        if (!bool_option(section, "enabled", true) || option(section, "action") == "dns")
+            continue;
+        let remote = length(connections.community_lists(section)) > 0;
+        for (let refs in [ connections.rule_sets(section), connections.rule_sets_with_subnets(section) ])
+            for (let ref in refs)
+                if (substr(ref, 0, 1) != "/")
+                    remote = true;
+        for (let key in [ "remote_domain_lists", "remote_subnet_lists" ])
+            for (let url in whitespace_values(option(section, key)))
+                if (match(url, /^https?:\/\/.*\.(srs|json)([?#]|$)/i))
+                    remote = true;
+        if (remote)
+            cold_list_scopes[section[".name"]] = true;
+        if (remote || option(section, "action") == "bypass")
+            push(selected, section);
+    }
+    if (!length(keys(cold_list_scopes)))
+        return true;
+    if (!nft_create_table(table) ||
+        !nft_create_ipv4_set(table, "local4") ||
+        !nft_add_set_elements(table, "local4", join(",", LOCALV4_RANGES)) ||
+        !nft_create_ipv6_set(table, "local6") ||
+        !nft_add_set_elements(table, "local6", join(",", LOCALV6_RANGES)) ||
+        !nft_create_ifname_set(table, "interfaces") ||
+        !nft_add_client_interfaces(table, "interfaces", option(settings, "source_network_interfaces", "br-lan")) ||
+        !nft_create_chain(table, "guard_forward", "{ type filter hook forward priority -2; policy accept; }") ||
+        !nft_create_chain(table, "priority_rules", "") ||
+        !nft_add_rule(table, "guard_forward", REPLY_RETURN) ||
+        !nft_add_rule(table, "guard_forward", [ "iifname", "@interfaces", "jump", "priority_rules" ]) ||
+        !nft_add_section_priority_rules_from_sections(selected, table, "interfaces", "local4", "local6"))
+        return false;
+    for (let section in selected)
+        if (!nft_populate_runtime_set_for_section(section, {}, table))
+            return false;
+    return true;
+}
+
 let mode = ARGV[0] || "";
 
-if (mode == "text-list-to-csv")
+if (mode == "guard-cold-lists") {
+    if (!nft_guard_cold_lists(ARGV[1], uci_sections("section"), uci_settings()))
+        exit(1);
+    exit(!length(keys(cold_list_scopes || {})) || nft_apply_candidate_batch(NFT_BATCH_FILE, null) ? 0 : 1);
+}
+else if (mode == "text-list-to-csv")
     text_list_to_csv(ARGV[1], ARGV[2]);
 else if (mode == "csv-to-json-array")
     csv_to_json_array(ARGV[1]);

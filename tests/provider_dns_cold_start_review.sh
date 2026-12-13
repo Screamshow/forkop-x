@@ -30,13 +30,14 @@ grep -Fq '192.0.2.53' "$WORK/generated.json"
 cat <<'UC'
 let permanent_start_failure=false,startup_config_fingerprint='';
 let config_status=75, cleared=0;
+let projection_pending=false;
 let runtime_constants=require('xrust.constants');
 const NFT_UC='nft',STATE_UC='state',SUBSCRIPTION_CACHE_UC='cache',UPDATES_UC='updates',SINGBOX_UC='runtime';
 function log_message(){}
 function validate_start_config(){return 0;}
 function external_config_fingerprint(){return 'config';}
 function module_status(){return 0;}
-function module_success(mod,args){return args[0]!='has-list-update-sources';}
+function module_success(mod,args){return args[0]!='has-list-update-sources' && args[0]!='has-nft-list-update-sources';}
 function acquire_start_subscription_update_lock(){return true;}
 function prepare_subscription_caches(){return 0;}
 function nft_candidate_begin(){return true;}

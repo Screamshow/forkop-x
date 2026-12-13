@@ -397,77 +397,79 @@ function helper_output(mode, args) {
     return replace(module_output(HELPERS_UC, full), /[\r\n]+$/g, "");
 }
 
-function cleanup_check_proxy_dir(dir) {
-    dir = as_string(dir);
-    let prefix = TMP_SING_BOX_FOLDER + "/check-proxy-";
-    if (substr(dir, 0, length(prefix)) == prefix)
-        command_success_from_args([ "rm", "-rf", dir ]);
-}
-
 function check_proxy() {
+    // This CLI command must also report its result on a pipe. Print only
+    // fixed messages and the masked address, never the API response or tag.
     let sing_box_config_path = option(settings(), "config_path", "");
     if (!file_executable(xrust.PATH)) {
-        nolog("Xrust is not installed");
+        print("Xrust is not installed\n");
         return 1;
     }
     if (!file_exists(sing_box_config_path)) {
-        nolog("Configuration file not found");
+        print("Configuration file not found\n");
         return 1;
     }
 
-    nolog("Checking Xrust configuration...");
+    print("Checking Xrust configuration...\n");
     if (!command_success_from_args([ xrust.PATH, "check", "-c", sing_box_config_path ])) {
-        nolog("Invalid configuration");
+        print("Invalid configuration\n");
         return 1;
     }
 
-    print(status_output([ "mask-sing-box-config", sing_box_config_path ], null));
-    nolog("Checking proxy connection...");
+    print("Checking proxy connection...\n");
 
-    let check_proxy_dir = TMP_SING_BOX_FOLDER + "/check-proxy-" + clock()[0] + "-" + clock()[1];
-    let check_proxy_config = check_proxy_dir + "/config.json";
-    let check_proxy_cache = check_proxy_dir + "/cache.db";
-
-    cleanup_check_proxy_dir(check_proxy_dir);
-    ensure_dir(check_proxy_dir);
-    if (!status_success([ "prepare-check-proxy-config", sing_box_config_path, check_proxy_config, check_proxy_cache ], null)) {
-        nolog("Failed to prepare temporary configuration");
-        cleanup_check_proxy_dir(check_proxy_dir);
+    // Use the active router's selection. A second core starts with fresh
+    // selector and URLTest state and can report a different exit address.
+    let config = read_json_file(sing_box_config_path);
+    let api = config?.experimental?.clash_api;
+    let bind = match(as_string(api?.external_controller), /^([0-9.]+):([0-9]+)$/);
+    if (!bind || !core_ip.valid_ipv4(bind[1], false, true) ||
+        bind[2] != SB_CLASH_API_CONTROLLER_PORT || api?.secret) {
+        print("Proxy IP check requires the local Forkop Clash API\n");
         return 1;
     }
-
+    let applied = trim(fs.readfile(xrust.APPLIED_CONFIG_PATH_FILE) || "");
+    let owner = parse_json_or_null(module_output(SERVICE_STATE_UC, [ "sing-box-runtime-provenance" ]));
+    let sockets = require("core.netstat");
+    if (applied != sing_box_config_path || !owner?.pid || !sockets.socket_port_owned(
+        command_output_from_args([ "netstat", "-lntp" ]), "tcp", bind[1], bind[2], owner.pid, true)) {
+        print("Cannot verify the active Xrust controller\n");
+        return 1;
+    }
+    let address = bind[1] == "0.0.0.0" ? "127.0.0.1" : bind[1];
     let outbound_tag = replace(status_output(
-        [ "check-proxy-outbound-tag", check_proxy_config, CHECK_PROXY_IP_DOMAIN ],
+        [ "check-proxy-outbound-tag", sing_box_config_path, CHECK_PROXY_IP_DOMAIN ],
         null
     ), /[\r\n]+$/g, "");
-
-    let response = "";
-    for (let attempt = 1; attempt <= 5; attempt++) {
-        let args = [ xrust.PATH, "tools", "fetch", "ifconfig.me", "-c", check_proxy_config, "-D", check_proxy_dir, "--disable-color" ];
-        if (outbound_tag != "") {
-            push(args, "-o");
-            push(args, outbound_tag);
-        }
-        response = command_output(command_from_args(args) + " 2>/dev/null");
-        if (status_success([ "proxy-response-is-retryable-error" ], response))
-            continue;
-
-        let masked_response_ip = replace(status_output([ "proxy-response-ip-mask" ], response), /[\r\n]+$/g, "");
-        if (masked_response_ip != "") {
-            nolog(masked_response_ip + " - should match proxy IP");
-            cleanup_check_proxy_dir(check_proxy_dir);
-            return 0;
-        }
-
-        if (attempt == 5) {
-            nolog("Failed to get valid IP address after 5 attempts");
-            nolog(response == "" ? "Error: Empty response" : "Error response: " + response);
-            cleanup_check_proxy_dir(check_proxy_dir);
-            return 1;
-        }
+    if (outbound_tag == "") {
+        print("No proxy outbound selected for IP check\n");
+        return 1;
     }
 
-    cleanup_check_proxy_dir(check_proxy_dir);
+    // Only the local controller may receive the tag. Disable curlrc, proxies
+    // and redirects. A LAN listener needs its own local address as source.
+    let args = [ "curl", "--disable", "--noproxy", "*", "--interface", address,
+        "--silent", "--max-time", "10", "--max-filesize", "256",
+        "--request", "POST", "--get", "--data-urlencode", "tag=" + outbound_tag,
+        "--write-out", "\n%{http_code}", "http://" + address + ":" + bind[2] + "/rust-x/check-proxy" ];
+    let result = command_capture(command_from_args(args));
+    if (result.status != 0) {
+        print("Local Xrust API unavailable. Proxy IP was not checked.\n");
+        return 1;
+    }
+    let lines = split(result.output, "\n");
+    if (lines[length(lines) - 1] == "404") {
+        print("Installed Xrust does not support proxy IP checks\n");
+        return 1;
+    }
+    if (length(lines) == 2 && lines[1] == "200") {
+        let masked = trim(status_output([ "proxy-response-ip-mask" ], lines[0]));
+        if (masked != "") {
+            print(masked, " - should match proxy IP\n");
+            return 0;
+        }
+    }
+    print("Failed to get a valid IP through the selected proxy\n");
     return 1;
 }
 

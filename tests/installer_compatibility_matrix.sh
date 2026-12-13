@@ -124,6 +124,9 @@ FORKOP_APP_FILE="$WORK_DIR/backend.ipk"
 FORKOP_I18N_FILE=""
 TMP_DIR="$WORK_DIR"
 PKG_IS_APK=0
+opkg_with_lock_retry() {
+  printf 'Installing forkop (1) to root...\nInstalling luci-app-forkop (1) to root...\n'
+}
 calculated_space="$(forkop_install_required_space_kb)"
 [ "$calculated_space" -eq 258 ] ||
   fail_test "installer must use actual payloads plus 256 KiB, without multipliers"

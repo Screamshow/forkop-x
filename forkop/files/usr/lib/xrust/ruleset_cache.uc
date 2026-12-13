@@ -15,6 +15,8 @@ const CACHE_DIR = getenv("FORKOP_RULESET_CACHE_DIR") || "/etc/forkop/ruleset-cac
 const MANIFEST_PATH = getenv("FORKOP_RULESET_CACHE_MANIFEST") || CACHE_DIR + "/manifest.json";
 const LIST_CACHE_DIR = getenv("FORKOP_PERSISTENT_LIST_CACHE_DIR") || "/etc/forkop/list-cache";
 const RUNTIME_CACHE_DIR = getenv("FORKOP_RULESET_RUNTIME_CACHE_DIR") || "/tmp/xrust/ruleset-cache";
+const GUARD_PATH = RUNTIME_CACHE_DIR + "/guard.json";
+const APPLIED_PATH = CACHE_DIR + "/applied.json";
 const RUNTIME_MANIFEST_PATH = getenv("FORKOP_RULESET_RUNTIME_MANIFEST") || "/var/run/forkop/ruleset-cache-runtime.json";
 const SERVICE_INIT = getenv("FORKOP_SERVICE_INIT") || "/etc/init.d/forkop";
 const SING_BOX_CONFIG_PATH = getenv("FORKOP_SING_BOX_CONFIG_PATH") ||
@@ -78,7 +80,11 @@ function available_bytes(path, persistent) {
     return length(fields) >= 4 ? int(fields[3]) * 1024 : -1;
 }
 
+let flash_writable = false;
+
 function persistent_cache_can_store(target, new_bytes) {
+    if (!flash_writable)
+        return false;
     let list_bytes = allocated_bytes(LIST_CACHE_DIR);
     let ruleset_bytes = allocated_bytes(CACHE_DIR);
     let old_bytes = allocated_bytes(target);
@@ -91,9 +97,10 @@ function persistent_cache_can_store(target, new_bytes) {
 }
 
 function ensure_cache_dir() {
-    return command_success([ "mkdir", "-p", CACHE_DIR ]) &&
-        command_success([ "chmod", "0700", CACHE_DIR ]) &&
-        command_success([ "mkdir", "-p", RUNTIME_CACHE_DIR ]) &&
+    // Read-only or full flash must not prevent a RAM-only guard or refresh.
+    flash_writable = command_success([ "mkdir", "-p", CACHE_DIR ]) &&
+        fs.lstat(CACHE_DIR)?.type == "directory" && command_success([ "chmod", "0700", CACHE_DIR ]);
+    return command_success([ "mkdir", "-p", RUNTIME_CACHE_DIR ]) &&
         command_success([ "chmod", "0700", RUNTIME_CACHE_DIR ]);
 }
 
@@ -119,7 +126,7 @@ function cleanup_stale_temporary_file(path, base, now, max_age) {
     if (download?.[4] && fs.stat("/proc/" + download[4]) != null)
         return;
     let managed = download != null ||
-        match(name, /^manifest\.json\.[0-9]+\.[0-9]+\.tmp$/) != null ||
+        match(name, /^(manifest|applied)\.json\.[0-9]+\.[0-9]+\.tmp$/) != null ||
         match(name, /^\.validate-[0-9a-f]{12}\.json$/) != null;
     if (!managed)
         return;
@@ -192,6 +199,11 @@ function candidate_urls(url) {
 function identity_url(url) {
     let fallbacks = fallback_urls(url);
     return length(fallbacks) > 0 ? as_string(fallbacks[0]) : as_string(url);
+}
+
+function same_asset(entry, url, format) {
+    return type(entry?.url) == "string" && entry.format == format &&
+        (entry.url == url || identity_url(entry.url) == identity_url(url));
 }
 
 function cache_key(url) {
@@ -334,7 +346,7 @@ function validate_cache(path, format, previous) {
 function valid_runtime_entry(runtime_manifest, url, format) {
     let entry = common.object_or_empty(common.object_or_empty(runtime_manifest)[cache_key(url)]);
     let path = as_string(entry.path);
-    if (as_string(entry.url) != as_string(url) || as_string(entry.format) != format ||
+    if (!same_asset(entry, url, format) ||
         !(matches_generation(path, runtime_cache_path(url, format)) ||
           matches_generation(path, cache_path(url, format))))
         return null;
@@ -347,9 +359,26 @@ function active_cache_file(runtime_manifest, entry, format) {
     if (runtime != null)
         return runtime;
     let path = persistent_entry_path(entry, format);
-    let legacy = cache_path(entry.url, format);
-    let file = validate_cache(path, format) ?? (path != legacy ? validate_cache(legacy, format) : null);
-    return file != null ? { ...file, last_success: entry.last_success } : null;
+    let file = entry.path == path ? validate_cache(path, format) : null;
+    if (file != null)
+        return { ...file, last_success: entry.last_success };
+    // A staged file is not proof of an applied policy. Recover only from
+    // exact source identities recorded after ACK, never from a prefix glob.
+    let saved = common.read_json_file(APPLIED_PATH)?.[cache_key(entry.url)];
+    if (!same_asset(saved, entry.url, format))
+        return null;
+    let base = cache_path(entry.url, format);
+    for (let candidate in [ saved.path, saved.previous ]) {
+        if (!candidate || candidate == path || candidate == base || !matches_generation(candidate, base))
+            continue;
+        file = validate_cache(candidate, format);
+        if (file != null) {
+            entry.path = candidate;
+            entry.last_success = 0;
+            return { ...file, last_success: 0 };
+        }
+    }
+    return null;
 }
 
 function duration_seconds(value) {
@@ -369,17 +398,18 @@ function entry_is_due(entry, current) {
     return now - last >= interval;
 }
 
-function write_manifest(manifest) {
+function write_manifest(manifest, destination) {
+    destination = destination || MANIFEST_PATH;
     let stamp = clock();
-    let temporary = MANIFEST_PATH + "." + as_string(stamp[0]) + "." + as_string(stamp[1]) + ".tmp";
+    let temporary = destination + "." + as_string(stamp[0]) + "." + as_string(stamp[1]) + ".tmp";
     fs.unlink(temporary);
     let text = sprintf("%J\n", manifest);
     let bytes = length(text) + 4095;
-    if (!persistent_cache_can_store(MANIFEST_PATH, bytes) || common.write_private_file(temporary, text) == null) {
+    if (!persistent_cache_can_store(destination, bytes) || common.write_private_file(temporary, text) == null) {
         fs.unlink(temporary);
         return false;
     }
-    if (!fs.rename(temporary, MANIFEST_PATH)) {
+    if (!fs.rename(temporary, destination)) {
         fs.unlink(temporary);
         return false;
     }
@@ -403,10 +433,15 @@ function download_candidate(url, target, proxy_address, resolve) {
 }
 
 function download_candidate_with_bootstrap(url, target, proxy_address) {
-    let status = download_candidate(url, target, proxy_address, null);
+    // A temporary wildcard FakeIP answer is not a DNS failure (curl 6).
+    // Resolve only direct recovery transfers via the configured Bootstrap
+    // profile first. A proxied transfer must never leak a direct query.
+    let recovery = as_string(proxy_address) == "" && fs.stat(GUARD_PATH) != null
+        ? bootstrap_dns.resolve_url(url, bootstrap_dns.configured()) : null;
+    let status = download_candidate(url, target, proxy_address, recovery);
     // A configured proxy owns destination DNS. The direct Bootstrap retry is
     // intentionally limited to curl's explicit name-resolution failure.
-    if (status == 6 && as_string(proxy_address) == "") {
+    if (status == 6 && as_string(proxy_address) == "" && recovery == null) {
         let resolved = bootstrap_dns.resolve_url(url, bootstrap_dns.configured());
         if (resolved != null) {
             warn("rule-set download retrying with Bootstrap DNS for ", resolved.host, "\n");
@@ -457,7 +492,7 @@ function download_ruleset(url, format, proxy_address, current) {
             let downloaded = validate_cache(temporary, format, current);
             if (downloaded != null)
                 return downloaded;
-            warn("rule-set download returned an invalid ", format, " payload for ", candidate, "\n");
+            warn("rule-set download returned an invalid ", format, " payload for cache ", cache_key(url), "\n");
         }
     }
     discard_download(temporary);
@@ -490,13 +525,40 @@ function publish_download(entry, format, runtime_manifest, current, downloaded) 
     return null;
 }
 
-function empty_ruleset_path(url) {
-    let path = RUNTIME_CACHE_DIR + "/empty-" + cache_key(url) + ".json";
-    let contents = common.read_json_file(path);
-    if (contents?.version != 1 || type(contents?.rules) != "array" || length(contents.rules) != 0)
-        common.write_json_file(path, { version: 1, rules: [] });
-    command_success([ "chmod", "0600", path ]);
-    return path;
+// The already-validated list generation may contain another copy of a
+// projected set. Preserve it in place. Copy before parsing so the receiving
+// cache never points to a mutable source-N path or renames someone else's file.
+function recover_projection(entry, format, runtime_manifest) {
+    if (getenv("FORKOP_LIST_MATERIALIZATION_PREPARED") != "1" ||
+        getenv("FORKOP_RULESET_PROJECTION_PENDING") == "1")
+        return null;
+    let root = getenv("FORKOP_RUNTIME_LIST_GENERATION_DIR") ||
+        (getenv("TMP_XRUST_FOLDER") || getenv("TMP_SING_BOX_FOLDER") || "/tmp/xrust") + "/list-generation";
+    let manifest = common.read_json_file(root + "/manifest.json");
+    let extension = format == "source" ? "json" : "srs";
+    for (let source in common.array_or_empty(manifest?.files)) {
+        if (source?.kind != "source" || source.url != entry.url || source.source_format != extension ||
+            !match(as_string(source.name), /^source-[0-9]+$/))
+            continue;
+        let origin = root + "/" + source.name;
+        let bytes = int(source.size || 0);
+        if (bytes <= 0 || fs.lstat(origin)?.size != bytes ||
+            available_bytes(RUNTIME_CACHE_DIR, false) - bytes < DOWNLOAD_MIN_FREE_BYTES)
+            return null;
+        let temporary = runtime_cache_path(entry.url, format) + ".download." +
+            as_string(clock()[0]) + ".0." + fs.readlink("/proc/self");
+        discard_download(temporary);
+        let result = null;
+        if (command_success([ "cp", origin, temporary ]) &&
+            split(trim(command_output([ "md5sum", temporary ])), /[ \t]+/)[0] == source.md5) {
+            let file = validate_cache(temporary, format);
+            if (file != null)
+                result = publish_download(entry, format, runtime_manifest, null, file);
+        }
+        discard_download(temporary);
+        return result;
+    }
+    return null;
 }
 
 function local_rule_set(rule_set, manifest, previous_manifest, runtime_manifest, downloads, allow_download, required) {
@@ -510,36 +572,51 @@ function local_rule_set(rule_set, manifest, previous_manifest, runtime_manifest,
         last_success: 0
     };
     let previous = common.object_or_empty(common.object_or_empty(previous_manifest)[key]);
-    if (as_string(previous.url) == url && as_string(previous.format) == format) {
-        entry.last_success = int(previous.last_success || "0");
-        entry.path = persistent_entry_path(previous, format);
+    if (manifest[key] != null && (manifest[key].url != url || manifest[key].format != format))
+        return null;
+    if (runtime_manifest[key] != null) {
+        if (same_asset(runtime_manifest[key], url, format))
+            runtime_manifest[key].url = url;
+        else
+            delete runtime_manifest[key];
     }
+    if (same_asset(previous, url, format)) {
+        entry.last_success = int(previous.last_success || "0");
+        entry.path = previous.path || cache_path(url, format);
+    }
+    // Two sections can request the same community asset under distinct
+    // tags. Keep the generation published for the first tag in this pass.
+    if (manifest[key] != null)
+        entry = manifest[key];
     manifest[key] = entry;
 
     let cached = active_cache_file(runtime_manifest, entry, format);
+    if (cached != null && matches_generation(cached.path, cache_path(url, format))) {
+        entry.path = cached.path;
+        entry.last_success = cached.last_success || 0;
+    }
+    if (cached == null)
+        cached = recover_projection(entry, format, runtime_manifest);
     if (cached == null) {
         if (allow_download)
             return { missing: { url, format } };
         cached = publish_download(entry, format, runtime_manifest, null, downloads[format][url]?.file);
     }
 
-    let local_format = format;
-    let path = cached?.path;
     if (cached == null) {
         if (required) {
             warn("Required rule-set unavailable for tag ", as_string(rule_set.tag), "; preserving the running configuration\n");
             return null;
         }
-        path = empty_ruleset_path(url);
-        local_format = "source";
-        warn("rule-set cache unavailable for tag ", as_string(rule_set.tag), "; starting with an empty local rule-set\n");
+        warn("Rule-set unavailable for tag ", as_string(rule_set.tag), "; guarding affected traffic until recovery\n");
+        return { unavailable: key };
     }
 
     return {
         type: "local",
         tag: rule_set.tag,
-        format: local_format,
-        path
+        format,
+        path: cached.path
     };
 }
 
@@ -564,6 +641,104 @@ function publish_declarations(manifest, runtime_manifest) {
     return true;
 }
 
+// Generated route alternatives have one rule_set each. Only remove the
+// unknown predicate, keeping inbound, source, port and nested exclusions.
+// DNS rules can group several tags. Retain the proven subset first.
+function missing_predicate(rule, unavailable, retain, dns) {
+    let found = false;
+    if (rule.rule_set != null) {
+        let tags = type(rule.rule_set) == "array" ? rule.rule_set : [ rule.rule_set ];
+        let known = filter(tags, tag => !unavailable[tag]);
+        if (length(known) < length(tags)) {
+            if (retain) {
+                if (!length(known))
+                    return false;
+                rule.rule_set = known;
+            }
+            else {
+                delete rule.rule_set;
+                if (dns) {
+                    delete rule.match_response;
+                    rule.domain_regex = [ ".+" ];
+                }
+            }
+            found = true;
+        }
+    }
+    for (let child in common.array_or_empty(rule.rules))
+        if (missing_predicate(child, unavailable, retain, dns))
+            found = true;
+    return found;
+}
+
+function guard_config(config, unavailable) {
+    let sections = {};
+    let routes = [];
+    let pending = [];
+    let section;
+    for (let rule in common.array_or_empty(config.route.rules)) {
+        let owner = rule._forkop_section;
+        delete rule._forkop_section;
+        if (section != owner && length(pending)) {
+            for (let reject in pending)
+                push(routes, reject);
+            pending = [];
+        }
+        section = owner;
+        if (missing_predicate(rule, unavailable, false, false)) {
+            if (owner)
+                sections[owner] = true;
+            if (rule.action == "resolve")
+                continue;
+            delete rule.outbound;
+            delete rule.server;
+            rule.action = "reject";
+            // A known alternative in this same section has the same target.
+            // It can still match before the uncertain alternative is blocked.
+            if (owner) {
+                push(pending, rule);
+                continue;
+            }
+        }
+        push(routes, rule);
+    }
+    for (let reject in pending)
+        push(routes, reject);
+    if (config.route.rules != null)
+        config.route.rules = routes;
+    let dns_rules = [];
+    let missing = length(keys(unavailable)) > 0;
+    for (let rule in common.array_or_empty(config.dns?.rules)) {
+        let dns_only = rule._forkop_dns_policy;
+        delete rule._forkop_dns_policy;
+        if (missing && (rule.rule_set != null || rule.rules != null)) {
+            let guard = json(sprintf("%J", rule));
+            if (missing_predicate(guard, unavailable, false, true)) {
+                if (missing_predicate(rule, unavailable, true, true))
+                    push(dns_rules, rule);
+                else if (dns_only && dns_rules[length(dns_rules) - 1]?.action == "evaluate")
+                    // The preceding evaluate belongs to this response
+                    // matcher. No reason to issue a query just to reject it.
+                    pop(dns_rules);
+                // Do not turn an unknown bypass or tunnel DNS matcher into
+                // a global resolver. Real addresses enter the LAN guard too.
+                if (dns_only) {
+                    guard.action = "reject";
+                    delete guard.server;
+                    delete guard.rewrite_ttl;
+                }
+                else if (guard.server != require("xrust.constants").FAKEIP_DNS_SERVER_TAG)
+                    continue;
+                rule = guard;
+            }
+        }
+        push(dns_rules, rule);
+    }
+    if (config.dns?.rules != null)
+        config.dns.rules = dns_rules;
+    return sections;
+}
+
 function materialize_config_locked(config_path, allow_download, required, stage_only, downloads) {
     cleanup_stale_temporary_files();
     let config = common.read_json_file(config_path);
@@ -575,27 +750,53 @@ function materialize_config_locked(config_path, allow_download, required, stage_
     let runtime_manifest = read_runtime_manifest();
     let manifest = {};
     let missing = [];
+    let unavailable = {};
+    // Prefer a declared mirror over its explicit upstream, even when the
+    // upstream tag comes first. Compare full identities, never hash12 alone.
+    // local_rule_set still rejects key collisions and conflicting formats.
+    let mirrors = {};
+    for (let rule_set in values) {
+        if (rule_set?.type != "remote")
+            continue;
+        let identity = identity_url(rule_set.url);
+        if (identity != rule_set.url && mirrors[identity] == null)
+            mirrors[identity] = rule_set.url;
+    }
     for (let i = 0; i < length(values); i++) {
         if (type(values[i]) == "object" && values[i].type == "remote") {
+            values[i].url = mirrors[identity_url(values[i].url)] || values[i].url;
             let local = local_rule_set(values[i], manifest, previous_manifest, runtime_manifest,
                 downloads, allow_download, required);
             if (local == null)
                 return false;
             if (local.missing)
                 push(missing, local.missing);
+            else if (local.unavailable)
+                unavailable[values[i].tag] = local.unavailable;
             else
                 values[i] = local;
         }
     }
     if (length(missing))
         return { missing };
-    route.rule_set = values;
+    route.rule_set = filter(values, entry => !unavailable[entry.tag]);
     config.route = route;
+    let sections = guard_config(config, unavailable);
     if (!common.write_private_json_file(config_path, config))
         return false;
     if (stage_only)
         return common.write_private_json_file(config_path + ".rulesets", { manifest, runtime_manifest }) != null;
-    return publish_declarations(manifest, runtime_manifest);
+    if (!publish_declarations(manifest, runtime_manifest))
+        return false;
+    // A cold retry may still have the previous guarded table installed.
+    // Its owner must survive config validation and a failed nft transaction.
+    let target = getenv("FORKOP_RULESET_COLD_START") == "1" ? GUARD_PATH + ".candidate" : GUARD_PATH;
+    if (length(keys(unavailable)) || getenv("FORKOP_RULESET_PROJECTION_PENDING") == "1") {
+        let guard = { unavailable, sections, projection: getenv("FORKOP_RULESET_PROJECTION_PENDING") == "1" };
+        return common.write_private_json_file(target + ".tmp", guard) != null &&
+            fs.rename(target + ".tmp", target);
+    }
+    return fs.stat(target) == null || fs.unlink(target);
 }
 
 function materialize_config(config_path, allow_download, required, stage_only) {
@@ -635,15 +836,15 @@ function commit_staged_config(config_path) {
     let runtime = read_runtime_manifest();
     for (let key, entry in staged.manifest) {
         let current = persistent[key];
-        if (current?.url == entry.url && current?.format == entry.format &&
+        if (same_asset(current, entry.url, entry.format) &&
             int(current.last_success) > int(entry.last_success)) {
             entry.path = current.path;
             entry.last_success = current.last_success;
         }
         current = runtime[key];
-        if (current?.url == entry.url && current?.format == entry.format &&
+        if (same_asset(current, entry.url, entry.format) &&
             int(current.last_success) > int(staged.runtime_manifest[key]?.last_success))
-            staged.runtime_manifest[key] = { ...current, update_interval: entry.update_interval };
+            staged.runtime_manifest[key] = { ...current, url: entry.url, update_interval: entry.update_interval };
     }
     if (!publish_declarations(staged.manifest, staged.runtime_manifest))
         return false;
@@ -652,6 +853,13 @@ function commit_staged_config(config_path) {
 }
 
 function applied_config_needs_refresh(validated_paths) {
+    let guard = common.read_json_file(GUARD_PATH);
+    if (guard != null) {
+        for (let key in values(guard.unavailable))
+            if (!validated_paths[key])
+                return false;
+        return true;
+    }
     let config = common.read_json_file(SING_BOX_CONFIG_PATH);
     for (let rule_set in common.array_or_empty(config?.route?.rule_set)) {
         let path = as_string(rule_set?.path);
@@ -672,7 +880,8 @@ function refresh_manifests() {
     // A manifest that could not safely be written to flash is retained in
     // /var/run. Merge its declarations for this boot.
     for (let key, entry in runtime_manifest)
-        if (manifest[key] == null && as_string(common.object_or_empty(entry).url) != "")
+        if (as_string(common.object_or_empty(entry).url) != "" && key == cache_key(entry.url) &&
+            (manifest[key] == null || manifest[key].url != entry.url || manifest[key].format != entry.format))
             manifest[key] = { ...entry, path: "", last_success: 0 };
     return { manifest, runtime_manifest };
 }
@@ -682,6 +891,9 @@ function refresh_plan(due_only) {
     let state = refresh_manifests();
     let entries = [];
     for (let key, entry in state.manifest) {
+        if (type(entry?.url) != "string" || key != cache_key(entry.url) ||
+            (entry.format != "source" && entry.format != "binary"))
+            continue;
         let format = as_string(entry.format) == "source" ? "source" : "binary";
         let current = active_cache_file(state.runtime_manifest, entry, format);
         push(entries, { key, url: entry.url, format, current, due: !due_only || entry_is_due(entry, current) });
@@ -765,7 +977,11 @@ function refresh_manifest(proxy_address, due_only, for_restart) {
         failed = true;
     // Retry applying a validated generation after a rejected/pending reload
     // even if no network request was due or its bytes didn't change again.
-    changed = changed || applied_config_needs_refresh(validated_paths);
+    let guarded = fs.stat(GUARD_PATH) != null;
+    let apply = applied_config_needs_refresh(validated_paths);
+    if (guarded && !apply)
+        return 2;
+    changed = changed || apply;
     if (failed && (for_restart || !changed))
         return 2;
     return changed ? 0 : 1;
@@ -812,11 +1028,35 @@ function prune_applied_config() {
     // Keep a newer staged generation and the persistent fallback for RAM
     // entries. The live config alone may still reference the older snapshot.
     let manifest = common.object_or_empty(common.read_json_file(MANIFEST_PATH));
+    let acknowledged = common.object_or_empty(common.read_json_file(APPLIED_PATH));
+    let next = {};
     for (let key, entry in manifest) {
+        if (type(entry?.url) != "string" || key != cache_key(entry.url))
+            continue;
         let format = as_string(entry.format) == "source" ? "source" : "binary";
         let path = persistent_entry_path(entry, format);
+        let previous = acknowledged[key];
+        if (!same_asset(previous, entry.url, format))
+            previous = null;
+        if (keep[path] && path == entry.path && path != cache_path(entry.url, format)) {
+            next[key] = { url: entry.url, format, path };
+            let older = previous?.path == path ? previous.previous : previous?.path;
+            if (older && older != path && matches_generation(older, cache_path(entry.url, format)))
+                next[key].previous = older;
+        }
+        else if (previous != null)
+            next[key] = previous;
         keep[path] = true;
         keep[binary_validation_path(path)] = true;
+    }
+    if (sprintf("%J", next) != sprintf("%J", acknowledged) && !write_manifest(next, APPLIED_PATH))
+        next = acknowledged;
+    for (let record in values(next)) {
+        for (let path in [ record?.path, record?.previous ]) {
+            if (!path) continue;
+            keep[path] = true;
+            keep[binary_validation_path(path)] = true;
+        }
     }
     for (let key, entry in read_runtime_manifest()) {
         let path = as_string(entry?.path);
@@ -840,10 +1080,8 @@ function prune_applied_config() {
 
 function refresh_if_due_and_reload(proxy_address) {
     let status = refresh_manifest(proxy_address, true);
-    // At cold boot the generator may have used its empty local fallback before
-    // this persistent cache was materialized. A still-fresh cache then needs
-    // one local reload to replace that fallback with the saved rule-set; it
-    // must not trigger another network download.
+    // Older installations can still have an empty placeholder in the
+    // currently applied file. Migrate it even if no download was due.
     if (status != 0 && (status != 1 || !manifest_has_entries() || !config_uses_empty_rule_set())) {
         // No rule-set reload follows this post-start worker. Let lifecycle
         // release the latency barrier rather than waiting for another start.
@@ -855,8 +1093,8 @@ function refresh_if_due_and_reload(proxy_address) {
 
 let mode = ARGV[0] || "";
 if (mode == "materialize-config")
-    exit(materialize_config(ARGV[1], as_string(ARGV[2]) != "cache-only",
-        as_string(ARGV[2]) == "required", ARGV[3] == "stage") ? 0 : 1);
+    exit(materialize_config(ARGV[1], ARGV[2] != "cache-only" && ARGV[2] != "cache-required",
+        ARGV[2] == "required" || ARGV[2] == "cache-required", ARGV[3] == "stage") ? 0 : 1);
 else if (mode == "commit-staged")
     exit(with_cache_lock(() => commit_staged_config(ARGV[1]), false) ? 0 : 1);
 else if (mode == "refresh")

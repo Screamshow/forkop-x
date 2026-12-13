@@ -58,7 +58,76 @@ remove_exit_probe() {
     nft delete chain inet "$table" "$exit_probe_chain" 2>/dev/null || true
 }
 
+# Keep in sync with Xrust cleanup_network. Retry routes without claiming nft ownership.
+cleanup_owned_routes() {
+    pending="$owned.routes"
+    if [ -r "$owned" ]; then
+        generation=legacy
+        if grep -q '^p243 ' "$owned"; then
+            generation=p243
+        fi
+        claims='rule-4 route-4 rule-6 route-6'
+    elif [ ! -f "$owned" ] && [ -r "$pending" ]; then
+        read -r generation claims < "$pending" || return 1
+    else
+        return 0
+    fi
+    case "$generation" in
+        p243) rule_proto=243; route_proto=243;;
+        legacy) rule_proto=0; route_proto=3;;
+        *) return 1;;
+    esac
+    retry=''
+    for family in -4 -6; do
+        case " $claims " in *" rule$family "*)
+            expected="104: from all fwmark 0x880000/0xff0000 lookup 52743 proto $rule_proto"
+            if rows=$(ip "$family" -N -details rule show 2>/dev/null); then
+                rule=$(printf '%s\n' "$rows" | awk '$1=="104:" {$1=$1; print}')
+                if [ "$rule" = "$expected" ]; then
+                    ip "$family" rule del priority 104 from all fwmark 0x880000/0xff0000 table 52743 protocol "$rule_proto" 2>/dev/null ||
+                        retry="$retry rule$family"
+                elif printf '%s\n' "$rule" | grep -Fxq "$expected"; then
+                    retry="$retry rule$family"
+                fi
+            else
+                retry="$retry rule$family"
+            fi;;
+        esac
+        case " $claims " in *" route$family "*) ;; *) continue;; esac
+        prefix=100.64.0.0/10
+        attrs='scope 253'
+        metric=0
+        if [ "$family" = -6 ]; then
+            prefix=fd7a:115c:a1e0::/48
+            attrs='scope 0 metric 1024 pref medium'
+            metric=1024
+        fi
+        expected="1 $prefix dev forkop-tslan proto $route_proto $attrs"
+        if rows=$(LC_ALL=C ip "$family" -N -details route show table 52743 exact "$prefix" 2>&1); then
+            route=$(printf '%s\n' "$rows" | awk '{sub(/ linkdown( |$)/," "); $1=$1; print}')
+            if [ "$route" = "$expected" ]; then
+                ip "$family" route del table 52743 "$prefix" dev forkop-tslan proto "$route_proto" metric "$metric" 2>/dev/null ||
+                    retry="$retry route$family"
+            elif printf '%s\n' "$route" | grep -Fxq "$expected"; then
+                retry="$retry route$family"
+            fi
+        else
+            case "$rows" in
+                'Error: ipv4: FIB table does not exist.'*|'Error: ipv6: FIB table does not exist.'*) ;;
+                *) retry="$retry route$family";;
+            esac
+        fi
+    done
+    if [ -n "$retry" ]; then
+        printf '%s\n' "$generation$retry" > "$pending.new" && mv "$pending.new" "$pending"
+    else
+        rm -f "$pending"
+    fi
+}
+# End owned route cleanup
+
 cleanup() {
+    cleanup_owned_routes
     remove_exit_probe
     for chain in forward input; do
         nft -a list chain inet fw4 "$chain" 2>/dev/null | sed -n '/comment "forkop-native-tailscale"/s/.*# handle \([0-9][0-9]*\).*/\1/p' | while read -r handle; do
@@ -69,10 +138,6 @@ cleanup() {
     nft delete chain inet fw4 forkop_native_ts_input 2>/dev/null || true
     if [ -f "$owned" ]; then
         nft delete table inet forkop_native_tailscale 2>/dev/null || true
-        for family in -4 -6; do
-            ip "$family" rule del priority 104 fwmark 0x880000/0xff0000 table 52743 2>/dev/null || true
-            ip "$family" route flush table 52743 2>/dev/null || true
-        done
         configured=$(uci -q get forkop.settings.source_network_interfaces || true)
         case " $configured " in *' forkop-tslan '*) ;; *)
             nft delete element inet "$table" "$interfaces" '{ "forkop-tslan" }' 2>/dev/null || true;;
@@ -81,7 +146,63 @@ cleanup() {
     fi
 }
 [ "$mode" = cleanup ] && { cleanup; exit 0; }
+if [ "$mode" = prepare-upgrade ]; then
+    # Run this trusted helper BEFORE the old init script or Xrust is stopped.
+    # Legacy cleanup uses the presence of the active marker as permission to
+    # flush table 52743. Keep periodic setup out until init takes over.
+    # Keep a separate claim across stop failures and interrupted attempts.
+    # The old handlers must never see this as permission to flush the table.
+    claim="$owned.upgrade"
+    [ -f "$owned" ] || [ -f "$claim" ] || exit 0
+    exec 8>/var/lock/forkop-tailscale-upgrade.lock
+    flock -xn 8 || exit 1
+    if [ -e "$owned" ]; then
+        [ -f "$owned" ] && [ -r "$owned" ] && [ ! -L "$owned" ] || exit 1
+    fi
+    init=/etc/init.d/forkop-tailscale
+    [ -x "$init" ] || exit 1
+    stopping=/var/run/forkop/ui-state/tailscale-stopping
+    if [ ! -f "$claim" ]; then
+        [ ! -e "$stopping" ] || exit 1
+        (set -C; : > "$claim") || exit 1
+    fi
+    [ -f "$stopping" ] || (set -C; : > "$stopping") || exit 1
+    if [ -f "$owned" ]; then cleanup; fi
+    [ ! -e "$owned" ] || exit 1
+    # The stop hook calls lan.sh and transport.sh under this same lock.
+    exec 9>&-
+    "$init" stop || exit 1
+    # rc.common can report success before the process has actually exited.
+    # Require both removal from procd and disappearance of the native worker.
+    stopped() {
+        services=$(ubus -t 2 call service list '{"name":"forkop-tailscale"}') || return 1
+        [ "$(printf '%s' "$services" | tr -d ' \t\r\n')" = '{}' ] || return 1
+        ucode -e '
+            let fs = require("fs");
+            let paths = fs.glob("/proc/[0-9]*/cmdline");
+            if (!length(paths)) exit(1);
+            for (let path in paths) {
+                let raw = fs.readfile(path);
+                if (raw == null && fs.stat(path)) exit(1);
+                let args = split(raw || "", chr(0));
+                if (args[1] == "tailscale-luci") exit(1);
+            }
+        '
+    }
+    tries=0
+    until stopped; do
+        [ "$tries" -lt 5 ] || exit 1
+        tries=$((tries+1))
+        sleep 1
+    done
+    exec 9>/var/lock/forkop-tailscale-network.lock
+    flock -x 9
+    [ ! -e "$owned" ] && [ -f "$stopping" ] || exit 1
+    rm -f "$claim"
+    exit 0
+fi
 [ ! -f /var/run/forkop/ui-state/tailscale-stopping ] || exit 1
+[ ! -e "$owned.upgrade" ] || exit 1
 [ -e /sys/class/net/forkop-tslan ] || exit 1
 [ "$(cat /proc/sys/net/ipv4/ip_forward)" = 1 ] || exit 1
 lan_requested=0
@@ -134,13 +255,43 @@ if [ "$lan_candidate$exit_candidate" = 00 ] && [ ! -f "$owned" ]; then
     report 0 0
     exit $?
 fi
+# Retry only the unresolved entries before a new session. Check modes are read-only.
+if [ ! -f "$owned" ] && [ -f "$owned.routes" ]; then
+    case "$mode" in check|check-lan) ;; *)
+        cleanup_owned_routes
+        [ ! -f "$owned.routes" ] || exit 1;;
+    esac
+fi
+# Preserve an active pre-tagging session until cleanup, including partial repairs.
+tag='p243 '
+rule_protocol=243
+route_protocol=243
+rule_suffix=' proto 243'
+if [ -f "$owned" ] && ! grep -q '^p243 ' "$owned"; then
+    tag=''
+    rule_protocol=0
+    route_protocol=3
+    rule_suffix=''
+fi
+
+ensure_routes() {
+    for family in -4 -6; do
+        prefix=100.64.0.0/10
+        [ "$family" = -4 ] || prefix=fd7a:115c:a1e0::/48
+        [ -n "$(ip "$family" route show table 52743 2>/dev/null)" ] ||
+            ip "$family" route add table 52743 "$prefix" dev forkop-tslan proto "$route_protocol"
+        ip "$family" rule show | grep -q '^104:' ||
+            ip "$family" rule add priority 104 fwmark 0x880000/0xff0000 table 52743 protocol "$rule_protocol"
+    done
+}
+
 # Refuse another owner's table, priority or overlapping policy selector.
 for family in -4 -6; do
     rules=$(ip "$family" rule show)
     if printf '%s\n' "$rules" | grep -q '^104:'; then
         [ -f "$owned" ] || exit 1
         [ "$(printf '%s\n' "$rules" | grep -c '^104:')" = 1 ] || exit 1
-        printf '%s\n' "$rules" | grep '^104:' | grep -q 'fwmark 0x880000/0xff0000 lookup 52743$' || exit 1
+        [ "$(printf '%s\n' "$rules" | awk '$1=="104:" {$1=$1; print}')" = "104: from all fwmark 0x880000/0xff0000 lookup 52743$rule_suffix" ] || exit 1
     fi
     while read -r priority selector; do
         [ -n "$selector" ] || continue
@@ -158,7 +309,12 @@ EOF
         expected=100.64.0.0/10
         [ "$family" = -4 ] || expected=fd7a:115c:a1e0::/48
         [ "$(printf '%s\n' "$routes" | wc -l)" = 1 ] || exit 1
-        case "$routes" in "$expected dev forkop-tslan "*|"$expected dev forkop-tslan") ;; *) exit 1;; esac
+        route=$(printf '%s\n' "$routes" | awk '{sub(/ linkdown( |$)/," "); $1=$1; print}')
+        base="$expected dev forkop-tslan$rule_suffix"
+        case "$family:$route" in
+            "-4:$base"|"-4:$base scope link"|"-6:$base"|"-6:$base metric 1024 pref medium") ;;
+            *) exit 1;;
+        esac
     fi
 done
 if nft list table inet forkop_native_tailscale >/dev/null 2>&1; then
@@ -235,14 +391,10 @@ created=0
 if ! owned_ruleset=$(nft -j list table inet forkop_native_tailscale 2>/dev/null); then
     ip link set forkop-tslan mtu 1280 up
     if [ ! -f "$owned" ]; then
-        : > "$owned"
+        printf '%s\n' "$tag" > "$owned"
         trap 'cleanup' EXIT
     fi
-    [ -n "$(ip -4 route show table 52743 2>/dev/null)" ] || ip -4 route add table 52743 100.64.0.0/10 dev forkop-tslan
-    [ -n "$(ip -6 route show table 52743 2>/dev/null)" ] || ip -6 route add table 52743 fd7a:115c:a1e0::/48 dev forkop-tslan
-    for family in -4 -6; do
-        ip "$family" rule show | grep -q '^104:' || ip "$family" rule add priority 104 fwmark 0x880000/0xff0000 table 52743
-    done
+    ensure_routes
     nft -f - <<EOF
 table inet forkop_native_tailscale {
     set egress { type ifname; }
@@ -266,11 +418,7 @@ EOF
 fi
 [ -f "$owned" ] || exit 1
 # Routes can be lost on interface/network reconfiguration while nftables survives.
-[ -n "$(ip -4 route show table 52743 2>/dev/null)" ] || ip -4 route add table 52743 100.64.0.0/10 dev forkop-tslan
-[ -n "$(ip -6 route show table 52743 2>/dev/null)" ] || ip -6 route add table 52743 fd7a:115c:a1e0::/48 dev forkop-tslan
-for family in -4 -6; do
-    ip "$family" rule show | grep -q '^104:' || ip "$family" rule add priority 104 fwmark 0x880000/0xff0000 table 52743
-done
+ensure_routes
 batch=/tmp/forkop-ts-lan.$$.nft
 trap 'rm -f "$batch"' EXIT
 forwarding_sets_match() {
@@ -362,7 +510,7 @@ apply_rules() {
             elements="${elements}${elements:+, }\"$device\""
         done
     fi
-    signature="$lan_candidate $active_exit $lan_device $elements $mark $tproxy $local_rules"
+    signature="${tag}$lan_candidate $active_exit $lan_device $elements $mark $tproxy $local_rules"
     refresh=$created
     if [ "$local_ports_read" = 1 ] && [ "$(cat "$owned")" != "$signature" ]; then
         refresh=1
@@ -461,7 +609,7 @@ apply_rules() {
         printf '%s\n' "$signature" > "$owned.new" && mv "$owned.new" "$owned" || return 1
     elif [ "$input_chain_missing" = 1 ]; then
         # Input exceptions now need restoring even if the old signature matches.
-        : > "$owned" || return 1
+        printf '%s\n' "$tag" > "$owned" || return 1
     fi
     if [ "$active_exit" = 0 ]; then
         # A concurrent proxy-table rebuild must not invalidate committed LAN rules.

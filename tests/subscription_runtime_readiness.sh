@@ -46,6 +46,7 @@ ucode -L "$FORKOP_LIB" "$WORK/listeners.uc"
 {
 cat <<'UC'
 let subscription_outbounds_changed=false;
+let guarded=false, RULESET_GUARD="guard.json";
 let subscription_failure_detail=null;
 function subscription_apply_failure(reason,state){subscription_failure_detail={reason,state};return false;}
 function subscription_hot_transition(p){return {handled:false};}
@@ -53,6 +54,7 @@ let PRIORITY_UC="priority", DNS_FAILOVER_UC="dns", LIB_DIR="lib", SECTION_CACHE_
 const CONFIG_NAME="forkop", xrust={APPLIED_CONFIG_PATH_FILE:"pointer"};
 let uci_core={reload:()=>true};
 let fail_ready, fail_start, fail_init, fail_recovery, fail_snapshot, calls, config, readiness_calls;
+function mark_pending_reload(reason){push(calls, reason);return true;}
 function trim(v) {return replace(v,/^[ \t\r\n]+|[ \t\r\n]+$/g,"");}
 function as_string(v){return v==null?"":""+v;}
 function option(s,k,f){return s[k]||f;}
@@ -66,7 +68,7 @@ function validation_failure_message(v){return "validation failed";}
 function log_message(m,l){push(calls,"log:"+m);}
 function command_output_from_args(args){return "backup-dir";}
 function command_success_from_args(args){push(calls,join(" ",args));return true;}
-let fs={readfile:function(p){return config;},chmod:function(p,m){return true;},stat:function(p){return {};}};
+let fs={readfile:function(p){return config;},chmod:function(p,m){return true;},stat:function(p){return p==RULESET_GUARD && !guarded ? null : {};}};
 let common={write_private_file:function(p,v){return length(v);}};
 function module_success(args){push(calls,join(" ",args));return !(args[1]=="save-selector-state" && fail_snapshot);}
 function xrust_runtime_success(args){
@@ -118,6 +120,9 @@ fail_snapshot=true;calls=[];config="old";
 if(subscription_update_common_locked(true,"section",0))die("failed snapshot accepted\n");
 if(config!="old" || index(join("\n",calls),"stop-managed-sing-box-runtime")>=0)die("snapshot failure disturbed runtime\n");
 print("Subscription readiness and rollback fault checks passed\n");
+guarded=true; calls=[];
+assert(subscription_update_common_locked(true,"section",0));
+assert(index(calls,"subscription_ruleset_recovery")>=0 && index(join("\n", calls),"stop-managed-sing-box-runtime")<0);
 UC
 } > "$WORK/subscription.uc"
 ucode -L "$FORKOP_LIB" "$WORK/subscription.uc"
