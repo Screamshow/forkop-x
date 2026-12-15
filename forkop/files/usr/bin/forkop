@@ -253,7 +253,11 @@ function run_spec(command, spec, user_args) {
         return 1;
     }
 
-    let args = [ "ucode", "-L", LIB_DIR, module, spec[1] ];
+    // Only public LuCI/CLI selector writes contend with runtime changes.
+    // Lifecycle restoration and the Priority worker use the module directly.
+    let action = command == "clash_api" && user_args[0] == "set_group_proxy"
+        ? "manual-selector-write" : spec[1];
+    let args = [ "ucode", "-L", LIB_DIR, module, action ];
     let count = int(spec[2] || 0);
     for (let i = 0; i < count; i++)
         push(args, user_args[i] || "");

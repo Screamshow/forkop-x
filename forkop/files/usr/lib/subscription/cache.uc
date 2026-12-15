@@ -893,6 +893,17 @@ function save_cache(cache_dir, section, format_version, cache) {
         exit(1);
     cache = normalize_cache(cache, section, format_version);
     let path = cache_path(cache_dir, section);
+    if (guard_subscription_source_update && cache_dir == FORKOP_SECTION_CACHE_DIR) {
+        // The dashboard merges source metadata before the generator runs.
+        // Preserve the very first image even if multiple sources update it.
+        let backup = SUBSCRIPTION_UPDATE_ROLLBACK_DIR + "/" + section;
+        if (!cache_section_is_safe(section) || !common.secure_private_dir(SUBSCRIPTION_UPDATE_ROLLBACK_DIR))
+            exit(1);
+        if (!fs.stat(backup + ".section") && !fs.stat(backup + ".section-absent") &&
+            !(fs.stat(path) ? common.copy_private_file_atomic(path, backup + ".section") :
+                write_file(backup + ".section-absent", "1\n")))
+            exit(1);
+    }
     let stamp = clock();
     let tmp_path = sprintf("%s.%d.%d.tmp", path, stamp[0], stamp[1]);
 
@@ -1430,14 +1441,36 @@ function finish_subscription_source_update(commit) {
     let decision = SUBSCRIPTION_UPDATE_ROLLBACK_DIR + "/.commit";
     if (fs.stat(decision) != null)
         commit = true;
-    else if (commit && !write_file(decision, "1\n"))
-        return false;
+    else if (commit) {
+        let omissions = require("subscription.priority_omissions");
+        if (omissions.needs_recheck(filter(uci_sections(), section_is_subscription_proxy)) &&
+            (!command_success_from_args([ "ucode", "-L", LIB_DIR,
+                LIB_DIR + "/xrust/runtime.uc", "recheck-priority-cache" ]) ||
+             !fs.stat(SUBSCRIPTION_UPDATE_ROLLBACK_DIR + "/.priority-omissions"))) {
+            log_message("Subscription cache would leave an unusable Priority configuration; reverting the refresh", "error");
+            if (!finish_subscription_source_update(false))
+                log_message("Could not restore the previous subscription cache", "error");
+            return false;
+        }
+        if (!write_file(decision, "1\n"))
+            return false;
+    }
     let restored = true;
     for (let path in fs.glob(SUBSCRIPTION_UPDATE_ROLLBACK_DIR + "/*") || []) {
-        let entry = match(fs.basename(path), /^([A-Za-z0-9_-]+)\.(json|absent)$/);
+        let entry = match(fs.basename(path), /^([A-Za-z0-9_-]+)\.(json|absent|section|section-absent)$/);
         if (entry == null)
             continue;
         let source = entry[1];
+        if (entry[2] == "section" || entry[2] == "section-absent") {
+            if (!commit) {
+                let target = cache_path(FORKOP_SECTION_CACHE_DIR, source);
+                if (entry[2] == "section")
+                    restored = common.copy_private_file_atomic(path, target) && restored;
+                else if (fs.stat(target) != null)
+                    restored = fs.unlink(target) && restored;
+            }
+            continue;
+        }
         let target = source_json_path(TMP_SUBSCRIPTION_FOLDER, source);
         if (commit) {
             // A failed or removed source may have no accepted runtime payload
@@ -1455,7 +1488,11 @@ function finish_subscription_source_update(commit) {
         else if (fs.stat(target) != null)
             restored = fs.unlink(target) && restored;
     }
+    if (!commit && !filter_selection.rollback(SUBSCRIPTION_UPDATE_ROLLBACK_DIR))
+        restored = false;
     if (restored && commit) {
+        if (!require("subscription.priority_omissions").commit())
+            return false;
         let timestamps = fs.glob(SUBSCRIPTION_UPDATE_ROLLBACK_DIR + "/*.timestamp") || [];
         if (length(timestamps) && !command_success_from_args([ "mkdir", "-p", FORKOP_SUBSCRIPTION_UPDATE_STATE_DIR ]))
             return false;
@@ -1466,6 +1503,15 @@ function finish_subscription_source_update(commit) {
         }
     }
     return restored && command_success_from_args([ "rm", "-rf", SUBSCRIPTION_UPDATE_ROLLBACK_DIR ]);
+}
+
+function finish_refresh_filters(snapshot) {
+    let result = filter_selection.finish(snapshot,
+        guard_subscription_source_update ? SUBSCRIPTION_UPDATE_ROLLBACK_DIR : null);
+    // A partial filter migration must not ride along with a successful sibling.
+    if (!result.ok && guard_subscription_source_update)
+        die("Failed to reconcile subscription filters\n");
+    return result;
 }
 
 function write_source_metadata_output(metadata, metadata_output_path) {
@@ -1595,13 +1641,7 @@ function subscription_source_due_result(section, entry, now) {
 }
 
 function source_revision(source) {
-    let path = source_json_path(TMP_SUBSCRIPTION_FOLDER, source);
-    if (fs.stat(path) == null)
-        return "";
-    // Permissions, hard-link snapshots and rollback can change stat metadata
-    // without changing the last accepted response.
-    let digest = split(command_output_from_args([ "sha256sum", path ]), " ")[0];
-    return match(digest, /^[0-9a-f]{64}$/) != null ? digest : null;
+    return source_cache.revision(TMP_SUBSCRIPTION_FOLDER, source);
 }
 
 // Only private response files are written here. UCI, the active cache, filter
@@ -1897,7 +1937,7 @@ function subscription_update_section(section, force, now, summary) {
     finalize_subscription_section_metadata(section_name_value, metadata_tmpfile, superseded > 0);
 
     if (superseded == 0) {
-        let filters = filter_selection.finish(filter_snapshot);
+        let filters = finish_refresh_filters(filter_snapshot);
         if (!filters.ok) {
             if (summary != null)
                 summary.failed += failed + 1;
@@ -2004,7 +2044,7 @@ function subscription_update_selected_source(sections, section_name_value, sourc
     unlink_path(metadata_output_path);
 
     if (update_result == 0 || update_result == 2) {
-        let filters = filter_selection.finish(filter_snapshot);
+        let filters = finish_refresh_filters(filter_snapshot);
         if (!filters.ok)
             return 1;
         if (filters.changed)
@@ -2168,9 +2208,13 @@ function prepare_subscription_cache_section(state, section) {
 }
 
 function prepared_runtime_cache_should_skip(sections, section_cache_dir, phase, already_prepared) {
+    // A guarded refresh already staged its sources and reconciled filters.
+    // Missing UI metadata must not trigger relocation, a second migration
+    // or flash persistence before the candidate has been accepted.
     return as_string(phase) == "runtime" &&
         as_string(already_prepared) == "1" &&
-        !runtime_cache_missing(sections, section_cache_dir);
+        (fs.stat(SUBSCRIPTION_UPDATE_ROLLBACK_DIR) != null ||
+            !runtime_cache_missing(sections, section_cache_dir));
 }
 
 function recover_subscription_sources_for_sections(sections) {

@@ -561,8 +561,10 @@ function validate_staged_list_download(path, format) {
 }
 
 function owner_pid() {
-    let pid = trim(command_output_from_args([ "sh", "-c", "echo $PPID" ]));
-    return match(pid, /^[0-9]+$/) != null ? pid : "0";
+    // A shell inside popen() may report the short-lived wrapper as its
+    // parent. A concurrent selector writer would then reclaim a live lock.
+    let pid = split(fs.readfile("/proc/self/stat") || "", " ")[0];
+    return match(pid, /^[1-9][0-9]*$/) != null ? pid : "0";
 }
 
 function generation_identity(signature) {
@@ -4048,12 +4050,25 @@ function log_file_lines_from_text(text, level, prefix) {
             log_message(as_string(prefix) + as_string(line), level);
 }
 
-function xrust_runtime_success(args) {
+function xrust_runtime_success(args, cold_snapshot) {
     let command_args = [ LIB_DIR + "/xrust/runtime.uc" ];
     for (let arg in args)
         push(command_args, arg);
 
-    let result = module_env_capture(subscription_cache_env(), command_args);
+    let env = subscription_cache_env();
+    if (args[0] == "prepare-config-stage") {
+        // Only a live, owned runtime may authorize skipping an empty group.
+        // No snapshot means strict generation; unrelated updates still work.
+        let snapshot = args[5] + ".selectors";
+        env.FORKOP_REFRESH_SELECTORS = snapshot;
+        if (length(uci_core.section_objects(CONFIG_NAME, "priority_group")) &&
+            service_state_success([ "sing-box-current-owned-service-runtime" ]) &&
+            !module_success([ LIB_DIR + "/service/lifecycle.uc", "save-selector-state", snapshot, "probe" ]))
+            fs.unlink(snapshot);
+    }
+    else if (args[0] == "init-config")
+        env.FORKOP_REFRESH_SELECTORS = cold_snapshot;
+    let result = module_env_capture(env, command_args);
     if (result.output != "")
         log_file_lines_from_text(result.output, "debug", "Xrust runtime: ");
     return result.status == 0;
@@ -4067,13 +4082,13 @@ function run_pending_reload_if_requested() {
     service_state_success([ "run-pending-reload-if-requested", PENDING_RELOAD_FILE, SERVICE_INIT ]);
 }
 
-function subscription_prepare_cache_request(force, target_section, target_source_index, guarded, direct_dir) {
+function subscription_prepare_cache_request(force, target_section, target_source_index, direct_dir, record_timestamps) {
     let result = subscription_cache_capture([
         "update-request",
         force ? "1" : "0",
         as_string(target_section),
         as_string(target_source_index),
-        guarded ? "1" : "0", direct_dir || "", guarded ? "1" : "0"
+        "1", direct_dir || "", record_timestamps ? "1" : "0"
     ]);
     if (result.status != 0) {
         log_file_lines_from_text(result.output, "error", "subscription update: ");
@@ -4147,7 +4162,7 @@ function subscription_hot_transition(config_path, prepared_work) {
     let had_cache = fs.stat(SECTION_CACHE_DIR) != null;
     if ((had_cache && !command_success_from_args([ "cp", "-R", "-p", SECTION_CACHE_DIR, backup + ".section-cache" ])) ||
         !command_success_from_args([ "cp", "-p", config_path, backup ]) ||
-        !module_success([ LIB_DIR + "/service/lifecycle.uc", "save-selector-state", backup + ".selectors" ])) {
+        !module_success([ LIB_DIR + "/service/lifecycle.uc", "save-selector-state", backup + ".selectors", "subscription" ])) {
         xrust_runtime_success([ "discard-config-stage", stage ]);
         command_success_from_args([ "rm", "-rf", work ]);
         return { handled: true, ok: subscription_apply_failure("backup_failed", "previous") };
@@ -4268,7 +4283,7 @@ function subscription_update_common_locked(force, target_section, target_source_
     subscription_failure_detail = null;
     subscription_outbounds_changed = false;
     subscription_incomplete = false;
-    let prepared = subscription_prepare_cache_request(force, target_section, target_source_index, true, direct_dir);
+    let prepared = subscription_prepare_cache_request(force, target_section, target_source_index, direct_dir, true);
     if (!prepared.ok)
         return false;
     let updated = prepared.updated;
@@ -4331,7 +4346,7 @@ function subscription_update_common_locked(force, target_section, target_source_
         // A subscription in one section restarts every selector, including manual
         // groups in other sections. Snapshot while the old API is still available.
         if (service_state_success([ "sing-box-current-owned-service-runtime" ]) &&
-            !module_success([ LIB_DIR + "/service/lifecycle.uc", "save-selector-state", backup + ".selectors" ])) {
+            !module_success([ LIB_DIR + "/service/lifecycle.uc", "save-selector-state", backup + ".selectors", "subscription" ])) {
             command_success_from_args([ "rm", "-rf", backup_dir ]);
             log_message("Cannot save manual selector choices; preserving the running subscription runtime", "error");
             return false;
@@ -4346,7 +4361,7 @@ function subscription_update_common_locked(force, target_section, target_source_
             log_message("Refusing subscription runtime update: the previous Xrust runtime did not stop safely", "error");
             return false;
         }
-        if (!xrust_runtime_success([ "init-config", "0", "1", "1", "", xrust_config_path ])) {
+        if (!xrust_runtime_success([ "init-config", "0", "1", "1", "", xrust_config_path ], backup + ".selectors")) {
             if (subscription_restore_runtime(backup, xrust_config_path, transition_timeout))
                 command_success_from_args([ "rm", "-rf", backup_dir ]);
             log_message("Failed to rebuild Xrust after subscription update", "error");
@@ -4489,13 +4504,16 @@ function subscription_prepare_only(target_section, target_source_index) {
     }
 
     let restored = subscription_cache_success([ "finish-source-update", "rollback" ]);
-    let prepared = restored ? subscription_prepare_cache_request(true, target_section, target_source_index) : { ok: false };
+    let prepared = restored ? subscription_prepare_cache_request(true, target_section,
+        target_source_index, "", false) : { ok: false };
+    // A successful check of an unchanged source should not hide a download
+    // failure and turn a previously aborted manual restart into a stop/start.
+    let ok = prepared.ok && (prepared.updated > 0 || !prepared.failed);
+    let finalized = restored && subscription_cache_success([ "finish-source-update", ok ? "commit" : "rollback" ]);
     release_runtime_lock(SUBSCRIPTION_UPDATE_LOCK_DIR);
     if (owns_reload_lock)
         release_runtime_lock(RELOAD_LOCK_DIR);
-    // A successful check of an unchanged source should not hide a download
-    // failure and turn a previously aborted manual restart into a stop/start.
-    if (!prepared.ok || (prepared.updated == 0 && prepared.failed > 0))
+    if (!ok || !finalized)
         exit(1);
 
     log_message(prepared.updated > 0 ?

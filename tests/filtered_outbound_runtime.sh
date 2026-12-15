@@ -157,3 +157,161 @@ for(let mode in ["Two","Three","mixed"]) {
 }
 ' "$WORK_DIR"
 printf 'Priority standby levels, direct fallback, re-enable and URLTest union checks passed\n'
+
+# The formerly fatal case: an entire second Priority group disappears,
+# not just an empty standby level. Never guess which group was selected.
+export TMP_SUBSCRIPTION_FOLDER="$WORK_DIR/subscriptions"
+export FORKOP_PERSISTENT_SUBSCRIPTION_CACHE_DIR="$WORK_DIR/cache"
+export FORKOP_UCI_STATE_FILE="$WORK_DIR/uci.state"
+export FORKOP_RUNTIME_STATE_DIR="$WORK_DIR/state"
+export FORKOP_SECTION_CACHE_DIR="$WORK_DIR/state/section-cache"
+mkdir -p "$WORK_DIR/cache" "$FORKOP_SECTION_CACHE_DIR"
+fixture="$WORK_DIR/priority-refresh.json"
+snapshot="$WORK_DIR/selector-snapshot"
+marker="$WORK_DIR/cache/.priority-omissions"
+cat >"$fixture" <<'JSON'
+{"settings":{".name":"settings",".type":"settings","log_level":"warn"},
+ "section":[{".name":"p",".type":"section","enabled":"1","action":"connection",
+  "subscription_urls":["https://fixture.example/sub"]}],
+ "priority_group":[
+  {".name":"wr",".type":"priority_group","section":"p","name":"WRultra1"},
+  {".name":"pg",".type":"priority_group","section":"p","name":"Working"}],
+ "priority_level":[
+  {".name":"lost",".type":"priority_level","group":"wr","name":"Lost","order":"0",
+   "filter_mode":"include","include_outbounds":["Missing"]},
+  {".name":"active",".type":"priority_level","group":"pg","name":"Primary","order":"0",
+   "filter_mode":"include","include_outbounds":["One"]},
+  {".name":"standby",".type":"priority_level","group":"pg","name":"Backup","order":"1",
+   "filter_mode":"include","include_outbounds":["Gone"]}
+ ]}
+JSON
+generate() {
+    ucode -L "$FORKOP_LIB" "$FORKOP_LIB/xrust/generator.uc" generate-config-fixture \
+        "${1:-$fixture}" "$WORK_DIR/refresh.json" 127.0.0.1
+}
+reject() {
+    local rc=0
+    generate "$@" 2>"$WORK_DIR/error" || rc=$?
+    [[ "$rc" == 2 ]] && grep -q "Priority group 'WRultra1'.*no usable proxy" "$WORK_DIR/error" ||
+        { cat "$WORK_DIR/error" >&2; echo "expected strict rejection" >&2; exit 1; }
+}
+finish() {
+    ucode -L "$FORKOP_LIB" "$FORKOP_LIB/subscription/cache.uc" finish-source-update "$1"
+}
+source="$TMP_SUBSCRIPTION_FOLDER/p-subscription-1.json"
+txn="$TMP_SUBSCRIPTION_FOLDER/.update-rollback"
+arm() {
+    local key
+    key=$(ucode -L "$FORKOP_LIB" -e 'print(require("xrust.rulesets").hash12("https://fixture.example/sub"));')
+    mkdir -p "$txn"
+    date +%s >"$txn/p.$key.timestamp"
+}
+publish() {
+    ucode -L "$FORKOP_LIB" "$FORKOP_LIB/xrust/runtime.uc" publish-section-cache "$WORK_DIR/refresh.json"
+}
+reject
+printf '{"p-out":"p-priority-pg-out"}\n' >"$snapshot"
+printf '{"p-out":["p-priority-wr-out","p-priority-pg-out"]}\n' >"$snapshot.groups"
+# A legacy section cache lacks policy identity. A successful normal
+# generation on the last known good feed seeds it without manual overrides.
+echo '{"priorityGroups":{"p-priority-wr-out":{}}}' >"$FORKOP_SECTION_CACHE_DIR/p.json"
+arm
+FORKOP_REFRESH_SELECTORS="$snapshot" reject
+finish rollback
+cp "$source" "$WORK_DIR/current"
+sed 's/Three/Missing/g' "$WORK_DIR/current" >"$source"
+generate
+publish
+cp "$WORK_DIR/current" "$source"
+export FORKOP_REFRESH_SELECTORS="$snapshot"
+reject  # unrelated section refresh
+arm
+sed 's/Missing/Typo/' "$fixture" >"$WORK_DIR/typo.json"
+reject "$WORK_DIR/typo.json"
+echo '{"p-out":["p-priority-pg-out"]}' >"$snapshot.groups"
+reject  # new group never applied
+echo '{"p-out":["p-priority-pg-out","p-priority-wr-out"]}' >"$snapshot.groups"
+for selected in p-priority-wr-out unknown One direct-out; do
+    printf '{"p-out":"%s"}\n' "$selected" >"$snapshot"
+    reject
+done
+printf '{"p-out":"p-priority-pg-out"}\n' >"$snapshot"
+sed 's/"One"/"Absent"/' "$fixture" >"$WORK_DIR/all-empty.json"
+reject "$WORK_DIR/all-empty.json"
+sed 's/"include_outbounds":\["One"\]/"direct":"1"/' "$fixture" >"$WORK_DIR/direct-only.json"
+reject "$WORK_DIR/direct-only.json"
+generate
+[[ ! -e "$marker" ]]
+ucode -L "$FORKOP_LIB" -e '
+let fs = require("fs"), policy = require("subscription.priority_omissions");
+let cfg = json(fs.readfile(ARGV[0]));
+let cache = json(fs.readfile(ARGV[0] + ".section-cache/p.json"));
+let live = {};
+for (let item in cfg.outbounds) live[item.tag] = item;
+assert(live["p-out"].default == "p-priority-pg-out", "live choice not preserved");
+assert(sprintf("%J", live["p-out"].outbounds) == sprintf("%J", ["p-priority-pg-out"]), "bypass introduced");
+assert(!live.Two && !live.Three && !live["p-priority-wr-out"], "unexpected outbound");
+assert(!cache.priorityGroups["p-priority-wr-out"] && !cache.outboundMetadata.names["p-priority-wr-out"], "stale metadata");
+assert(length(cache.priorityGroups["p-priority-pg-out"].levels)==2, "empty standby level lost");
+assert(!policy.matches({"p-out":"p-priority-wr-out"}) && policy.matches({"p-out":"p-priority-pg-out"}), "late selection race");
+' "$WORK_DIR/refresh.json"
+finish rollback
+unset FORKOP_REFRESH_SELECTORS
+reject
+arm
+FORKOP_REFRESH_SELECTORS="$snapshot" generate
+finish commit
+[[ -s "$marker" ]]
+if grep -q 'fixture.example' "$marker"; then exit 1; fi
+generate
+sed 's/".name":"p",".type":"section"/".type":"section",".index":7,".name":"p"/' "$fixture" >"$WORK_DIR/reordered.json"
+generate "$WORK_DIR/reordered.json"
+sed 's/one.example/changed.example/' "$WORK_DIR/current" >"$source"
+reject
+cp "$WORK_DIR/current" "$source"
+# Previously accepted, still missing: the omitted group is no longer live.
+echo '{"p-out":["p-priority-pg-out"]}' >"$snapshot.groups"
+arm
+FORKOP_REFRESH_SELECTORS="$snapshot" reject "$WORK_DIR/typo.json"
+FORKOP_REFRESH_SELECTORS="$snapshot" generate
+finish commit
+# Refuse an unverified stopped-service transaction when the generator
+# cannot run. Keep both the last source and its accepted restart permit.
+cp "$marker" "$WORK_DIR/before-stopped-update"
+arm
+cp "$source" "$txn/p-subscription-1.json"
+sed 's/one.example/changed.example/' "$WORK_DIR/current" >"$source"
+if FORKOP_LIB="$FORKOP_LIB" FORKOP_XRUST_BIN="$WORK_DIR/no-core" finish commit; then
+    echo "unchecked replacement committed" >&2
+    exit 1
+fi
+cmp "$WORK_DIR/current" "$source"
+cmp "$WORK_DIR/before-stopped-update" "$marker"
+generate
+sed 's/"One"/"Two"/' "$fixture" >"$WORK_DIR/edited.json"
+reject "$WORK_DIR/edited.json"
+reject "$WORK_DIR/all-empty.json"
+printf '{"p-out":"p-priority-wr-out"}\n' >"$snapshot"
+FORKOP_REFRESH_SELECTORS="$snapshot" reject
+sed 's/"Missing"/"Two"/' "$fixture" >"$WORK_DIR/recovered.json"
+generate "$WORK_DIR/recovered.json"
+[[ -s "$marker" ]] # generating a preview is not a publication
+transaction="$FORKOP_SECTION_CACHE_DIR.reload.test"
+runtime() { ucode -L "$FORKOP_LIB" "$FORKOP_LIB/xrust/runtime.uc" "$@"; }
+runtime publish-section-cache "$WORK_DIR/refresh.json" "$transaction"
+[[ -s "$marker" ]]
+runtime finish-section-cache "$transaction" restore
+[[ -s "$marker" ]]
+generate # an aborted full reload must leave the prior generation rebuildable
+generate "$WORK_DIR/recovered.json"
+runtime publish-section-cache "$WORK_DIR/refresh.json" "$transaction"
+[[ -s "$marker" ]]
+runtime finish-section-cache "$transaction" commit
+[[ ! -e "$marker" ]]
+reject
+cp "$WORK_DIR/before-stopped-update" "$marker"
+generate "$WORK_DIR/recovered.json"
+publish
+[[ ! -e "$marker" ]]
+reject
+printf 'Inactive Priority omission, safe restart and rollback checks passed\n'

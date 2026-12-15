@@ -523,6 +523,8 @@ function finish_section_cache_transaction(transaction, restore) {
             return false;
         }
     }
+    if (!restore && !require("subscription.priority_omissions").retire(transaction))
+        return false;
     if (!command_success_from_args([ "rm", "-rf", transaction ]))
         log_message("Section cache is ready; could not remove recovery files at " + transaction, "warn");
     return true;
@@ -553,6 +555,11 @@ function publish_section_cache(temp_config_path, retained_transaction) {
     let candidate = transaction + "/candidate";
     let previous = transaction + "/previous";
     let prepared = fs.chmod(transaction, 0700) && fs.mkdir(candidate, 0700);
+    // A retained cache is provisional until the workers and nftables
+    // succeed. A restore must leave the previous restart permit intact.
+    if (prepared && retained_transaction && fs.stat(source_dir + "/.retire-priority"))
+        prepared = common.copy_private_file_atomic(source_dir + "/.retire-priority",
+            transaction + "/.retire-priority");
     for (let entry in entries) {
         if (!prepared)
             break;
@@ -571,7 +578,8 @@ function publish_section_cache(temp_config_path, retained_transaction) {
         return false;
     }
     let published = SINGBOX_CONFIG_FAIL_PHASE != "cache-publish" && fs.rename(candidate, SECTION_CACHE_DIR);
-    if (!published || SINGBOX_CONFIG_FAIL_PHASE == "cache-after-publish") {
+    if (!published || SINGBOX_CONFIG_FAIL_PHASE == "cache-after-publish" ||
+        (!retained_transaction && !require("subscription.priority_omissions").retire(source_dir))) {
         // Keep recovery files if withdrawing the candidate or restoring the
         // previous directory fails; do not delete the only surviving old set.
         if ((published && !fs.rename(SECTION_CACHE_DIR, candidate)) ||
@@ -718,7 +726,7 @@ function restore_dns_config(backup_path, config_path) {
     return common.copy_private_file_atomic(backup_path, config_path);
 }
 
-function init_config(populate_nft, caches_prepared, no_refresh, prepared_deferred_sections, stage_path, validate_now, applied_path) {
+function init_config(populate_nft, caches_prepared, no_refresh, prepared_deferred_sections, stage_path, validate_now, applied_path, recheck_priority) {
     let settings = uci_settings();
     let config_path = applied_path || option(settings, "config_path", "");
     if (config_path == "") {
@@ -763,6 +771,7 @@ function init_config(populate_nft, caches_prepared, no_refresh, prepared_deferre
         getenv("FORKOP_RULESET_COLD_START") == "1";
     let generate_status = command_status(
         command_env({ FORKOP_APPLIED_XRUST_CONFIG_PATH: config_path,
+            FORKOP_RECHECK_PRIORITY_CACHE: recheck_priority ? "1" : "0",
             FORKOP_RULESET_GUARD_MAP: cold ? "1" : "0" }) + " " +
         module_command([
             LIB_DIR + "/xrust/generator.uc",
@@ -791,6 +800,13 @@ function init_config(populate_nft, caches_prepared, no_refresh, prepared_deferre
         exit(retryable ? generate_status : 1);
     }
     log_file_lines(runtime_log, "warn", "Xrust config generator: ");
+    if (recheck_priority) {
+        // Only the staged restart authorization belongs to this transaction.
+        // No ruleset downloads, runtime publication or service start.
+        discard_config_stage(temp_config);
+        remove_file(runtime_log);
+        return;
+    }
 
     // Cold start keeps the service proxy available behind a scoped guard.
     // A live transition must resolve every newly declared list before ACK:
@@ -890,6 +906,8 @@ else if (mode == "publish-reload-config") {
     let path = ARGV[2] || "";
     exit(path != "" && ensure_parent_dir(path) && common.copy_private_file_atomic(ARGV[1], path) ? 0 : 1);
 }
+else if (mode == "recheck-priority-cache")
+    init_config(false, true, true, "", "", false, "", true);
 else if (mode == "init-config")
     init_config(arg_bool(ARGV[1] || "1"), arg_bool(ARGV[2] || "0"), arg_bool(ARGV[3] || "0"), ARGV[4] || "", "", true, ARGV[5]);
 else if (mode == "prepare-config-stage")

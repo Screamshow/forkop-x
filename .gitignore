@@ -30,6 +30,7 @@ ops/deployed-nginx/
 !/tests/subscription_recovery.uc
 !/tests/subscription_recovery.sh
 !/tests/subscription_batch_outcome.sh
+!/tests/subscription_priority_refresh.sh
 !/tests/subscription_reality_filter.sh
 !/tests/editor_preview_download.py
 !/tests/luci_save_apply.cjs

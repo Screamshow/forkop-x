@@ -50,7 +50,7 @@ const RUNTIME_STABLE_MIN_AGE = getenv("FORKOP_RUNTIME_STABLE_MIN_AGE") || "2";
 const AUTOMATIC_LATENCY_TEST_LOCK_DIR = getenv("FORKOP_AUTOMATIC_LATENCY_TEST_LOCK_DIR") || RUNTIME_STATE_DIR + "/automatic-latency-test.lock";
 const AUTOMATIC_LATENCY_RETRY_LOCK_DIR = AUTOMATIC_LATENCY_TEST_LOCK_DIR + ".retry";
 const RELOAD_LOCK_DIR = getenv("FORKOP_RELOAD_LOCK_DIR") || "/var/run/forkop.reload.lock";
-const PENDING_RELOAD_FILE = getenv("FORKOP_PENDING_RELOAD_FILE") || "/var/run/forkop/reload.pending";
+const PENDING_RELOAD_FILE = getenv("FORKOP_PENDING_RELOAD_FILE") || RUNTIME_STATE_DIR + "/reload.pending";
 const SERVICE_INIT = getenv("FORKOP_SERVICE_INIT") || "/etc/init.d/forkop";
 const AUTOMATIC_LATENCY_BATCH_SIZE = int(getenv("FORKOP_AUTOMATIC_LATENCY_BATCH_SIZE") || "4");
 const AUTOMATIC_LATENCY_BATCH_PAUSE = getenv("FORKOP_AUTOMATIC_LATENCY_BATCH_PAUSE") || "1";
@@ -1658,6 +1658,28 @@ function clash_api(action, arg1, arg2, arg3) {
     return 1;
 }
 
+// Use the very same owner lock held from subscription staging through
+// reload acknowledgment/rollback. A held() check would race the actual PUT.
+function manual_selector_write(group, member) {
+    let locks = require("core.locks");
+    let pid = split(fs.readfile("/proc/self/stat") || "", " ")[0];
+    if (!locks.acquire(RELOAD_LOCK_DIR, pid))
+        return clash_json_error("Forkop is busy; retry the selection after the update");
+    let status;
+    try {
+        status = clash_api("set_group_proxy", group, member, "");
+    }
+    catch (e) {
+        status = null;
+    }
+    locks.release(RELOAD_LOCK_DIR);
+    // A settings change may have deferred its own reload behind our PUT.
+    // Hand it off even if the controller rejected the manual selection.
+    if (fs.stat(PENDING_RELOAD_FILE) || fs.stat(PENDING_RELOAD_FILE + ".applying"))
+        module_success(LIB_DIR + "/service/initd.uc", [ "drain-pending-reload" ]);
+    return status ?? clash_json_error("Could not change selector");
+}
+
 function automatic_latency_sweep(start_kind, proxy_tags, pending_signature,
     pending_generation, config_path, owner_pid, xrust_pid_before, progress_path) {
     log_message((as_string(start_kind) == "resume" ? "Resuming interrupted" : "Starting new") +
@@ -2084,6 +2106,8 @@ else if (mode == "fakeip-public-ip-comparison-available-fixture")
     fakeip_public_ip_comparison_available_fixture(ARGV[1]);
 else if (mode == "check-fakeip-fixture")
     exit(check_fakeip_fixture(ARGV[1]));
+else if (mode == "manual-selector-write")
+    exit(manual_selector_write(ARGV[2], ARGV[3]));
 else if (mode == "clash-api")
     exit(clash_api(ARGV[1], ARGV[2], ARGV[3], ARGV[4]));
 else if (mode == "clash-api-address")

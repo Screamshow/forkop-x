@@ -52,7 +52,8 @@ trap 'rm -rf "$WORK_DIR"' EXIT
   cat <<'UC'
 const AUTOMATIC_LATENCY_PENDING_FILE = "latency", RELOAD_LOCK_DIR = "lock";
 const STATE_UC = "state", UPDATES_UC = "updates", RULESET_CACHE_UC = "rulesets";
-let fs = { stat: () => null };
+const BACKUP_PENDING_DIR = "backup-pending";
+let fs = { stat: () => null, lstat: () => null };
 let calls = [];
 function log_message() {}
 function owner_pid() { return 1; }

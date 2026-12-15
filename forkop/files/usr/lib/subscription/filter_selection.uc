@@ -321,7 +321,76 @@ function binding_records(saved, side, values) {
     return [];
 }
 
-function finish(before) {
+function set_values(item, value) {
+    let option = CONFIG + "." + item.owner + "." + item.field;
+    if (item.nested != "") {
+        let settings = json(uci.get(option));
+        settings[item.nested] ||= {};
+        settings[item.nested][item.nested_field] = value;
+        value = sprintf("%J", settings);
+    }
+    return uci.set(option, value, true);
+}
+
+function ownership(item) {
+    let owner = uci.get_all(CONFIG, item.owner);
+    let parent = owner?.group ? uci.get_all(CONFIG, owner.group) : null;
+    return [ owner?.[".type"], owner?.section, owner?.group, parent?.[".type"], parent?.section ];
+}
+
+// One reconciliation per rule per batch. Save only the migrated fields and
+// the private binding sidecar, before either can become visible to generation.
+function journal(dir, rule, target, changes) {
+    let file = dir + "/" + rule + ".filters";
+    let previous = fs.readfile(target);
+    if ((previous == null && fs.stat(target) != null) || fs.stat(file) != null)
+        return false;
+    for (let change in changes) {
+        let item = change.item;
+        change.ownership = ownership(item);
+        change.original = item.nested == "" ? uci.get_all(CONFIG, item.owner)[item.field] : item.values;
+    }
+    return common.secure_private_dir(dir) &&
+        common.write_private_json_file(file + ".new", { previous, changes }) != null &&
+        fs.rename(file + ".new", file);
+}
+
+// Keep the journal until the whole batch has been rolled back. Retrying is
+// safe: never overwrite a selector the user has since changed in LuCI.
+function rollback(dir) {
+    let files = fs.glob(dir + "/*.filters") || [];
+    if (!length(files))
+        return true;
+    if (!uci.reload(CONFIG))
+        return false;
+    let changed = false;
+    for (let file in files) {
+        let entry = match(fs.basename(file), /^([A-Za-z0-9_-]+)\.filters$/);
+        let saved = common.read_json_file(file);
+        if (!entry || type(saved?.changes) != "array" || !exists(saved, "previous"))
+            return false;
+        for (let change in saved.changes) {
+            if (sprintf("%J", ownership(change.item)) != sprintf("%J", change.ownership) ||
+                sprintf("%J", current_values(change.item)) != sprintf("%J", change.names))
+                continue;
+            if (!set_values(change.item, change.original))
+                return false;
+            changed = true;
+        }
+        let target = path(entry[1]);
+        if (saved.previous == null) {
+            if (fs.stat(target) != null && !fs.unlink(target))
+                return false;
+        }
+        else if (fs.readfile(target) !== saved.previous &&
+            (common.write_private_file(target + ".new", saved.previous) == null ||
+                !fs.rename(target + ".new", target)))
+            return false;
+    }
+    return !changed || uci.commit(CONFIG, true);
+}
+
+function finish(before, rollback_dir) {
     if (!uci.reload(CONFIG))
         return { ok: false, changed: false };
     let next = before.has_selections ? candidates(before.section) : [];
@@ -353,21 +422,15 @@ function finish(before) {
         saved[item.key]["_" + item.side + "_previous"] = { values: list(item.values), records: old.records };
     }
     let target = path(before.section[".name"]);
+    if (rollback_dir && (length(changes) || fs.readfile(target) != sprintf("%J\n", saved)) &&
+        !journal(rollback_dir, before.section[".name"], target, changes))
+        return { ok: false, changed: false };
     if (!publish(target, saved))
         return { ok: false, changed: false };
-    for (let change in changes) {
-        let item = change.item;
-        let value = change.names;
-        if (item.nested != "") {
-            let settings = json(uci.get(CONFIG + "." + item.owner + "." + item.field));
-            settings[item.nested] ||= {};
-            settings[item.nested][item.nested_field] = value;
-            value = sprintf("%J", settings);
-        }
-        if (!uci.set(CONFIG + "." + item.owner + "." + item.field, value))
+    for (let change in changes)
+        if (!set_values(change.item, change.names))
             return { ok: false, changed: false };
-    }
-    if (length(changes) && !uci.commit(CONFIG))
+    if (length(changes) && !uci.commit(CONFIG, true))
         return { ok: false, changed: false };
     if (!publish(target, committed_saved))
         return { ok: false, changed: false };
@@ -382,4 +445,4 @@ function bound_names(saved, side, values) {
 }
 
 return { connection, previous_connections, migrate_identity_keys, migrate_identity_bindings,
-    candidates, reconcile, snapshot, selected_aliases, finish, read, urltest_key, priority_key, bound_names };
+    candidates, reconcile, snapshot, selected_aliases, finish, rollback, read, urltest_key, priority_key, bound_names };
