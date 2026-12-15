@@ -483,9 +483,15 @@ function clash_api_json(action, arg1, arg2, arg3) {
     }
 }
 
-function capture_selector_state() {
+function capture_selector_state(groups) {
     let payload = clash_api_json("get_proxies");
-    return type(payload?.proxies) == "object" ? selector_state_from_proxies_payload(payload) : null;
+    if (type(payload?.proxies) != "object")
+        return null;
+    let choices = selector_state_from_proxies_payload(payload);
+    if (groups != null)
+        for (let parent in keys(choices))
+            groups[parent] = filter(payload.proxies[parent].all, tag => index(tag, "-priority-") >= 0);
+    return choices;
 }
 
 function restore_selector_state(snapshot) {
@@ -510,9 +516,12 @@ function restore_selector_state(snapshot) {
     return 1;
 }
 
-function save_selector_state(path) {
-    let snapshot = capture_selector_state();
-    if (snapshot == null)
+function save_selector_state(path, mode) {
+    let groups = mode == "probe" || mode == "subscription" ? {} : null;
+    let snapshot = capture_selector_state(groups);
+    if (snapshot == null || (mode == "subscription" && !require("subscription.priority_omissions").matches(snapshot)))
+        return 1;
+    if (groups != null && common.write_private_json_file(path + ".groups", groups) == null)
         return 1;
     return common.write_private_file(path, sprintf("%J", snapshot)) != null ? 0 : 1;
 }
@@ -2820,7 +2829,7 @@ else if (mode == "enable")
 else if (mode == "disable")
     status = disable_service();
 else if (mode == "save-selector-state")
-    status = save_selector_state(ARGV[1]);
+    status = save_selector_state(ARGV[1], ARGV[2]);
 else if (mode == "restore-selector-state")
     status = restore_saved_selector_state(ARGV[1]);
 else if (mode == "dnsmasq-restore" || mode == "restore-dnsmasq")

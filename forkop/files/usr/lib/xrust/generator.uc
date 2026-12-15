@@ -10,6 +10,7 @@ let runtime_constants = require("xrust.constants");
 let cache_identity = require("xrust.cache_identity");
 let filter_identity = require("subscription.filter_identity");
 let filter_selection = require("subscription.filter_selection");
+let priority_omissions = require("subscription.priority_omissions");
 // Keep private connection identities out of outboundMetadata/UI caches.
 let subscription_filter_connections = {};
 let subscription_previous_connections = {};
@@ -1909,6 +1910,8 @@ function add_priority_group_outbound(config, section, group_id, urltest_candidat
     let outbounds = priority_group_outbounds(levels);
     let priority_tag = priority_outbound_tag(section_name, group_id);
     let display_name = connections.priority_group_display_name(section, group_id);
+    if (length(outbounds) == 0)
+        return { tag: "", outbounds, missing: priority_tag, group_id, display_name };
     let outbound = {
         type: "selector",
         tag: priority_tag,
@@ -1920,6 +1923,7 @@ function add_priority_group_outbound(config, section, group_id, urltest_candidat
     runtime_subscription.remember_outbound_metadata(state, priority_tag, display_name, outbound);
     runtime_subscription.remember_priority_group(state, priority_tag, {
         id: group_id,
+        refreshPolicy: priority_omissions.group_policy(section, uci_cursor(), group_id),
         tag: priority_tag,
         section: section_name,
         displayName: display_name,
@@ -1936,9 +1940,6 @@ function add_priority_group_outbound(config, section, group_id, urltest_candidat
         levels
     });
 
-    if (length(outbounds) == 0)
-        runtime_generate_unsupported("Priority group '" + display_name + "' in rule '" + section_name + "' has no usable proxy outbounds after filtering");
-
     push(config.outbounds, outbound);
     return {
         tag: priority_tag,
@@ -1953,6 +1954,7 @@ function add_proxy_selector(config, section, selector_tags, urltest_candidate_ta
     let selector_default = selector_tags[0];
     let urltest_tags = [];
     let priority_tags = [];
+    let missing = [], usable = [];
     let managed = {};
     let group_outbounds = {};
 
@@ -1973,9 +1975,13 @@ function add_proxy_selector(config, section, selector_tags, urltest_candidate_ta
         let priority = add_priority_group_outbound(config, section, group_id, urltest_candidate_tags, state);
         for (let member in priority.outbounds)
             managed[member] = true;
-        if (priority.tag == "")
+        if (priority.tag == "") {
+            push(missing, priority);
             continue;
-
+        }
+        // Direct alone is never a substitute for a filtered proxy.
+        if (length(filter(priority.outbounds, tag => tag != runtime_constants.DIRECT_OUTBOUND_TAG)))
+            push(usable, priority.tag);
         push(priority_tags, priority.tag);
     }
 
@@ -1991,6 +1997,17 @@ function add_proxy_selector(config, section, selector_tags, urltest_candidate_ta
         for (let tag in priority_tags)
             push(selector_outbounds, tag);
         selector_default = length(urltest_tags) > 0 ? urltest_tags[0] : priority_tags[0];
+    }
+
+    if (length(missing)) {
+        let selected = priority_omissions.approved(section, uci_cursor(), filter_selection.read(section_name),
+            selector_tag, missing, [ ...urltest_tags, ...usable ]);
+        if (!selected)
+            runtime_generate_unsupported("Priority group '" + missing[0].display_name + "' in rule '" +
+                section_name + "' has no usable proxy outbounds after filtering");
+        selector_default = selected;
+        for (let group in missing)
+            warn("Skipping empty inactive Priority group '", group.display_name, "' in rule '", section_name, "' after filtering\n");
     }
 
     if (length(selector_outbounds) == 0)
@@ -3587,6 +3604,8 @@ function generate_config(output_path, service_address, mwan3_active, supports_xh
             exit(1);
         }
     }
+    if (!bootstrap_lists && !priority_omissions.stage(output_path + ".section-cache"))
+        runtime_generate_unsupported("failed to stage inactive Priority group choices");
     if (!write_json_file(output_path, config)) {
         warn("failed to write ", output_path, "\n");
         exit(1);

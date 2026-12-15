@@ -136,6 +136,21 @@ for version in 1.14.2-x-1.0.4 1.14.2-rust-x-0.0.12; do
         let cache = require("subscription.source_cache");
         assert(cache.read(ARGV[0], "test-subscription-1").profile.url == "https://cache.example/test-b");
     ' "$WORK/actual/persistent"
+    # Missing section metadata during candidate generation must never
+    # publish a guarded source to flash, even if a later rollback restores RAM.
+    runtime="$WORK/actual/sing-box/subscriptions"
+    file=test-subscription-1.json
+    mkdir "$runtime/.update-rollback"
+    ln "$runtime/$file" "$runtime/.update-rollback/$file"
+    cp "$WORK/actual/persistent/$file" "$WORK/accepted"
+    sed 's/b.invalid/provisional.invalid/' "$runtime/$file" > "$runtime/new"
+    mv "$runtime/new" "$runtime/$file"
+    grep -q provisional.invalid "$runtime/$file"
+    FORKOP_SECTION_CACHE_DIR="$WORK/empty" ucode -L "$FORKOP_LIB" "$SOURCE" prepare-caches runtime 1 1
+    grep -q provisional.invalid "$runtime/$file"
+    ucode -L "$FORKOP_LIB" "$SOURCE" finish-source-update rollback
+    grep -q b.invalid "$runtime/$file"
+    cmp "$WORK/accepted" "$WORK/actual/persistent/$file"
     # Clear only this test's runtime via the module's normal format migration.
     printf '9\n' > "$WORK/actual/persistent/cache-format"
     printf 'old-format' > "$WORK/actual/state/cache-format"

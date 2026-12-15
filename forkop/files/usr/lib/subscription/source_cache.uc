@@ -62,4 +62,18 @@ function publish(path, payload, profile, previous_text) {
     return true;
 }
 
-return { read, same_profile, publish };
+// Permissions, hard links and rollback can change stat metadata without
+// changing the accepted response. Bind both prefetch and restart to its bytes.
+function revision(dir, source) {
+    let path = dir + "/" + source + ".json";
+    if (fs.stat(path) == null)
+        return "";
+    let quoted = "'" + replace(path, /'/g, "'\\''") + "'";
+    let pipe = fs.popen("sha256sum " + quoted + " 2>/dev/null", "r");
+    if (!pipe)
+        return null;
+    let digest = split(pipe.read("all") || "", " ")[0];
+    return pipe.close() == 0 && match(digest, /^[0-9a-f]{64}$/) ? digest : null;
+}
+
+return { read, same_profile, publish, revision };
