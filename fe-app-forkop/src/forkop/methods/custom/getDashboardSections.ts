@@ -26,7 +26,10 @@ type ClashProxyEntry = {
 
 type PriorityLatencies = {
   groups?: Record<string, Record<string, number>>;
-  latest?: Record<string, { delay: number; start: number; end: number }>;
+  latest?: Record<
+    string,
+    { delay?: number; start?: number; end?: number; pending?: number }
+  >;
 };
 
 async function readPriorityLatencies(): Promise<PriorityLatencies> {
@@ -53,14 +56,20 @@ function priorityMemberLatency(
   const saved = measurements.groups?.[group]?.[code] || 0;
   const background = measurements.latest?.[code];
   const at = Date.parse(last?.time || '');
-  // Clash stores only one value per node. If it came from our display
-  // sweep, show only the sample for this group's URL. A newer active or
-  // manual check keeps working exactly as before.
+  // A shared tag can change in Clash before the worker gets its HTTP
+  // response. Bound the guard in case the worker exits during the GET.
   if (
-    background &&
-    last?.delay === background.delay &&
-    at >= background.start &&
-    at <= background.end
+    background?.pending &&
+    at >= background.pending &&
+    at <= background.pending + 4000
+  )
+    return saved;
+  // A newer sweep may already have superseded the Clash snapshot.
+  if (
+    background?.start != null &&
+    background.end != null &&
+    (at < background.start ||
+      (last?.delay === background.delay && at <= background.end))
   )
     return saved;
   return last?.delay || saved;
@@ -1510,11 +1519,13 @@ function getOutboundMetadata(dashboardCache?: DashboardSectionCache) {
 
 export async function getDashboardSections(): Promise<IGetDashboardSectionsResponse> {
   const configSections = hydrateConfigSections(await getConfigSections());
+  // Read the guard after Clash so an in-flight sample cannot overtake it.
+  const proxies = getClashApiProxies();
   const [clashProxies, runtimeMetadata, measurements] = await Promise.all([
-    getClashApiProxies(),
+    proxies,
     readRuntimeMetadata(),
     configSections.some(hasConfiguredPriorityList)
-      ? readPriorityLatencies()
+      ? proxies.then(() => readPriorityLatencies())
       : {},
   ]);
 

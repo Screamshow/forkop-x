@@ -58,6 +58,17 @@ tag=${5%/delay}
 tag=${tag##*/}
 url=${7#url=}
 printf '%s %s\n' "$tag" "$url" >>"$WORK/probes"
+if [ "$tag" = reserve%2Fsub ] && [ ! -f "$WORK/last-success" ]; then
+    # Inspect the cache while the HTTP response is still outstanding.
+    ucode -e '
+      let d=json(require("fs").readfile(ARGV[0]));
+      assert(d.latest["reserve/sub"].pending > 0, "missing in-flight marker");
+      if (ARGV[1] == "https://health.invalid/b")
+          assert(d.groups.p1["reserve/sub"] == 123 && d.groups.p2["reserve/sub"] == 123 &&
+                 !d.groups.p3?.["reserve/sub"], "first URL not published separately");
+    ' "$WORK/state/priority-latency.json" "$url" || exit 1
+    echo "$url" >>"$WORK/marked"
+fi
 if [ ! -f "$WORK/unblock" ]; then
     # Keep one display GET outstanding long enough for an active probe.
     timeout 6 sh -c 'while ! test -f "$WORK/unblock"; do sleep 0.02; done'
@@ -113,6 +124,8 @@ third https://health.invalid/b
 vpn-interface https://health.invalid/a
 EXPECTED
 sort "$WORK/probes" | diff -u "$WORK/expected" -
+test "$(wc -l <"$WORK/marked")" = 2
+! grep -q '"pending"' "$WORK/state/priority-latency.json" || exit 1
 test ! -e "$WORK/overlap"
 ucode -L "$FORKOP_LIB" -e '
   let d=require("core.common").read_json_file(ARGV[0]);

@@ -46,7 +46,7 @@ function config_stamp(path) {
 }
 
 function probe_plan(groups, config) {
-    let leaves = {}, seen = {}, plan = [];
+    let leaves = {}, seen = {}, first = {}, plan = [];
     for (let outbound in common.array_or_empty(config?.outbounds)) {
         // Interface-bound tunnels are concrete connections despite the
         // generated type. Never probe the unbound DIRECT fallback.
@@ -63,6 +63,12 @@ function probe_plan(groups, config) {
                 let key = sprintf("%J", [ tag, group.health_url ]);
                 if (!seen[key]) {
                     seen[key] = { tag, url: group.health_url, groups: [] };
+                    if (first[tag]) {
+                        first[tag].shared = true;
+                        seen[key].shared = true;
+                    }
+                    else
+                        first[tag] = seen[key];
                     push(plan, seen[key]);
                 }
                 if (index(seen[key].groups, group.tag) < 0)
@@ -128,7 +134,19 @@ function measure(plan, owner_alive, pid, lib) {
         let reload = auto && !deferred() && locks.acquire(reload_lock, pid);
         if (reload && !deferred() && owner_alive()) {
             let target = plan[at++];
-            let sample = probe(target, endpoint);
+            // Clash updates a single history slot before curl returns. Mark
+            // ambiguous tags first, then publish their results immediately.
+            let previous = data.latest[target.tag];
+            if (target.shared)
+                data.latest[target.tag] = { ...(previous || {}), pending: timestamp() };
+            let marked = target.shared && publish(data);
+            let sample = (!target.shared || marked) ? probe(target, endpoint) : null;
+            if (target.shared) {
+                if (previous)
+                    data.latest[target.tag] = previous;
+                else
+                    delete data.latest[target.tag];
+            }
             if (sample && owner_alive()) {
                 // The Clash endpoint writes only its display history. Keep
                 // the last successful measurement for each group's own URL.
@@ -139,7 +157,7 @@ function measure(plan, owner_alive, pid, lib) {
                 }
                 dirty++;
             }
-            if (owner_alive() && dirty && (dirty >= 8 || at == length(plan)) && publish(data))
+            if (owner_alive() && (marked || dirty >= 8 || (dirty && at == length(plan))) && publish(data))
                 dirty = 0;
         }
         if (reload)

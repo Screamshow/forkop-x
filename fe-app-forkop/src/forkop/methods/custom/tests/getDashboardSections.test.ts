@@ -692,6 +692,27 @@ describe('getDashboardSections', () => {
     // A display timeout clears the live Clash history. Dashboard still
     // shows the last success for its own health URL.
     const response = await mocks.getClashApiProxies.mock.results[0].value;
+    const pending = {
+      code: 0,
+      stdout: JSON.stringify({
+        groups: { 'main-priority-pg_main-out': { 'main-1-out': 317 } },
+        latest: { 'main-1-out': { pending: baseTime } },
+      }),
+    };
+    const firstLatency = async () => {
+      const result = await getDashboardSections();
+      return result.data[0].outbounds.find(
+        (item) => item.code === 'main-priority-pg_main-out',
+      )?.priorityInfo?.outbounds[1].latency;
+    };
+    // Clash already shows another URL, but the worker is still awaiting curl.
+    mocks.readForkopStatus.mockResolvedValueOnce(pending);
+    expect(await firstLatency()).toBe(317);
+    response.data.proxies['main-1-out'].history = [
+      { time: '2026-07-13T00:00:05.000Z', delay: 48 },
+    ];
+    mocks.readForkopStatus.mockResolvedValueOnce(pending);
+    expect(await firstLatency()).toBe(48);
     response.data.proxies['main-1-out'].history = [];
     const afterTimeout = await getDashboardSections();
     const priorityAfterTimeout = afterTimeout.data[0].outbounds.find(
