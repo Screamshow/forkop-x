@@ -192,6 +192,12 @@ function action_ui_read() {
 	let operation = http.formvalue('operation');
 	let subject = http.formvalue('subject');
 	try {
+		if (operation == 'priority_latencies' && subject == null) {
+			let results = ui_read_json_file('/var/run/forkop/priority-latency.json');
+			ui_read_result(0, sprintf('%J', ui_read_fields(results, ['groups', 'latest'])), '');
+			return;
+		}
+
 		if (operation == 'runtime_config' || operation == 'section_cache') {
 			let result = operation == 'runtime_config'
 				? ui_read_runtime_config(subject)

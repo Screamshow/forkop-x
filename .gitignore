@@ -241,3 +241,5 @@ ops/deployed-nginx/
 !/tests/restart_cache_candidate.sh
 !/tests/xrust_log_output.sh
 !/tests/openwrt_ip_namespace.py
+
+!/tests/priority_display_sweep.sh

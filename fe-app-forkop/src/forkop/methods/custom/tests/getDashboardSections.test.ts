@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => ({
   getClashApiProxies: vi.fn(),
   canUseDirectClashApi: vi.fn(),
   fsRead: vi.fn(),
+  readForkopStatus: vi.fn(),
   getCachedRuntimeUiState: vi.fn(),
 }));
 
@@ -21,6 +22,7 @@ vi.mock('../../shell', () => ({
 vi.mock('../../shell/readForkopStatus', () => ({
   isReadOnlyForkopView: () => false,
   readForkopRuntimeConfig: mocks.fsRead,
+  readForkopStatus: mocks.readForkopStatus,
 }));
 
 vi.mock('../../../services/runtimeUiState.service', () => ({
@@ -207,6 +209,9 @@ describe('getDashboardSections', () => {
     mocks.canUseDirectClashApi.mockReset();
     mocks.getCachedRuntimeUiState.mockReset();
     mocks.fsRead.mockReset();
+    mocks.readForkopStatus
+      .mockReset()
+      .mockResolvedValue({ code: 0, stdout: '{}' });
     mocks.fsRead.mockRejectedValue(new Error('cache miss'));
     vi.stubGlobal('fs', { read: mocks.fsRead });
     vi.stubGlobal('window', undefined);
@@ -227,6 +232,7 @@ describe('getDashboardSections', () => {
 
     expect(result.success).toBe(true);
     expect(section.latencyTestCode).toBe('main-out');
+    expect(mocks.readForkopStatus).not.toHaveBeenCalled();
     expect(section.latencyTestCodes).toEqual([
       'main-urltest-out',
       'main-1-out',
@@ -566,6 +572,12 @@ describe('getDashboardSections', () => {
             now: 'main-2-out',
             all: ['main-2-out', 'main-1-out'],
           }),
+          'main-1-out': proxy('VLESS', {
+            history: [{ time: '2026-07-13T00:00:00.010Z', delay: 620 }],
+          }),
+          'main-2-out': proxy('VLESS', {
+            history: [{ time: '2026-07-13T00:00:00.100Z', delay: 43 }],
+          }),
         },
       },
     });
@@ -608,6 +620,19 @@ describe('getDashboardSections', () => {
       }),
     );
 
+    const baseTime = Date.parse('2026-07-13T00:00:00Z');
+    mocks.readForkopStatus.mockResolvedValue({
+      code: 0,
+      stdout: JSON.stringify({
+        groups: {
+          'main-priority-pg_main-out': { 'main-1-out': 317, 'main-2-out': 112 },
+        },
+        latest: {
+          'main-1-out': { delay: 620, start: baseTime, end: baseTime + 20 },
+          'main-2-out': { delay: 112, start: baseTime, end: baseTime + 20 },
+        },
+      }),
+    });
     const result = await getDashboardSections();
     const [section] = result.data;
     const priority = section.outbounds.find(
@@ -615,6 +640,14 @@ describe('getDashboardSections', () => {
     );
 
     expect(result.success).toBe(true);
+    expect(mocks.readForkopStatus).toHaveBeenCalledWith(
+      'priority_latencies',
+      undefined,
+      5000,
+    );
+    expect(
+      priority?.priorityInfo?.outbounds.map((item) => item.latency),
+    ).toEqual([43, 317]);
     expect(priority).toMatchObject({
       displayName: 'Priority group',
       type: 'Priority',
@@ -655,6 +688,16 @@ describe('getDashboardSections', () => {
         country: undefined,
       },
     ]);
+
+    // A display timeout clears the live Clash history. Dashboard still
+    // shows the last success for its own health URL.
+    const response = await mocks.getClashApiProxies.mock.results[0].value;
+    response.data.proxies['main-1-out'].history = [];
+    const afterTimeout = await getDashboardSections();
+    const priorityAfterTimeout = afterTimeout.data[0].outbounds.find(
+      (item) => item.code === 'main-priority-pg_main-out',
+    );
+    expect(priorityAfterTimeout?.priorityInfo?.outbounds[1].latency).toBe(317);
   });
 
   it.each([false, true])(

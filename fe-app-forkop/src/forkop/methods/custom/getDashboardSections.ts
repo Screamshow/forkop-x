@@ -24,6 +24,48 @@ type ClashProxyEntry = {
   value: ClashAPI.ProxyBase;
 };
 
+type PriorityLatencies = {
+  groups?: Record<string, Record<string, number>>;
+  latest?: Record<string, { delay: number; start: number; end: number }>;
+};
+
+async function readPriorityLatencies(): Promise<PriorityLatencies> {
+  try {
+    const response = await readForkopStatus(
+      'priority_latencies',
+      undefined,
+      5000,
+    );
+    return response.code === 0 ? JSON.parse(response.stdout) || {} : {};
+  } catch {
+    return {};
+  }
+}
+
+function priorityMemberLatency(
+  code: string,
+  group: string,
+  entry: ClashProxyEntry | undefined,
+  measurements: PriorityLatencies,
+) {
+  if (!entry) return 0;
+  const last = entry.value.history?.[0];
+  const saved = measurements.groups?.[group]?.[code] || 0;
+  const background = measurements.latest?.[code];
+  const at = Date.parse(last?.time || '');
+  // Clash stores only one value per node. If it came from our display
+  // sweep, show only the sample for this group's URL. A newer active or
+  // manual check keeps working exactly as before.
+  if (
+    background &&
+    last?.delay === background.delay &&
+    at >= background.start &&
+    at <= background.end
+  )
+    return saved;
+  return last?.delay || saved;
+}
+
 type DashboardSectionCache = {
   version?: number;
   section?: string;
@@ -1016,6 +1058,7 @@ function buildPriorityInfo({
   config,
   entry,
   groupCache,
+  measurements,
   proxyByCode,
   manualLinkByCode,
   outboundMetadata,
@@ -1024,6 +1067,7 @@ function buildPriorityInfo({
   config: PriorityConfig;
   entry?: ClashProxyEntry;
   groupCache?: PriorityCacheGroup;
+  measurements: PriorityLatencies;
   proxyByCode: Map<string, ClashProxyEntry>;
   manualLinkByCode: Map<string, string>;
   outboundMetadata?: Forkop.GetOutboundMetadata;
@@ -1086,7 +1130,12 @@ function buildPriorityInfo({
         link,
         outboundMetadata,
       ),
-      latency: childEntry?.value?.history?.[0]?.delay || 0,
+      latency: priorityMemberLatency(
+        code,
+        config.code,
+        childEntry,
+        measurements,
+      ),
       type: childEntry?.value?.type || '',
       selected: selectedCode === code,
       country: showDetectedCountries
@@ -1164,6 +1213,7 @@ function buildProxyGroupOutbounds(
   outboundMetadata?: Forkop.GetOutboundMetadata,
   urltestGroups: Record<string, UrlTestCacheGroup> = {},
   priorityGroups: Record<string, PriorityCacheGroup> = {},
+  measurements: PriorityLatencies = {},
 ) {
   const sectionName = section['.name'];
   const selectorTag = getOutboundTagBySection(sectionName);
@@ -1268,6 +1318,7 @@ function buildProxyGroupOutbounds(
               config: priorityConfig,
               entry: item,
               groupCache: priorityGroups[code],
+              measurements,
               proxyByCode,
               manualLinkByCode,
               outboundMetadata,
@@ -1459,9 +1510,12 @@ function getOutboundMetadata(dashboardCache?: DashboardSectionCache) {
 
 export async function getDashboardSections(): Promise<IGetDashboardSectionsResponse> {
   const configSections = hydrateConfigSections(await getConfigSections());
-  const [clashProxies, runtimeMetadata] = await Promise.all([
+  const [clashProxies, runtimeMetadata, measurements] = await Promise.all([
     getClashApiProxies(),
     readRuntimeMetadata(),
+    configSections.some(hasConfiguredPriorityList)
+      ? readPriorityLatencies()
+      : {},
   ]);
 
   if (!clashProxies.success || !clashProxies.data?.proxies) {
@@ -1510,6 +1564,7 @@ export async function getDashboardSections(): Promise<IGetDashboardSectionsRespo
             outboundMetadata,
             urltestGroups,
             priorityGroups,
+            measurements,
           );
 
         return {

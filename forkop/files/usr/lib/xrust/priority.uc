@@ -7,6 +7,7 @@ let worker_identity = require("core.worker_identity");
 let core_url = require("core.url");
 let clash_api = require("xrust.clash_api");
 let constants = require("core.constants");
+let display = require("xrust.priority_display");
 
 let as_string = common.as_string;
 let read_json_file = common.read_json_file;
@@ -400,13 +401,28 @@ function worker() {
     for (let group in groups)
         states[group.tag] = init_group_state(group);
 
-    while (true)
-        if (!tick_groups(groups, states, clash_probe))
+    let pid = display.current_pid();
+    let ticks = worker_identity.start_ticks(pid);
+    let due = display.first_due(now_seconds());
+    while (true) {
+        let busy = tick_groups(groups, states, clash_probe);
+        let now = now_seconds();
+        if (now >= due) {
+            // Do not wait on a dashboard probe from the failover worker.
+            let args = [ "ucode", "-L", LIB_DIR, PRIORITY_UC, "display-worker", pid, ticks ];
+            let launched = command_status(command_from_args(args) + " </dev/null >/dev/null 2>&1 &") == 0;
+            due = display.advance_due(now, launched);
+        }
+        if (!busy)
             sleep(1000);
+    }
 }
 
 function stop_runtime() {
-    return worker_identity.stop(PRIORITY_PID_FILE, PRIORITY_UC, LIB_DIR) ? 0 : 1;
+    if (!worker_identity.stop(PRIORITY_PID_FILE, PRIORITY_UC, LIB_DIR))
+        return 1;
+    display.clear();
+    return 0;
 }
 
 function start_runtime() {
@@ -453,6 +469,11 @@ else if (mode == "stop-runtime")
     exit(stop_runtime());
 else if (mode == "worker")
     exit(worker());
+else if (mode == "display-worker")
+    display.run(priority_groups_from_cache(), ARGV[1], ARGV[2], LIB_DIR);
+else if (mode == "display-schedule-fixture")
+    write_json({ first: display.first_due(int(ARGV[1])),
+        next: display.advance_due(int(ARGV[1]), ARGV[2] == "1") });
 else if (mode == "select-fixture")
     select_fixture(ARGV[1], ARGV[2], ARGV[3], ARGV[4], ARGV[5]);
 else if (mode == "select-faster-fixture")
