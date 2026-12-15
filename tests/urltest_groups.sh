@@ -654,15 +654,17 @@ let native = outbound_by_tag(config, "Provider Native A");
 let detour = outbound_by_tag(config, "Provider Detour Only");
 let uses_detour = outbound_by_tag(config, "Provider Uses Detour");
 let builtin = outbound_by_tag(config, "proxy-urltest-out");
-if (!imported || !native || !detour || !uses_detour)
-    die("subscription prefix was not applied to every imported outbound\n");
+if (!imported || !native || !detour)
+    die("subscription prefix was not applied to every compatible outbound\n");
+// Xrust rejects VLESS dialer detours. Never turn one into a direct dial.
+if (uses_detour || outbound_by_tag(config, "Uses Detour") ||
+    contains(cache.urltestCandidateTags, "Provider Uses Detour"))
+    die("incompatible VLESS detour survived subscription filtering\n");
 if (length(imported.outbounds || []) != 1 || imported.outbounds[0] != "Provider Native A")
     die("subscription prefix did not rewrite imported URLTest group membership\n");
-if (uses_detour.detour != "Provider Detour Only")
-    die("subscription prefix did not rewrite detour references\n");
-if (!builtin || length(builtin.outbounds || []) != 3)
+if (!builtin || length(builtin.outbounds || []) != 2)
     die("prefixed node names did not match the configured URLTest filter\n");
-for (let tag in [ "Provider Native A", "Provider Detour Only", "Provider Uses Detour" ])
+for (let tag in [ "Provider Native A", "Provider Detour Only" ])
     if (!contains(builtin.outbounds, tag))
         die("built-in URLTest is missing a prefixed node\n");
 if (contains(cache.urltestCandidateTags || [], "Provider Native Group"))
@@ -955,7 +957,7 @@ printf("%J\n", { version: 1, format: "sing-box-json", outbounds: [
     node("proxy-14", uuid, { __forkop_hidden: true }),
     node("proxy-15", "00000000-0000-4000-8000-000000000002", { __forkop_hidden: true }),
     node("Helsinki", uuid, {}),
-    node("Uses detour", uuid, { detour: "proxy-14" })
+    { type: "selector", tag: "Choice", outbounds: ["proxy-14"], __forkop_allow_group: true }
 ] });
 ' >"$WORK_DIR/duplicate-urltest-feed.json"
 prepare_subscription_cache proxy 1 https://test.example/sub "$WORK_DIR/duplicate-urltest-feed.json"
@@ -989,7 +991,7 @@ let selector = by_tag["proxy-out"].outbounds;
 let scenario = ARGV[1];
 if (scenario == "on") {
     if (!("Automatic" in selector) || "proxy-14" in selector ||
-        !("proxy-14" in by_tag.Automatic.outbounds) || by_tag["Uses detour"].detour != "proxy-14")
+        !("proxy-14" in by_tag.Automatic.outbounds) || by_tag.Choice.outbounds[0] != "proxy-14")
         die("enabled provider URLTest changed\n");
     if (by_tag.Automatic.idle_timeout != "10m")
         die("a subscription URLTest idle timeout must be replaced with 10m\n");
@@ -997,8 +999,8 @@ if (scenario == "on") {
     if (by_tag.Automatic || by_tag["proxy-14"] || !("Helsinki" in selector))
         die("duplicate provider member remained after disabling import\n");
     if (scenario == "off") {
-        if (!("proxy-15" in selector) || by_tag["Uses detour"].detour != "Helsinki")
-            die("distinct member or detour reference was lost\n");
+        if (!("proxy-15" in selector) || by_tag.Choice.outbounds[0] != "Helsinki")
+            die("distinct member or selector reference was lost\n");
     } else {
         let local = by_tag["proxy-urltest-local-out"]?.outbounds;
         if (length(local) != 1 || local[0] != "Helsinki")
@@ -1017,8 +1019,9 @@ let group = (tag, outbounds) => { return {
   type: "urltest", tag, outbounds, __forkop_allow_group: true
 }; };
 printf("%J\n", {outbounds: [
-  leaf("Chained", {detour: "Upstream"}), leaf("A", {}), leaf("B", {}),
-  leaf("Collision", {detour: "A"}), leaf("Misleading", {remark: "A"}),
+  {type: "selector", tag: "Choice", outbounds: ["Upstream", "A"], __forkop_allow_group: true},
+  leaf("A", {}), leaf("B", {}), leaf("Misleading", {remark: "A"}),
+  leaf("Chained", {detour: "Upstream"}), leaf("Collision", {detour: "A"}),
   group("Upstream", ["Nested"]), group("Nested", ["A", "B"]), group("Unused", ["B"])
 ]});
 ' > "$WORK_DIR/group-detour-feed.json"
@@ -1035,8 +1038,9 @@ ucode -e '
 let config = json(require("fs").readfile(ARGV[0]));
 let outbounds = {};
 for (let node in config.outbounds) outbounds[node.tag] = node;
-assert(outbounds.Chained.detour == "Upstream", "hiding groups must preserve detours");
-assert(outbounds.Collision.detour == "A", "a display name overrode a technical detour tag");
+assert(!outbounds.Chained && !outbounds.Collision, "unsupported VLESS chains must be excluded");
+assert("Upstream" in outbounds.Choice.outbounds, "hiding groups must preserve selector dependencies");
+assert("A" in outbounds.Choice.outbounds, "a display name overrode a technical member tag");
 assert("Nested" in outbounds.Upstream.outbounds, "nested dependency missing");
 assert("A" in outbounds.Nested.outbounds && "B" in outbounds.Nested.outbounds, "group leaves missing");
 assert(outbounds.Unused == null, "unrelated hidden group was imported");
@@ -1054,7 +1058,7 @@ printf("%J\n", feed);
 ' "$WORK_DIR/group-detour-feed.json" > "$WORK_DIR/group-detour-duplicate.json"
 prepare_subscription_cache proxy 1 https://test.example/sub "$WORK_DIR/group-detour-duplicate.json"
 if generate_config "$WORK_DIR/group-detour-fixture.json" "$WORK_DIR/group-detour.json" 2>"$WORK_DIR/duplicate.log"; then
-  fail "ambiguous provider tag resolved to an arbitrary detour"
+  fail "ambiguous provider tag resolved to an arbitrary group member"
 fi
 grep -q 'matches duplicate provider tags' "$WORK_DIR/duplicate.log"
 
