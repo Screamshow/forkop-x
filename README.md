@@ -17,7 +17,7 @@ wget -qO- https://mirror.51343.ru/forkop/install.sh | sh -s -- --channel canary
 
 ### Исходный код Xrust для OpenWrt
 
-[Исходники Xrust Full по версиям и контрольные суммы](https://mirror.51343.ru/forkop/rust-x/sources/)
+[Исходники Xrust](https://mirror.51343.ru/forkop/rust-x/sources/)
 
 Выпуск обновлений Lite прекращён. Ранее выпущенные пакеты остаются в архиве.
 
