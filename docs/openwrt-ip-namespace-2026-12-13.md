@@ -45,13 +45,15 @@
 
 В Linux x86_64 нужны Python 3 с SO_MARK, libseccomp.so.2, unshare с
 разрешёнными пользовательскими пространствами и /dev/net/tun. Из корня Forkop X
-при соседнем dev Xrust и сохранённых образцах аудита выполнить
+укажите путь к исходникам Xrust и каталог образцов аудита с подкаталогами
+`root24` и `root`.
 
 ```sh
-export XRUST_TREE=../xrust-independent-review
+export XRUST_TREE="/path/to/xrust"
+AUDIT_SAMPLES="/path/to/ipcompare"
 for tree in root24 root; do
   taskset -c 0,1 python3 tests/openwrt_ip_namespace.py \
-    "../storage-audit-20261212/calls/ipcompare/$tree" || exit 1
+    "$AUDIT_SAMPLES/$tree" || exit 1
 done
 ```
 

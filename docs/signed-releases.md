@@ -2,8 +2,8 @@
 
 Run on the operator computer from the Forkop checkout with the reviewed
 release tooling. It requires Python 3, authenticated `gh`, OpenSSH and access
-to the existing mirror. The SSH key
-defaults to `~/.ssh/codex_forkop_mt6000`. The private APK signing key stays on
+to the existing mirror. Use `--ssh-key` to override the default SSH identity.
+The private APK signing key stays on
 the mirror; neither private key is uploaded to GitHub Actions.
 
 ```powershell
@@ -15,8 +15,9 @@ python scripts/release.py --forkop 2.2.3-canary.1 --rust 0.0.8
 These are examples of **new** versions. Prepare versions and release notes
 on the existing dev branches and verify the exact source to be released.
 For an authorized stable release, integrate that source into main before
-running the command. In the operator workspace, use the 3.x Forkop worktree
-at `tmp/beam-dev` and the Xrust worktree at `tmp/xrust-independent-review`.
+running the command. For an Xrust release, integrate the intended OpenWrt
+changes into Xrust `dev` before selecting the release commit.
+
 The release script loads the Xrust finalizer through `artifacts/xrust`
 relative to the Forkop checkout. Verify that the checkout or junction there
 contains the finalizer for the intended Xrust source. The script reads the
