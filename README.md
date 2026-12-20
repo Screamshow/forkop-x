@@ -15,12 +15,12 @@ wget -qO- https://mirror.51343.ru/forkop/install.sh | sh
 wget -qO- https://mirror.51343.ru/forkop/install.sh | sh -s -- --channel canary
 ```
 
-### Lite ветка
+### Исходный код Xrust для OpenWrt
 
-```sh
-wget -O /tmp/forkop-install-lite.sh https://mirror.51343.ru/forkop/install-lite.sh &&
-sh /tmp/forkop-install-lite.sh
-```
+[Исходники Xrust Full по версиям и контрольные суммы](https://mirror.51343.ru/forkop/rust-x/sources/)
+
+Выпуск обновлений Lite прекращён. Ранее выпущенные пакеты остаются в архиве.
+
 OpenWrt SNAPSHOT и 25.12-SNAPSHOT поддерживаются условно.
 
 [Beam WRT](https://github.com/timofey-maykov/be7000-openwrt) для Xiaomi BE7000
