@@ -137,7 +137,15 @@ class SignatureGateTests(unittest.TestCase):
         self.assertEqual((args.lite, args.lite_app_source, args.lite_app_run, args.lite_core_run),
                          (operation.version, operation.source, 123, None))
 
-    def test_paired_command_automatically_publishes_both_lite_components(self):
+    def test_full_source_requires_review_matching_commit(self):
+        review = self.directory / 'openwrt-sources'
+        review.mkdir()
+        (review / '0.0.73.txt').write_text('b' * 40)
+        with patch.object(release, 'XRUST_FINALIZE', self.directory / 'finalize_release.py'), \
+                self.assertRaisesRegex(ValueError, 'binary commit'):
+            release.verify_openwrt_source('0.0.73', 'a' * 40)
+
+    def test_paired_command_only_publishes_full(self):
         finalizer = self.directory / 'finalizer.py'
         finalizer.touch()
         operations = []
@@ -147,18 +155,17 @@ class SignatureGateTests(unittest.TestCase):
                                    build=lambda: None, finalize=lambda: None,
                                    sync=lambda: operations.append((project, version)))
 
-        def published(args, operation):
-            self.assertIsNone(args.lite)
-            operations.append((operation.project + '-lite', operation.version))
-
         argv = ['release.py', '--forkop', '3.2.0', '--rust', '0.0.54']
         with patch.object(release.sys, 'argv', argv), patch.object(release, 'XRUST_FINALIZE', finalizer), \
-                patch.object(release, 'Release', side_effect=make_release), \
-                patch.object(release, 'publish_automatic_lite', side_effect=published), \
-                patch.object(release, 'publish_automatic_xrust_lite', side_effect=published):
+                patch.object(release, 'Release', side_effect=make_release):
             release.main()
-        self.assertEqual(operations, [('rust-x', '0.0.54'), ('rust-x-lite', '0.0.54'),
-                                     ('forkop', '3.2.0'), ('forkop-lite', '3.2.0')])
+        self.assertEqual(operations, [('rust-x', '0.0.54'), ('forkop', '3.2.0')])
+
+    def test_lite_publication_is_disabled(self):
+        with patch.object(release.sys, 'argv', ['release.py', '--lite', '3.2.0']), \
+                patch.object(release.sys, 'stderr'), self.assertRaises(SystemExit) as exc:
+            release.main()
+        self.assertEqual(exc.exception.code, 2)
 
     def test_historical_forkop_without_lite_skips_publication(self):
         operation = SimpleNamespace(version='3.1.0', repo='Screamshow/forkop-x', source='a' * 40)
@@ -488,7 +495,9 @@ class SignatureGateTests(unittest.TestCase):
                 patch.object(operation, 'verify_signatures'), patch.object(operation, 'remote') as remote, \
                 patch.object(release, 'run') as commands, \
                 patch.object(release, 'public_json', side_effect=endpoints.__getitem__) as query:
-            operation.finalize()
+            with patch.object(release, 'verify_openwrt_source') as gate:
+                operation.finalize()
+                gate.assert_called_once_with(operation.version, operation.source)
             self.assertEqual(commands.call_args.args[-2:], ('--draft=false', '--latest=true'))
             with patch.object(release, 'verify_mirror_asset') as verify:
                 operation.sync()

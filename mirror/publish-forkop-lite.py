@@ -159,4 +159,4 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    raise SystemExit('Lite publication has ended. Existing releases are read-only.')
