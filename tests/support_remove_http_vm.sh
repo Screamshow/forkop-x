@@ -41,9 +41,11 @@ echo 'removal without explicit consent rejected'
 [ "$(request operation=status)" = 200 ]
 [ "$(jsonfilter -i "$test_dir/body" -e '@.data.removable')" = false ]
 [ "$(request 'operation=remove&consent=remove-tailscale-package')" = 400 ]
+[ "$(request 'operation=remove&consent=remove-system-tailscale')" = 400 ]
 /etc/init.d/tailscale disable
 echo 'enabled main client removal rejected'
-[ "$(request 'operation=remove&consent=remove-tailscale-package')" = 200 ]
+[ "$(request 'operation=remove&consent=remove-tailscale-lite')" = 400 ]
+[ "$(request 'operation=remove&consent=remove-system-tailscale')" = 200 ]
 sleep 1
 wait_idle
 if apk info -e tailscale >/dev/null 2>&1; then echo 'package still installed'; exit 1; fi

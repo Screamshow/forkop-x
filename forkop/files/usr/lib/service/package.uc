@@ -297,7 +297,9 @@ function prerm_cleanup(action) {
     if (!PACKAGE_TEST_MODE) {
         if (!constants.FORKOP_LITE && path_exists('/etc/init.d/forkop-tailscale'))
             command_success_from_args([ '/etc/init.d/forkop-tailscale', 'stop' ]);
-        if (!constants.FORKOP_LITE && path_exists('/etc/init.d/forkop-support'))
+        if (!constants.FORKOP_LITE && path_exists('/etc/init.d/forkop-support') &&
+            !command_success_from_args([ "ucode", LIB_DIR + "/support/keep-session.uc",
+                as_string(action), package_transaction_pid() ]))
             command_success_from_args([ '/etc/init.d/forkop-support', 'stop' ]);
         if (!command_success_from_args([ "env", "FORKOP_INTERNAL_SERVICE_STOP=1", INIT_PATH, "stop" ])) {
             warn("Unable to stop Forkop before package replacement.\n");

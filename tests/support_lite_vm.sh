@@ -62,7 +62,12 @@ EOF
 chmod 755 "$FORKOP_SUPPORT_LITE_DIR/tailscale"
 export FORKOP_SUPPORT_DIR="$dir" FORKOP_SUPPORT_TTL=3
 export FORKOP_SUPPORT_AUTHORIZED_KEYS="$test_dir/authorized_keys"
-printf start > "$dir/operation"
+handoff() {
+    mkdir "$dir/lock"
+    printf '%s' "$1" > "$dir/operation"
+    printf '{"schema":2,"operation":"%s","phase":"%s","session_id":"%s","deadline":%s}' "$1" "$2" "$(cat /proc/sys/kernel/random/uuid)" "$(( $(cut -d. -f1 /proc/uptime) + FORKOP_SUPPORT_TTL ))" > "$dir/status.json"
+}
+handoff start starting
 printf synthetic-test-credential > "$dir/auth.key"
 sh /usr/lib/forkop/support/worker.sh
 [ "$(jsonfilter -i "$dir/status.json" -e '@.phase')" = stopped ]
@@ -71,7 +76,7 @@ test ! -e "$test_dir/authorized_keys"
 kill -0 "$primary_pid"
 rm "$FORKOP_SUPPORT_LITE_DIR/tailscale"
 mv "$FORKOP_SUPPORT_LITE_DIR/tailscale.real" "$FORKOP_SUPPORT_LITE_DIR/tailscale"
-printf remove > "$dir/operation"
+handoff remove-lite removing
 sh /usr/lib/forkop/support/worker.sh
 test ! -e "$FORKOP_SUPPORT_LITE_DIR"
 kill -0 "$primary_pid"

@@ -27,6 +27,7 @@ interface SupportStatus {
 
 export function renderRemoteSupport() {
   let status: SupportStatus | null = null;
+  let unavailable = false;
   let busy = false;
   let requestEpoch = 0;
   let announcedSession = '';
@@ -80,10 +81,15 @@ export function renderRemoteSupport() {
     ],
   );
 
-  async function request(operation: string, authKey = '', sessionId = '') {
+  async function request(
+    operation: string,
+    authKey = '',
+    sessionId = '',
+    removalConsent = '',
+  ) {
     const body = new URLSearchParams({ operation, token: L.env.token });
     if (sessionId) body.set('session_id', sessionId);
-    if (operation === 'remove') body.set('consent', 'remove-tailscale-package');
+    if (operation === 'remove') body.set('consent', removalConsent);
     if (authKey) {
       body.set('auth_key', authKey);
       body.set('consent', 'full-router-access');
@@ -104,7 +110,12 @@ export function renderRemoteSupport() {
           'Support operation failed. Refresh the status and check the installation and auth key.',
         ),
       );
-    return result.data as SupportStatus;
+    const data = result.data as SupportStatus;
+    if (!data?.phase || data.phase === 'unknown')
+      throw new Error(_('Unable to read remote support status'));
+    if (data.phase === 'connected' && !(data.remaining_seconds > 0))
+      return { ...data, active: false, phase: 'stopped', address: '' };
+    return data;
   }
 
   function phaseLabel(phase: string) {
@@ -139,6 +150,7 @@ export function renderRemoteSupport() {
 
   function updateConnectionDialog() {
     if (!connectionDialog?.isConnected) return;
+    const sessionId = status?.session_id;
     const connected = !!(
       status?.active &&
       status.phase === 'connected' &&
@@ -150,7 +162,9 @@ export function renderRemoteSupport() {
         {},
         connected
           ? _('Support access is open')
-          : phaseLabel(status?.phase || 'stopped'),
+          : status
+            ? phaseLabel(status.phase)
+            : _('Unknown status'),
       ),
       E(
         'p',
@@ -177,9 +191,10 @@ export function renderRemoteSupport() {
         }),
         renderButton({
           text: _('Disconnect now'),
-          disabled: isReadOnlyForkopView() || busy || !status?.active,
+          disabled:
+            isReadOnlyForkopView() || busy || !status?.active || !sessionId,
           onClick: () => {
-            void act('stop');
+            void act('stop', sessionId);
           },
         }),
         renderButton({
@@ -226,6 +241,20 @@ export function renderRemoteSupport() {
 
   function update() {
     updateConnectionDialog();
+    if (!status) {
+      information.replaceChildren(
+        E(
+          'div',
+          {},
+          unavailable
+            ? _('Unable to read remote support status')
+            : _('Loading'),
+        ),
+      );
+      actions.replaceChildren();
+      form.hidden = true;
+      return;
+    }
     if (
       !isReadOnlyForkopView() &&
       card.isConnected &&
@@ -272,7 +301,7 @@ export function renderRemoteSupport() {
           `${_('Remaining time')}: ${Math.ceil(status.remaining_seconds / 60)} ${_('minutes')}`,
         ),
       );
-    if (status?.address)
+    if (status.active && status.phase === 'connected' && status.address)
       details.push(E('code', {}, `ssh root@${status.address}`));
     if (status?.error) details.push(E('div', {}, _(status.error)));
     if (status?.phase === 'failed' && status.required_kib) {
@@ -306,6 +335,7 @@ export function renderRemoteSupport() {
     consent.disabled = busy;
     const buttons: Node[] = [];
     if (status?.active) {
+      const sessionId = status.session_id;
       if (
         status.session_id &&
         !['installing', 'removing'].includes(status.phase)
@@ -323,9 +353,10 @@ export function renderRemoteSupport() {
           disabled:
             isReadOnlyForkopView() ||
             busy ||
+            !sessionId ||
             ['installing', 'removing'].includes(status.phase),
           onClick: () => {
-            void act('stop');
+            void act('stop', sessionId);
           },
         }),
       );
@@ -358,6 +389,7 @@ export function renderRemoteSupport() {
       (status?.package_installed || status?.lite_installed) &&
       !status.active
     ) {
+      const lite = status.lite_installed;
       buttons.push(
         renderButton({
           text: status.lite_installed
@@ -372,7 +404,7 @@ export function renderRemoteSupport() {
                   'p',
                   {},
                   _(
-                    status?.lite_installed
+                    lite
                       ? 'Remove the separate Tailscale Lite support installation?'
                       : 'Remove the Tailscale package from this router? It will no longer be available for other applications.',
                   ),
@@ -387,7 +419,14 @@ export function renderRemoteSupport() {
                     classNames: ['cbi-button-negative'],
                     onClick: () => {
                       ui.hideModal();
-                      void act('remove');
+                      if (status?.removable && status.lite_installed === lite)
+                        void act(
+                          'remove',
+                          '',
+                          lite
+                            ? 'remove-tailscale-lite'
+                            : 'remove-system-tailscale',
+                        );
                     },
                   }),
                 ]),
@@ -411,8 +450,13 @@ export function renderRemoteSupport() {
     actions.replaceChildren(...buttons);
   }
 
-  async function act(operation: string) {
+  async function act(operation: string, sessionId = '', removalConsent = '') {
     if (busy || isReadOnlyForkopView()) return;
+    if (
+      operation === 'stop' &&
+      (!sessionId || !status?.active || status.session_id !== sessionId)
+    )
+      return;
     busy = true;
     requestEpoch += 1;
     const authKey = operation === 'start' ? key.value.trim() : '';
@@ -421,9 +465,13 @@ export function renderRemoteSupport() {
     message.textContent = '';
     update();
     try {
-      status = await request(operation, authKey);
+      status = await request(operation, authKey, sessionId, removalConsent);
     } catch (error) {
-      message.textContent = (error as Error).message;
+      status = null;
+      unavailable = true;
+      const reason = (error as Error).message;
+      message.textContent =
+        reason === _('Unable to read remote support status') ? '' : reason;
     } finally {
       busy = false;
       update();
@@ -438,13 +486,14 @@ export function renderRemoteSupport() {
         const result = await request('status');
         if (epoch === requestEpoch && isVisible()) {
           status = result;
+          unavailable = false;
           update();
         }
       } catch {
         if (epoch === requestEpoch && isVisible()) {
           status = null;
-          updateConnectionDialog();
-          message.textContent = _('Unable to read remote support status');
+          unavailable = true;
+          update();
         }
       }
     }

@@ -64,6 +64,7 @@ let response: Record<string, unknown>;
 let dialog: Element;
 let show: ReturnType<typeof vi.fn>;
 let operations: string[];
+let requests: URLSearchParams[];
 const storage = new Map<string, string>();
 const acknowledged = new Set<string>();
 beforeEach(() => {
@@ -72,6 +73,7 @@ beforeEach(() => {
   storage.clear();
   acknowledged.clear();
   operations = [];
+  requests = [];
   response = {
     installed: true,
     active: true,
@@ -107,6 +109,7 @@ beforeEach(() => {
     vi.fn(async (_url: string, options: { body: URLSearchParams }) => {
       const operation = options.body.get('operation') || '';
       operations.push(operation);
+      requests.push(options.body);
       let announcement_granted = false;
       if (operation === 'announce') {
         const id = options.body.get('session_id') || '';
@@ -176,6 +179,96 @@ it.each([
     );
   },
 );
+
+async function openCard() {
+  const module = await import('../remoteSupport');
+  const card = module.renderRemoteSupport() as unknown as Element;
+  card.attached = true;
+  await vi.advanceTimersByTimeAsync(1000);
+  return card;
+}
+
+it.each([true, false])(
+  'binds removal consent to the displayed target, lite=%s',
+  async (lite) => {
+    response = {
+      installed: true,
+      active: false,
+      phase: 'stopped',
+      package_installed: true,
+      lite_installed: lite,
+      removable: true,
+    };
+    const card = await openCard();
+    button(card, lite ? 'Remove Tailscale Lite' : 'Remove Tailscale').click?.();
+    button(dialog, 'Remove Tailscale').click?.();
+    expect(
+      requests
+        .find((body) => body.get('operation') === 'remove')
+        ?.get('consent'),
+    ).toBe(lite ? 'remove-tailscale-lite' : 'remove-system-tailscale');
+  },
+);
+
+it('does not retarget an open removal dialog after a poll', async () => {
+  response = {
+    installed: true,
+    active: false,
+    phase: 'stopped',
+    package_installed: true,
+    lite_installed: true,
+    removable: true,
+  };
+  const card = await openCard();
+  button(card, 'Remove Tailscale Lite').click?.();
+  response.lite_installed = false;
+  await vi.advanceTimersByTimeAsync(3000);
+  button(dialog, 'Remove Tailscale').click?.();
+  expect(operations).not.toContain('remove');
+});
+
+it('binds stop to the displayed session and rejects stale buttons', async () => {
+  const card = await openCard();
+  const old = button(dialog, 'Disconnect now');
+  response.session_id = 'second';
+  await vi.advanceTimersByTimeAsync(3000);
+  old.click?.();
+  expect(operations).not.toContain('stop');
+  button(card, 'Disconnect now').click?.();
+  expect(
+    requests
+      .find((body) => body.get('operation') === 'stop')
+      ?.get('session_id'),
+  ).toBe('second');
+});
+
+it.each(['unknown', 'network'])(
+  'clears stale details and recovers after %s',
+  async (failure) => {
+    const card = await openCard();
+    if (failure === 'network')
+      vi.mocked(fetch).mockRejectedValueOnce(Error('temporary'));
+    else response.phase = 'unknown';
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(texts(card)).toContain('Unable to read remote support status');
+    expect(texts(card)).not.toContain('Disconnect now');
+    expect(texts(card).join('')).not.toContain('100.1.2.3');
+    expect(texts(dialog).join('')).not.toContain('100.1.2.3');
+    expect(button(dialog, 'Copy IP').disabled).toBe(true);
+    response.phase = 'connected';
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(texts(card)).not.toContain('Unable to read remote support status');
+    expect(texts(card)).toContain('ssh root@100.1.2.3');
+  },
+);
+
+it('never announces an expired connection', async () => {
+  response.remaining_seconds = 0;
+  const card = await openCard();
+  expect(texts(card)).toContain('Disconnected');
+  expect(texts(card).join('')).not.toContain('100.1.2.3');
+  expect(operations).not.toContain('announce');
+});
 
 it('blocks removal of a running primary Tailscale service', async () => {
   response = {

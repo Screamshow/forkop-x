@@ -114,21 +114,24 @@ function system(command, timeout) {
     return 0;
 }
 UC
-    sed -n '/^function request(/,/^}/p' "$LIB/support/session.uc"
+    sed -n '/^function publish(/,/^}/p; /^function uptime(/p; /^function request(/,/^}/p' "$LIB/support/session.uc"
     sed -n '/^function mark_connecting(/,/^}/p; /^function start_pending(/,/^}/p;
             /^function native_flag_write(/,/^}/p; /^function change_native_setting(/,/^}/p;
             /^function private_lan_routes(/,/^}/p; /^function query_network(/,/^}/p; /^function query_lan_status(/,/^}/p;
             /^function sync_lan_snapshot(/,/^}/p' "$LIB/tailscale/action.uc"
     cat <<'UC'
 fs.mkdir(DIR);
+let support_id = '12345678-1234-1234-1234-123456789abc';
+fs.writefile(DIR + '/status.json', sprintf('%J', {session_id:support_id}));
 fs.writefile(DIR + '/operation', 'start');
 fs.writefile(DIR + '/auth.key', 'fixture');
-request({operation:'stop'});
+request({operation:'stop',session_id:support_id});
 assert(stop_called && fs.readfile(CANCELLED) == '1\n');
 fs.writefile(DIR + '/operation', 'install');
+fs.writefile(DIR + '/status.json', sprintf('%J', {session_id:support_id}));
 fs.mkdir(DIR + '/lock');
 function blocked_stop() {
-    try { request({operation:'stop'}); } catch (e) { return true; }
+    try { request({operation:'stop',session_id:support_id}); } catch (e) { return true; }
     return false;
 }
 assert(blocked_stop(), "lost procd startup grace");
@@ -138,7 +141,7 @@ assert(blocked_stop(), "interrupted a live support installation");
 support_running = null;
 assert(blocked_stop(), "treated ubus failure as a dead worker");
 support_running = false;
-request({operation:'stop'});
+request({operation:'stop',session_id:support_id});
 assert(!fs.stat(DIR + '/lock'), "stale support operation blocked retry");
 
 let routes = private_lan_routes({up:true, l3_device:'br-lan', 'ipv4-address':[

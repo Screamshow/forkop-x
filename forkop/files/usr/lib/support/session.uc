@@ -16,7 +16,21 @@ function output(command) {
     return p.close() == 0 ? trim(value || '') : '';
 }
 function read_json(path) {
-    try { return json(fs.readfile(path) || '{}'); } catch (e) { return {}; }
+    try {
+        let value = json(fs.readfile(path) || '{}');
+        return type(value) == 'object' ? value : {};
+    } catch (e) { return {}; }
+}
+function publish(name, contents) {
+    let path = DIR + '/' + name, tmp = path + '.pending';
+    let file = fs.open(tmp, 'w', 0600);
+    if (!file) die('Cannot prepare support state');
+    let written = file.write(contents);
+    file.close();
+    if (written != length(contents) || fs.readfile(tmp) !== contents || !fs.rename(tmp, path)) {
+        fs.unlink(tmp);
+        die('Cannot publish support state');
+    }
 }
 function version(command, path, cache) {
     let info = fs.stat(path);
@@ -52,23 +66,26 @@ function primary_running() {
     }
     return false;
 }
-function session_service_running() {
+function session_service_running(snapshot) {
     let running = output("ubus -t 2 call service list '{\"name\":\"forkop-support\"}'");
     try {
         let services = json(running);
         if (type(services) != 'object') return null;
         let service = services['forkop-support'];
-        for (let name, instance in service?.instances || {})
-            if (instance.running) return true;
+        for (let name, instance in service?.instances || {}) {
+            if (!instance.running) continue;
+            if (snapshot && int(instance.pid) > 1) snapshot.pid = int(instance.pid);
+            return true;
+        }
     } catch (e) { return null; }
     return false;
 }
 function status() {
     let state = read_json(DIR + '/status.json');
-    let active = session_service_running() === true;
+    let running = session_service_running();
     // A completed attempt from the old package installer is not current Lite state.
     // Never discard the status of a running operation.
-    if (!active && state.schema != 2) state = {};
+    if (running === false && state.schema != 2) state = {};
     let cancelled = fs.stat(CANCELLED) != null;
     let managed = packaged();
     let lite = lite_installed();
@@ -77,6 +94,11 @@ function status() {
     let primary = primary_running();
     let lite_version = lite ? version(LITE + '/tailscale', LITE + '/tailscale', DIR + '/lite-version.json') : '';
     let system_version = system_installed ? version('tailscale', system_path, DIR + '/system-version.json') : '';
+    let remaining = max(0, int(state.deadline || 0) - uptime());
+    let access = index(['starting', 'connected', 'degraded', 'recovering'], state.phase) != -1;
+    let unknown = running === null || (running && (!state.phase ||
+        (access && (!match(state.session_id || '', /^[a-f0-9-]{36}$/) || !state.deadline))));
+    let active = running === true && !unknown && !cancelled && (!access || remaining > 0);
     let result = {
         installed: lite || (system_installed && output('command -v tailscaled') != ''),
         package_installed: managed,
@@ -84,19 +106,19 @@ function status() {
         system_installed,
         lite_version,
         system_version,
-        removable: !active && (lite || (managed && !primary && !primary_enabled())),
+        removable: running === false && (lite || (managed && !primary && !primary_enabled())),
         version: lite ? lite_version : system_version,
         primary_running: primary,
         active,
-        phase: cancelled ? 'stopped' : (active ? (state.phase || 'starting') : (state.phase == 'failed' ? 'failed' : 'stopped')),
+        phase: unknown ? 'unknown' : (active ? state.phase : (!cancelled && state.phase == 'failed' ? 'failed' : 'stopped')),
         session_id: state.session_id || '',
         recovery_attempts: int(state.recovery_attempts || 0),
         error: state.error || '',
         free_kib: int(state.free_kib || 0),
         required_kib: int(state.required_kib || 0),
         error_detail: '',
-        remaining_seconds: active && !cancelled ? max(0, int(state.deadline || 0) - uptime()) : 0,
-        address: active && !cancelled && state.phase == 'connected' && match(state.address || '', /^100\.[0-9]+\.[0-9]+\.[0-9]+$/) ? state.address : ''
+        remaining_seconds: active ? remaining : 0,
+        address: active && state.phase == 'connected' && match(state.address || '', /^100\.[0-9]+\.[0-9]+\.[0-9]+$/) ? state.address : ''
     };
     if (result.phase == 'failed') {
         let detail = fs.open(DIR + '/auth-detail.txt', 'r');
@@ -131,7 +153,7 @@ function request(data) {
     }
     if (index(['stop', 'start', 'install', 'remove'], data.operation) == -1) die('Invalid operation');
     if (!fs.stat(DIR)) {
-        if (data.operation == 'stop') return status();
+        if (data.operation == 'stop') die('Support session is no longer current');
         fs.mkdir('/var/run/forkop');
         fs.mkdir(DIR, 0700);
     }
@@ -144,27 +166,38 @@ function request(data) {
         fs.rmdir(DIR + '/lock');
     if (data.operation == 'stop') {
         let current = read_json(DIR + '/status.json');
-        if (index(['install', 'remove'], trim(fs.readfile(DIR + '/operation') || '')) != -1 &&
+        if (!match(current.session_id || '', /^[a-f0-9-]{36}$/) || data.session_id !== current.session_id)
+            die('Support session is no longer current');
+        if (index(['install', 'remove', 'remove-lite', 'remove-package'], trim(fs.readfile(DIR + '/operation') || '')) != -1 &&
             fs.stat(DIR + '/lock') != null)
             die('Wait for the package operation to finish');
-        if (fs.stat(DIR) == null)
-            return status();
-        if (fs.writefile(CANCELLED, '1\n') == null)
+        if (!fs.stat(CANCELLED) && fs.writefile(CANCELLED, '1\n') == null)
             die('Cannot revoke support authorization');
         fs.unlink(DIR + '/auth.key');
+        let previous = {};
+        session_service_running(previous);
         if (system('exec ' + SERVICE + ' stop >/dev/null 2>&1', 8000) != 0)
             die('Support authorization was revoked but service stop did not complete');
+        // procd may remove its service entry before the worker finishes cleanup.
+        // Keep the request guard until the original process has gone away.
+        let until = uptime() + 7;
+        while ((previous.pid && fs.stat('/proc/' + previous.pid)) || session_service_running() !== false) {
+            if (uptime() >= until) die('Support authorization was revoked but worker exit was not confirmed');
+            sleep(100);
+        }
+        publish('status.json', '{"phase":"stopped"}');
+        fs.unlink(DIR + '/operation');
         fs.rmdir(DIR + '/lock');
         if (match(current.session_id || '', /^[a-f0-9-]{36}$/))
             fs.rmdir(DIR + '/announced.' + current.session_id);
-        fs.writefile(DIR + '/status.json', '{"phase":"stopped"}');
         return status();
     }
     if (fs.stat('/var/run/forkop/component-action.lock') != null ||
         fs.stat('/var/run/forkop/package-upgrade.quiesce') != null ||
         fs.stat('/tmp/forkop-full-uninstall.lock') != null)
         die('Wait for the current package operation to finish');
-    if (status().active) die('A support operation is already running');
+    if (session_service_running() !== false) die('Cannot confirm that the support service is idle');
+    let operation = data.operation;
     if (data.operation == 'start') {
         if (!available()) die('Install Tailscale first');
         if (output('command -v dropbear') == '') die('Dropbear SSH is required');
@@ -172,8 +205,12 @@ function request(data) {
             die('Invalid Tailscale auth key');
         if (data.consent != 'full-router-access') die('Explicit consent is required');
     } else if (data.operation == 'remove') {
-        if (data.consent != 'remove-tailscale-package') die('Explicit removal consent is required');
-        if (!lite_installed()) {
+        if (lite_installed()) {
+            if (data.consent !== 'remove-tailscale-lite') die('Confirm Tailscale Lite removal');
+            operation = 'remove-lite';
+        } else {
+            if (data.consent !== 'remove-system-tailscale') die('Confirm system Tailscale removal');
+            operation = 'remove-package';
             if (!packaged()) die('Tailscale is not managed by the package manager');
             if (primary_running() || primary_enabled()) die('Stop and disable the existing Tailscale service before removing it');
         }
@@ -187,24 +224,28 @@ function request(data) {
         let previous = read_json(DIR + '/status.json');
         if (match(previous.session_id || '', /^[a-f0-9-]{36}$/))
             fs.rmdir(DIR + '/announced.' + previous.session_id);
-        fs.writefile(DIR + '/operation', data.operation);
-        fs.unlink(CANCELLED);
+        let id = trim(fs.readfile('/proc/sys/kernel/random/uuid') || '');
+        let now = uptime();
+        if (!match(id, /^[a-f0-9-]{36}$/) || now <= 0) die('Invalid support identity or clock');
+        if (fs.stat(CANCELLED) && !fs.unlink(CANCELLED)) die('Cannot clear prior cancellation');
         if (data.operation == 'start') {
             if (system(SERVICE + ' enable >/dev/null 2>&1') != 0) die('Cannot enable boot cleanup');
-            let file = fs.open(DIR + '/auth.key', 'w', 0600);
-            if (!file) die('Cannot create temporary credential');
-            file.write(data.auth_key);
-            file.close();
+            publish('auth.key', data.auth_key);
         }
-        fs.writefile(DIR + '/status.json', sprintf('%J', {
+        publish('status.json', sprintf('%J', {
             schema: 2,
-            session_id: trim(fs.readfile('/proc/sys/kernel/random/uuid') || ''),
+            session_id: id,
+            operation,
             phase: data.operation == 'install' ? 'installing' : (data.operation == 'remove' ? 'removing' : 'starting'),
-            deadline: uptime() + 1800
+            deadline: now + 1800
         }));
+        // The init script checks this file before starting the worker.
+        publish('operation', operation);
         if (system(SERVICE + ' start >/dev/null 2>&1') != 0) die('Cannot start support service');
     } catch (e) {
         fs.unlink(DIR + '/auth.key');
+        fs.unlink(DIR + '/operation');
+        fs.unlink(DIR + '/status.json');
         fs.rmdir(DIR + '/lock');
         die('Cannot start support operation');
     }

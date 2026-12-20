@@ -30,6 +30,6 @@ echo "Read-only mutation status=$code"
 code=$(curl -s -o /tmp/forkop-support-http-test.body -w '%{http_code}' -b "sysauth_http=$sid" -d "operation=announce&session_id=wrong-session&token=$token" "$url")
 echo "Read-only announcement status=$code"
 [ "$code" = 403 ]
-code=$(curl -s -o /tmp/forkop-support-http-test.body -w '%{http_code}' -b "sysauth_http=$sid" -d "operation=remove&consent=remove-tailscale-package&token=$token" "$url")
+code=$(curl -s -o /tmp/forkop-support-http-test.body -w '%{http_code}' -b "sysauth_http=$sid" -d "operation=remove&consent=remove-system-tailscale&token=$token" "$url")
 echo "Read-only removal status=$code"
 [ "$code" = 403 ]

@@ -18,7 +18,7 @@ chmod 755 "$test_dir/lite/tailscaled"
 primary=$!
 # Deliberately omit any system tailscale/tailscaled from the worker's PATH.
 mkdir "$test_dir/tools"
-for tool in sh cat cut rm mv jsonfilter ucode wc sleep rmdir ls touch; do
+for tool in sh cat cut rm mv jsonfilter ucode wc sleep rmdir ls touch awk; do
     ln -s "$(command -v "$tool")" "$test_dir/tools/$tool"
 done
 touch "$test_dir/lite/.forkop-lite"
@@ -103,6 +103,9 @@ prepare() {
     printf 'existing-customer-key\n' > "$test_dir/authorized_keys"
     cp "$test_dir/authorized_keys" "$test_dir/original-keys"
     printf start > "$FORKOP_SUPPORT_DIR/operation"
+    expected_id=$(cat /proc/sys/kernel/random/uuid)
+    expected_deadline=$(( $(cut -d. -f1 /proc/uptime) + FORKOP_SUPPORT_TTL ))
+    printf '{"schema":2,"operation":"start","phase":"starting","session_id":"%s","deadline":%s}' "$expected_id" "$expected_deadline" > "$FORKOP_SUPPORT_DIR/status.json"
     printf synthetic-test-credential > "$FORKOP_SUPPORT_DIR/auth.key"
     chmod 600 "$FORKOP_SUPPORT_DIR/auth.key"
     mkdir "$FORKOP_SUPPORT_DIR/lock"
@@ -124,13 +127,81 @@ clean_assert() {
         case "$args" in *"$test_dir/lite/"*) echo "leftover test process"; exit 1;; esac
     done
 }
+export FORKOP_SUPPORT_TTL=11
+for fault in missing expired excessive bad-id mismatch; do
+    prepare
+    status="$FORKOP_SUPPORT_DIR/status.json"
+    case "$fault" in
+        missing) rm "$status";;
+        expired) sed -i "s/$expected_deadline/1/" "$status";;
+        excessive) sed -i "s/$expected_deadline/$((expected_deadline + 3600))/" "$status";;
+        bad-id) sed -i "s/$expected_id/bad/" "$status";;
+        mismatch) sed -i 's/"operation":"start"/"operation":"install"/' "$status";;
+    esac
+    if PATH="$test_dir/tools" sh "$worker_path"; then exit 1; fi
+    test "$(jsonfilter -i "$status" -e '@.phase')" = failed
+    test ! -f "$FORKOP_SUPPORT_DIR/daemon-pids"
+    test ! -f "$FORKOP_SUPPORT_DIR/auth.key"
+    test ! -d "$FORKOP_SUPPORT_DIR/lock"
+    cmp "$test_dir/authorized_keys" "$test_dir/original-keys"
+done
+echo 'incomplete and stale handoffs rejected'
+if [ "${SUPPORT_REPLACEMENT_ONLY:-0}" = 1 ]; then
+    export SCENARIO=healthy FORKOP_SUPPORT_TTL=11
+    mkdir "$test_dir/backend"
+    export FORKOP_SUPPORT_LIB_DIR="$test_dir/backend"
+    for ending in expiry cancel write-failure; do
+        prepare
+        cp "$lib_path/health.uc" "$lib_path/ssh-access.uc" "$test_dir/backend/"
+        PATH="$test_dir/tools" sh "$worker_path" & worker=$!
+        for i in 1 2 3 4 5; do
+            [ "$(jsonfilter -i "$FORKOP_SUPPORT_DIR/status.json" -e '@.phase' 2>/dev/null || true)" = connected ] && break
+            sleep 1
+        done
+        id=$(jsonfilter -i "$FORKOP_SUPPORT_DIR/status.json" -e '@.session_id')
+        deadline=$(jsonfilter -i "$FORKOP_SUPPORT_DIR/status.json" -e '@.deadline')
+        ucode "$lib_path/keep-session.uc" upgrade
+        PKG_UPGRADE=1 ucode "$lib_path/keep-session.uc" ''
+        mv "$FORKOP_SUPPORT_DIR/lite-session" "$FORKOP_SUPPORT_DIR/marker"
+        if ucode "$lib_path/keep-session.uc" upgrade; then exit 1; fi
+        mv "$FORKOP_SUPPORT_DIR/marker" "$FORKOP_SUPPORT_DIR/lite-session"
+        if ucode "$lib_path/keep-session.uc" remove; then exit 1; fi
+        if PKG_UPGRADE=0 ucode "$lib_path/keep-session.uc" ''; then exit 1; fi
+        rm "$test_dir/backend/health.uc" "$test_dir/backend/ssh-access.uc"
+        sleep 4
+        kill -0 "$worker"
+        test "$(cat "$FORKOP_SUPPORT_DIR/count")" -ge 2
+        test "$(jsonfilter -i "$FORKOP_SUPPORT_DIR/status.json" -e '@.phase')" = connected
+        test "$(jsonfilter -i "$FORKOP_SUPPORT_DIR/status.json" -e '@.session_id')" = "$id"
+        test "$(jsonfilter -i "$FORKOP_SUPPORT_DIR/status.json" -e '@.deadline')" = "$deadline"
+        if [ "$ending" = cancel ]; then
+            touch "$FORKOP_SUPPORT_DIR/cancelled"
+            if ucode "$lib_path/keep-session.uc" upgrade; then exit 1; fi
+        fi
+        if [ "$ending" = write-failure ]; then
+            mkdir "$FORKOP_SUPPORT_DIR/status.new"
+            touch "$FORKOP_SUPPORT_DIR/cancelled"
+            wait "$worker" || true
+            worker=
+            rmdir "$FORKOP_SUPPORT_DIR/status.new"
+            cmp "$test_dir/authorized_keys" "$test_dir/original-keys"
+            test ! -d "$FORKOP_SUPPORT_DIR/lock"
+            test ! -e "$FORKOP_SUPPORT_DIR/socket"
+            echo "status write failure cleanup passed"
+            continue
+        fi
+        wait "$worker"; worker=
+        clean_assert
+        test ! -e "$FORKOP_SUPPORT_DIR/lite-session"
+        test "$(grep -c '^up ' "$FORKOP_SUPPORT_DIR/commands")" = 1
+        echo "package replacement/$ending passed"
+    done
+    exit 0
+fi
 for SCENARIO in healthy transient recover persistent; do
     export SCENARIO
-    prepare
     case "$SCENARIO" in healthy) export FORKOP_SUPPORT_TTL=4;; transient) export FORKOP_SUPPORT_TTL=8;; *) export FORKOP_SUPPORT_TTL=16;; esac
-    expected_id=$(cat /proc/sys/kernel/random/uuid)
-    expected_deadline=$(( $(cut -d. -f1 /proc/uptime) + FORKOP_SUPPORT_TTL ))
-    printf '{"schema":2,"session_id":"%s","deadline":%s}' "$expected_id" "$expected_deadline" > "$FORKOP_SUPPORT_DIR/status.json"
+    prepare
     PATH="$test_dir/tools" sh "$worker_path" & worker=$!
     sleep 2
     initial_deadline=$(jsonfilter -i "$FORKOP_SUPPORT_DIR/status.json" -e '@.deadline')
@@ -179,8 +250,8 @@ for SCENARIO in down-hang up-hang status-hang auth-hang peer-hang netcheck-hang;
     export FORKOP_SUPPORT_OPERATOR_IP=
     case "$SCENARIO" in peer-hang|netcheck-hang) export FORKOP_SUPPORT_OPERATOR_IP=100.114.74.44;; esac
     for termination in cancel expiry; do
-        prepare
         if [ "$termination" = cancel ]; then export FORKOP_SUPPORT_TTL=60; else export FORKOP_SUPPORT_TTL=7; fi
+        prepare
         PATH="$test_dir/tools" sh "$worker_path" & worker=$!
         count=0
         while [ ! -s "$FORKOP_SUPPORT_DIR/child" ]; do
