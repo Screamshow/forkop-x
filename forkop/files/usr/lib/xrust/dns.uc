@@ -103,7 +103,7 @@ function normalize_state(settings, state) {
 }
 
 function failover_selection(applied, candidate) {
-    if (type(applied) != "object" || applied.version != 1 || applied.dns_query_mode == "parallel" ||
+    if (type(applied) != "object" || applied.version != 1 || (applied.dns_query_mode == "parallel" && !length(applied.section_dns || {})) ||
         !state_matches(applied, candidate))
         return null;
     let main = int(candidate.main_index);
@@ -113,7 +113,21 @@ function failover_selection(applied, candidate) {
         main < 0 || main >= length(applied.main_servers) ||
         bootstrap < 0 || bootstrap >= length(applied.bootstrap_servers))
         return null;
-    return { ...applied, main_index: main, bootstrap_index: bootstrap };
+    if (applied.dns_query_mode == "parallel" &&
+        (main != applied.main_index || bootstrap != applied.bootstrap_index))
+        return null;
+    let sections = {};
+    if (length(applied.section_dns || {}) != length(candidate.section_dns || {}))
+        return null;
+    for (let tag, entry in (applied.section_dns || {})) {
+        let next = candidate.section_dns[tag];
+        if (!next || next.slot != entry.slot || next.protocol != entry.protocol ||
+            next.detour != entry.detour || !arrays_equal(entry.values, next.values) ||
+            type(next.active) != "int" || next.active < 0 || next.active >= length(entry.values))
+            return null;
+        sections[tag] = { ...entry, active: next.active };
+    }
+    return { ...applied, main_index: main, bootstrap_index: bootstrap, section_dns: sections };
 }
 
 function runtime_state(settings, override_state) {
@@ -258,6 +272,11 @@ function health_port(kind, index_value) {
 }
 
 function health_probe(kind, index_value, applied) {
+    let entry = object_or_empty(applied?.section_dns)[kind];
+    if (entry) {
+        let n = entry.slot + int(index_value) + 1;
+        return { port: health_port("active", 0), source: "127.48." + int(n / 256) + "." + (n % 256) };
+    }
     if (kind == "active" || applied?.health_probe_mode != DNS_HEALTH_SOURCE_MODE)
         return { port: health_port(kind, index_value), source: "" };
     let slot = int(index_value) + 1;
@@ -501,6 +520,7 @@ function add_tunnel_dns_server(servers, main, tag, detour, address, protocol) {
 }
 
 return {
+    DNS_ACTIVE_HEALTH_TAG,
     APPLIED_DNS_CACHE_NAME,
     DNS_FAILOVER_STATE_FILE,
     DNS_HEALTH_ADDRESS,

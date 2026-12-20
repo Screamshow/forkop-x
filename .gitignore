@@ -156,6 +156,8 @@ ops/deployed-nginx/
 !/tests/network_runtime_p2.sh
 !/tests/network_runtime_optimizations.sh
 !/tests/dns_failover_health_listener.py
+!/tests/dns_section_servers.sh
+!/tests/dns_section_ui.cjs
 !/tests/list_download_update_vm.sh
 !/tests/list_download_subscription_vm.sh
 !/tests/list_download_cancel_vm.sh

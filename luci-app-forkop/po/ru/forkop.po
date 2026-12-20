@@ -2270,6 +2270,9 @@ msgstr "По очереди"
 msgid "Parallel"
 msgstr "Параллельно"
 
+msgid "Parallel sends the query to multiple servers at once and uses the first usable answer."
+msgstr "В параллельном режиме запрос отправляется нескольким серверам одновременно и используется самый быстрый."
+
 msgid "Servers used for main DNS queries."
 msgstr "Серверы для основных DNS-запросов."
 

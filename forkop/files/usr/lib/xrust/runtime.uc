@@ -652,29 +652,36 @@ function patch_dns_config(state_path, prepare_only) {
         exit(1);
     }
 
-    let main = runtime_dns.server_config_from_state(candidate);
-    let bootstrap = runtime_dns.bootstrap_config_from_state(candidate);
-    if (main.unsupported || bootstrap.unsupported || !replace_dns_server(config, main) || !replace_dns_server(config, bootstrap)) {
-        log_message("Cannot locate or build canonical DNS servers for failover", "error");
-        exit(1);
+    for (let tag, entry in (candidate.section_dns || {})) {
+        let selected = runtime_dns.server_from_options(tag, entry.protocol, entry.values[entry.active], entry.detour);
+        if (selected.unsupported || !replace_dns_server(config, selected))
+            exit(1);
     }
+    if (candidate.main_index != applied.main_index || candidate.bootstrap_index != applied.bootstrap_index) {
+        let main = runtime_dns.server_config_from_state(candidate);
+        let bootstrap = runtime_dns.bootstrap_config_from_state(candidate);
+        if (main.unsupported || bootstrap.unsupported || !replace_dns_server(config, main) || !replace_dns_server(config, bootstrap)) {
+            log_message("Cannot locate or build canonical DNS servers for failover", "error");
+            exit(1);
+        }
 
-    let servers = config.dns.servers;
-    for (let i = 0; i < length(servers); i++) {
-        let server = servers[i];
-        if (server.type == "udp" && (server.tag == runtime_dns.NTP_BOOTSTRAP_FALLBACK_TAG ||
-            (server.tag == runtime_constants.NTP_DNS_SERVER_TAG && server.detour == null)))
-            server.server = bootstrap.server;
-        if (index(as_string(server.tag), runtime_dns.TUNNEL_DNS_TAG_PREFIX) != 0)
-            continue;
-        let section_name = substr(server.tag, length(runtime_dns.TUNNEL_DNS_TAG_PREFIX));
-        // Inherited tunnel DNS follows the resolver address, keeping the
-        // tunnel detour. Explicit tunnel resolvers are left as configured.
-        let inherited = type(applied.inherited_tunnel_dns) == "array"
-            ? index(applied.inherited_tunnel_dns, server.tag) >= 0
-            : connections.native_tunnel_dns_address(uci_core.get_all(CONFIG_NAME, section_name)) == "";
-        if (inherited)
-            servers[i] = { ...main, tag: server.tag, detour: server.detour };
+        let servers = config.dns.servers;
+        for (let i = 0; i < length(servers); i++) {
+            let server = servers[i];
+            if (server.type == "udp" && (server.tag == runtime_dns.NTP_BOOTSTRAP_FALLBACK_TAG ||
+                (server.tag == runtime_constants.NTP_DNS_SERVER_TAG && server.detour == null)))
+                server.server = bootstrap.server;
+            if (index(as_string(server.tag), runtime_dns.TUNNEL_DNS_TAG_PREFIX) != 0)
+                continue;
+            let section_name = substr(server.tag, length(runtime_dns.TUNNEL_DNS_TAG_PREFIX));
+            // Inherited tunnel DNS follows the resolver address, keeping the
+            // tunnel detour. Explicit tunnel resolvers are left as configured.
+            let inherited = type(applied.inherited_tunnel_dns) == "array"
+                ? index(applied.inherited_tunnel_dns, server.tag) >= 0
+                : connections.native_tunnel_dns_address(uci_core.get_all(CONFIG_NAME, section_name)) == "";
+            if (inherited)
+                servers[i] = { ...main, tag: server.tag, detour: server.detour };
+        }
     }
 
     let backup_path = temp_path();

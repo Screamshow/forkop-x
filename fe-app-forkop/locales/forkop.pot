@@ -3155,6 +3155,9 @@ msgstr ""
 msgid "Parallel"
 msgstr ""
 
+msgid "Parallel sends the query to multiple servers at once and uses the first usable answer."
+msgstr ""
+
 msgid "Servers used for main DNS queries."
 msgstr ""
 

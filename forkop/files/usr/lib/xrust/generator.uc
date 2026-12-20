@@ -3056,16 +3056,59 @@ function dns_action_detour_tag(section) {
     return target_section == "" ? "" : outbound_tag(target_section);
 }
 
-function add_dns_server_for_section(config, section) {
-    let server = runtime_dns.server_from_options(
-        dns_action_server_tag(section[".name"]),
-        option(section, "dns_type", "udp"),
-        option(section, "dns_server", ""),
-        dns_action_detour_tag(section)
-    );
-    if (server.unsupported)
-        runtime_generate_unsupported(server.unsupported);
-    push(config.dns.servers, server);
+function add_dns_server_for_section(config, section, state, previous) {
+    let tag = dns_action_server_tag(section[".name"]);
+    let protocol = option(section, "dns_type", "udp");
+    let detour = dns_action_detour_tag(section);
+    let addresses = [];
+    for (let raw in list_option(section, "dns_server")) {
+        let value = trim(as_string(raw));
+        if (value != "" && !(value in addresses))
+            push(addresses, value);
+    }
+    if (!length(addresses))
+        runtime_generate_unsupported("missing DNS server for " + tag);
+    let members = [];
+    for (let i = 0; i < length(addresses); i++) {
+        let member = length(addresses) == 1 ? tag : tag + "-" + (i + 1);
+        let server = runtime_dns.server_from_options(member, protocol, addresses[i], detour);
+        if (server.unsupported)
+            runtime_generate_unsupported(server.unsupported);
+        push(config.dns.servers, server);
+        push(members, member);
+    }
+    if (length(members) > 1) {
+        let mode = option(section, "dns_query_mode", "parallel");
+        if (mode == "sequential") {
+            state.section_dns = state.section_dns || {};
+            let slot = 0;
+            for (let entry in state.section_dns)
+                slot += length(entry.values) + 1;
+            let entry = { values: addresses, active: 0, slot, protocol, detour };
+            let saved = previous?.[tag];
+            if (saved && saved.protocol == protocol && saved.detour == detour &&
+                runtime_dns.arrays_equal(addresses, saved.values) && type(saved.active) == "int" &&
+                saved.active >= 0 && saved.active < length(addresses))
+                entry.active = saved.active;
+            state.section_dns[tag] = entry;
+            push(config.dns.servers, runtime_dns.server_from_options(tag, protocol, addresses[entry.active], detour));
+            if (slot + length(members) >= 65535)
+                runtime_generate_unsupported("too many DNS health probes");
+            push(members, tag);
+            for (let i = 0; i < length(members); i++) {
+                let probe = runtime_dns.health_probe(tag, i, state);
+                unshift(config.dns.rules, {
+                    action: "route", inbound: runtime_dns.DNS_ACTIVE_HEALTH_TAG,
+                    source_ip_cidr: probe.source + "/32", server: members[i], disable_cache: true
+                });
+            }
+            return;
+        }
+        let group = { type: "group", tag, servers: members, mode };
+        if (mode == "parallel")
+            group.error_ttl = "1ns";
+        push(config.dns.servers, group);
+    }
 }
 
 function add_dns_action_rules_for_section(config, section) {
@@ -3389,7 +3432,7 @@ function unsupported_matcher_key(section) {
     return "";
 }
 
-function add_outbound_for_section(config, section, taken, dns_state) {
+function add_outbound_for_section(config, section, taken, dns_state, previous_dns) {
     let action = option(section, "action", "");
     let section_name = section[".name"];
     if (!valid_section_name(section_name))
@@ -3407,7 +3450,7 @@ function add_outbound_for_section(config, section, taken, dns_state) {
         /* route-only action */
     }
     else if (action == "dns") {
-        add_dns_server_for_section(config, section);
+        add_dns_server_for_section(config, section, dns_state, previous_dns);
     }
     else {
         runtime_generate_unsupported("unsupported action " + action);
@@ -3535,7 +3578,8 @@ function generate_config(output_path, service_address, mwan3_active, supports_xh
 
     let bootstrap_lists = getenv("FORKOP_LIFECYCLE_LIST_BOOTSTRAP") == "1";
     let source_aware_dns = bootstrap_lists ? [] : source_aware_dns_sources(sections);
-    let dns_state = runtime_dns.runtime_state(settings);
+    let previous_dns = common.read_json_file(runtime_dns.DNS_FAILOVER_STATE_FILE) || {};
+    let dns_state = runtime_dns.runtime_state(settings, previous_dns);
     let config = base_config(settings, {
         dns_state,
         ntp_servers: bootstrap_lists ? [] : ntp.server_names(),
@@ -3549,7 +3593,7 @@ function generate_config(output_path, service_address, mwan3_active, supports_xh
     let taken = reserved_runtime_tag_set(config.outbounds);
     reserve_section_outbound_tags(sections, taken);
     for (let section in sections)
-        add_outbound_for_section(config, section, taken, dns_state);
+        add_outbound_for_section(config, section, taken, dns_state, previous_dns.version == 1 ? previous_dns.section_dns : null);
     if (bootstrap_lists) {
         // Only the selected connection is exposed locally. No list-dependent
         // routes, traffic interception, DNS listener or shared runtime cache.

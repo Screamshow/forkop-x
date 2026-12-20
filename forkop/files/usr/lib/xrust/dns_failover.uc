@@ -142,6 +142,10 @@ function verify_state(path, preflight, report) {
 
     let plan = verification_plan(previous, state);
     let timeout_seconds = probe_timeout(previous.health?.timeout || runtime_dns.health_settings(settings()).timeout);
+    for (let tag, entry in (state.section_dns || {}))
+        if (entry.active != previous.section_dns[tag].active &&
+            !probe_port(tag, preflight ? entry.active : length(entry.values), timeout_seconds, state))
+            return false;
     // Before publishing, the main candidate still uses the current bootstrap.
     // A simultaneous bootstrap change must verify main after both are applied.
     let main_ok = !plan.main || (preflight
@@ -170,7 +174,8 @@ function now_seconds() {
 }
 
 function choose_index(kind, state, current_index, timeout_seconds, recovery) {
-    let values = kind == "main" ? state.main_servers : state.bootstrap_servers;
+    let values = state.section_dns?.[kind]?.values ||
+        (kind == "main" ? state.main_servers : state.bootstrap_servers);
     if (length(values) <= 1)
         return { index: 0, reason: "single", alive: recovery || kind != "main" ||
             length(values) == 0 || probe_canonical_main(timeout_seconds) };
@@ -211,6 +216,13 @@ function apply_selections(state, selections) {
         candidate[key] = int(selected.index);
         push(changed, { kind, selected });
     }
+    for (let tag, entry in (candidate.section_dns || {})) {
+        let selected = selections[tag];
+        if (selected && selected.index != entry.active) {
+            entry.active = selected.index;
+            push(changed, { kind: tag, selected });
+        }
+    }
     if (length(changed) == 0)
         return true;
 
@@ -224,10 +236,12 @@ function apply_selections(state, selections) {
     if (status != 0)
         return false;
 
+    state.section_dns = candidate.section_dns;
     state.main_index = candidate.main_index;
     state.bootstrap_index = candidate.bootstrap_index;
     for (let item in changed) {
-        let values = item.kind == "main" ? state.main_servers : state.bootstrap_servers;
+        let values = state.section_dns?.[item.kind]?.values ||
+            (item.kind == "main" ? state.main_servers : state.bootstrap_servers);
         let selected = item.selected;
         let address = values[selected.index];
         if (item.kind == "bootstrap")
@@ -285,6 +299,15 @@ function applied_worker_state(preserve_applied) {
     return state;
 }
 
+function select_sections(state, selections, failures, timeout, threshold, recovery) {
+    for (let tag, entry in (state.section_dns || {})) {
+        let selected = choose_index(tag, state, entry.active, timeout, recovery);
+        if ((recovery || failover_confirmed(failures, tag, entry.active, selected, threshold)) &&
+            selected.index != entry.active)
+            selections[tag] = selected;
+    }
+}
+
 function worker() {
     let state = common.read_json_file(STATE_FILE);
     if (state?.version != 1)
@@ -304,6 +327,7 @@ function worker() {
     let requested_wan = "";
     let wan_retry_at = 0;
     let parallel = state.dns_query_mode == "parallel";
+    let ordered = !parallel || length(state.section_dns || {});
     let monitor_wan = state.provider || type(state.ntp_wan_routes) == "array";
 
     while (true) {
@@ -331,13 +355,13 @@ function worker() {
             }
         }
 
-        if (monitor_wan && length(state.main_servers) <= 1 && length(state.bootstrap_servers) <= 1) {
+        if (monitor_wan && !length(state.section_dns || {}) && length(state.main_servers) <= 1 && length(state.bootstrap_servers) <= 1) {
             next_active = now + active_interval;
             command_success_from_args([ "sleep", as_string(active_interval) ]);
             continue;
         }
 
-        if (now >= next_active || (!parallel && now >= next_recovery)) {
+        if (now >= next_active || (ordered && now >= next_recovery)) {
             let provenance = null;
             try {
                 provenance = json(command_output_from_args([ "ucode", "-L", LIB_DIR, STATE_UC, "sing-box-runtime-provenance" ]));
@@ -368,8 +392,8 @@ function worker() {
                 : choose_index("main", state, int(state.main_index), timeout_seconds, false);
             update_dns_outage(outage, main.alive, threshold);
 
+            let selections = {};
             if (!parallel) {
-                let selections = {};
                 let bootstrap_ready = failover_confirmed(
                     active_failures, "bootstrap", state.bootstrap_index, bootstrap, threshold
                 );
@@ -380,20 +404,31 @@ function worker() {
                 );
                 if (main.index != int(state.main_index) && main_ready)
                     selections.main = main;
-                apply_selections(state, selections);
             }
+            select_sections(state, selections, active_failures, timeout_seconds, threshold, false);
+            if (length(selections) && apply_selections(state, selections))
+                for (let key in keys(selections))
+                    active_failures[key] = 0;
             next_active = now_seconds() + active_interval;
         }
 
-        if (!parallel && now >= next_recovery) {
-            let bootstrap = choose_index("bootstrap", state, int(state.bootstrap_index), timeout_seconds, true);
-            let main = choose_index("main", state, int(state.main_index), timeout_seconds, true);
-            let has_changes = bootstrap.index != int(state.bootstrap_index) || main.index != int(state.main_index);
-            let applied = apply_selections(state, { bootstrap, main });
+        if (ordered && now >= next_recovery) {
+            let selections = {};
+            if (!parallel) {
+                for (let kind in [ "bootstrap", "main" ]) {
+                    let current = state[kind + "_index"];
+                    let selected = choose_index(kind, state, current, timeout_seconds, true);
+                    if (selected.index != current)
+                        selections[kind] = selected;
+                }
+            }
+            select_sections(state, selections, active_failures, timeout_seconds, threshold, true);
+            let has_changes = length(selections);
+            let applied = has_changes && apply_selections(state, selections);
             let completed = now_seconds();
             if (has_changes && applied) {
-                active_failures.bootstrap = 0;
-                active_failures.main = 0;
+                for (let key in keys(selections))
+                    active_failures[key] = 0;
                 next_active = completed + active_interval;
             }
             next_recovery = completed + recovery_interval;
@@ -412,7 +447,7 @@ function start_runtime(preserve_applied, config_path) {
         return 1;
     let previous = common.read_json_file(STATE_FILE);
     let applied = applied_worker_state(preserve_applied);
-    let enabled = applied.provider || type(applied.ntp_wan_routes) == "array" ||
+    let enabled = length(applied.section_dns || {}) || applied.provider || type(applied.ntp_wan_routes) == "array" ||
         length(applied.main_servers) > 1 || length(applied.bootstrap_servers) > 1;
     if (!enabled) {
         remove_file(STATE_FILE);

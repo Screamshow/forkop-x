@@ -5424,21 +5424,50 @@ function createSectionContent(section, loadUiCapabilities) {
 
   o = section.taboption(
     "settings",
-    form.Value,
+    form.DynamicList,
     "dns_server",
-    _("DNS server"),
-    _("DNS server used by the resolver"),
+    _("DNS Servers"),
   );
   o.depends("action", "dns");
   o.rmempty = false;
   o.modalonly = true;
-  o.validate = function (_section_id, value) {
+  Object.entries(main.DNS_SERVER_OPTIONS).forEach(([address, label]) =>
+    o.value(address, _(label)),
+  );
+  o.placeholder = _("-- Select --");
+  // LuCI clones the options for the modal. Read the live modal widget.
+  const dnsAddresses = (section, id) => {
+    const servers = section.getOption("dns_server");
+    return L.toArray(servers.formvalue(id) ?? servers.cfgvalue(id))
+      .map((item) => String(item).trim())
+      .filter(Boolean);
+  };
+  o.validate = function (id, value) {
     const normalized = `${value || ""}`.trim();
     if (!normalized) {
-      return _("DNS server address cannot be empty");
+      return dnsAddresses(this.section, id).length ? true : _("Add at least one DNS server");
     }
     const validation = main.validateDNS(normalized);
     return validation.valid ? true : _("Enter a valid DNS server address");
+  };
+
+  o = section.taboption(
+    "settings",
+    form.ListValue,
+    "dns_query_mode",
+    _("DNS query mode"),
+    _("Parallel sends the query to multiple servers at once and uses the first usable answer."),
+  );
+  o.value("sequential", _("Sequential"));
+  o.value("parallel", _("Parallel"));
+  o.default = "parallel";
+  o.rmempty = false;
+  o.modalonly = true;
+  o.retain = true;
+  o.depends("action", "dns");
+  const dnsModeDepends = o.checkDepends;
+  o.checkDepends = function (id) {
+    return dnsModeDepends.call(this, id) && new Set(dnsAddresses(this.section, id)).size > 1;
   };
 
   o = section.taboption(

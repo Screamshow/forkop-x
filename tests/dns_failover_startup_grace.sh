@@ -32,7 +32,7 @@ function log_message(m,l){}
 function update_dns_outage(){}
 UC
 sed -n '/^function failover_confirmed(/,/^}/p' "$FORKOP_LIB/xrust/dns_failover.uc"
-sed -n '/^function worker(/,/^}/p' "$FORKOP_LIB/xrust/dns_failover.uc"
+sed -n '/^function select_sections(/,/^}/p; /^function worker(/,/^}/p' "$FORKOP_LIB/xrust/dns_failover.uc"
 cat <<'UC'
 try { worker(); } catch(e) { if(!finished) die(e); }
 assert(finished, "worker exited before fixture finished");
@@ -88,7 +88,7 @@ function apply_selections(state, selections) {
 }
 function log_message(message) { push(logs, [now, message]); }
 UC
-sed -n '/^function probe_canonical_main(/,/^}/p; /^function choose_index(/,/^}/p; /^function failover_confirmed(/,/^}/p; /^function update_dns_outage(/,/^}/p; /^function worker(/,/^}/p' \
+sed -n '/^function probe_canonical_main(/,/^}/p; /^function choose_index(/,/^}/p; /^function failover_confirmed(/,/^}/p; /^function update_dns_outage(/,/^}/p; /^function select_sections(/,/^}/p; /^function worker(/,/^}/p' \
     "$FORKOP_LIB/xrust/dns_failover.uc"
 cat <<'UC'
 function run_worker() {

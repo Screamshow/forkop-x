@@ -1496,7 +1496,11 @@ function append_sing_box_rule_signature_body(body, section, sections) {
     }
     else if (action == "dns") {
         body = signature_add_value(body, prefix + ".dns_type", option(section, "dns_type", "udp"));
-        body = signature_add_value(body, prefix + ".dns_server", option(section, "dns_server", ""));
+        let servers = list_option(section, "dns_server");
+        for (let server in servers)
+            body = signature_add_value(body, prefix + ".dns_server", server);
+        if (length(servers) > 1)
+            body = signature_add_value(body, prefix + ".dns_query_mode", option(section, "dns_query_mode", "parallel"));
         body = signature_add_value(body, prefix + ".dns_detour_enabled", bool_option_value(section, "dns_detour_enabled", false));
         if (bool_option(section, "dns_detour_enabled", false))
             body = signature_add_value(body, prefix + ".dns_detour_section", option(section, "dns_detour_section", ""));
