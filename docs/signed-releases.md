@@ -2,7 +2,7 @@
 
 Run on the operator computer from the Forkop checkout with the reviewed
 release tooling. It requires Python 3, authenticated `gh`, OpenSSH and access
-to the existing mirror. Use `--ssh-key` to override the default SSH identity.
+to the existing mirror. Set `FORKOP_SSH_KEY` to the mirror key path or pass `--ssh-key` explicitly.
 The private APK signing key stays on
 the mirror; neither private key is uploaded to GitHub Actions.
 

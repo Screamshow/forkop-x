@@ -41,26 +41,9 @@
 - Дополнительно прошли `tests/tailscale_local_ports.sh`, sh -n для lan.sh
   и встроенного скрипта Xrust, rustfmt --edition 2024 --check для service.rs.
 
-## Повторение
+## Проверка пакетов
 
-В Linux x86_64 нужны Python 3 с SO_MARK, libseccomp.so.2, unshare с
-разрешёнными пользовательскими пространствами и /dev/net/tun. Из корня Forkop X
-укажите путь к исходникам Xrust и каталог образцов аудита с подкаталогами
-`root24` и `root`.
-
-```sh
-export XRUST_TREE="/path/to/xrust"
-AUDIT_SAMPLES="/path/to/ipcompare"
-for tree in root24 root; do
-  taskset -c 0,1 python3 tests/openwrt_ip_namespace.py \
-    "$AUDIT_SAMPLES/$tree" || exit 1
-done
-```
-
-Для нового каталога передать путь к распакованным пакетам одного релиза
-x86_64 с lib/libc.so, libgcc1, libmnl0, libnl-tiny1, libelf1, libbpf1,
-zlib, libjson-c5, libucode20230711, ucode, busybox, ip-full и ip-tiny.
-IPK сверены SHA-256 по индексам base и target с подписями usign, libc 24
+Для проверки использовали пакеты x86_64 одного релиза с ip-full и ip-tiny. У IPK сверены SHA-256 по индексам base и target с подписями usign, libc 24
 взята из официального rootfs.tar.gz со сверкой SHA-256 по списку релиза.
 Для APK проверены подписи индексов и хеши метаданных по индексам.
 Бинарники вызываются явно через musl, без установки на систему.

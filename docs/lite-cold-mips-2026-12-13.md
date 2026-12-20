@@ -45,16 +45,6 @@ FakeIP и обычному IP не достигали ни одного из д�
 после применения nft и сохранение прежней защиты при ошибке.
 Для этой части служебные модули заменены тестовыми функциями.
 
-Из рабочего каталога с sysroot и соседним каталогом `storage-audit-20261212`
-повторите проверку, указав абсолютный путь к корню Forkop X.
-
-```sh
-export FORKOP_ROOT=/path/to/forkop
-for edition in full lite; do
-  taskset -c 0,1 unshare -Urn sh -c 'ip link set lo up && python3 -u "$FORKOP_ROOT/scripts/tests/lite_cold_mips.py" --candidate "$1"' sh "$edition"
-done
-```
-
 Это раздельные проверки кэша, сгенерированного профиля, маршрутизации,
 сетевого перехвата и повторных вызовов. Цикл загрузки OpenWrt с procd,
 время до установки первой таблицы nft, реальный WAN, аппаратный offload
@@ -96,21 +86,7 @@ done
 
 memfd уже входит в RSS. Результаты не определяют расход памяти самой платы, время загрузки системы или экономию RAM от смены упаковки. Все 14 процессов ответили на запросы в WSL. Ограничение в 64 МБ не моделировалось.
 
-## Повтор
-
-В Ubuntu WSL запустите команды из каталога, содержащего `storage-audit-20261212`. Укажите абсолютный путь к корню Forkop X. Установите qemu-mips по пути, заданному в сценарии. Распаковка sysroot нужна только один раз. Сценарий оставляет результаты под уникальным именем в рабочем каталоге. Успешное завершение подтверждает воспроизведение известного поведения, включая обход правила.
-
-```sh
-export FORKOP_ROOT=/path/to/forkop
-mkdir -p storage-cold-20261213
-cd storage-cold-20261213
-test -d sysroot || taskset -c 0,1 unsquashfs -processors 1 -no-xattrs -o 2752512 -d sysroot \
-  ../storage-audit-20261212/flash/official.bin lib/libc.so lib/libgcc_s.so.1 \
-  lib/ld-musl-mips-sf.so.1 usr/bin/ucode 'usr/lib/libucode.so*' 'usr/lib/libjson-c.so*' usr/lib/ucode/fs.so
-taskset -c 0,1 unshare -Urn sh -c 'ip link set lo up && python3 -u "$FORKOP_ROOT/scripts/tests/lite_cold_mips.py" > final.log 2> final.err'
-```
-
-Контрольные SHA-256 относительно `storage-audit-20261212`
+## Контрольные суммы SHA-256
 
 ```
 e480550e2ebfed49250ae22c8fb16cf1e5400f10cef501f3675b081e784eeb5a  flash/official.bin

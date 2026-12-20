@@ -6,7 +6,7 @@ Existing VMware OpenWrt 25.12.5 x86/64 at 192.168.1.1. No replacement VM or oper
 
 Built both IPK and APK Forkop artifacts using build.sh and the existing SDKs. VM installs used local, unpublished APK candidates 2.6.5-canary.900 and then 2.6.5-canary.901, with Rust X 0.0.32-r900 (the tested full-range validator fix). These are test identifiers, not published releases. Candidate packages were unsigned and allowed only on the integration VM.
 
-Original signed rollback APKs: Forkop/LuCI/translations 2.6.4 and Rust X 0.0.32-r1. Exact downloaded asset sizes/SHA256 matched GitHub release metadata; all four APK signatures verified on the VM before mutation. Private UCI, service, nftables, installed-package/world and configuration snapshots remained restricted on the VM at /root/codex-recovery-acceptance-20261101.
+Original signed rollback APKs: Forkop/LuCI/translations 2.6.4 and Rust X 0.0.32-r1. Exact downloaded asset sizes/SHA256 matched GitHub release metadata; all four APK signatures verified on the VM before mutation. Private UCI, service, nftables, installed-package/world and configuration snapshots remained restricted on the VM.
 
 ## Findings and changes
 
