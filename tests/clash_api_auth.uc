@@ -52,6 +52,13 @@ function controller_env(status, expected) {
         "TEST_LAN_STATUS=" + sprintf("%J", status), "TEST_CLASH_ADDRESS=" + expected ];
 }
 
+function expect_ready(status, expected) {
+    let env = controller_env(status, expected);
+    expect(trim(call("diagnostics/runtime.uc", [ "clash-api-address" ], env)) == expected,
+        "unexpected diagnostics address, expected " + expected);
+    call("diagnostics/runtime.uc", [ "clash-api-ready" ], env);
+}
+
 function check_controller(path, address, status, expected, local_ui) {
     let env = controller_env(status, expected);
     call("xrust/generator.uc", [ "generate-config-fixture", path, generated_path, address,
@@ -61,7 +68,7 @@ function check_controller(path, address, status, expected, local_ui) {
     expect(api.external_ui == (local_ui ? "ui" : null), "local YACD toggle was ignored");
     expect(api.secret == null, "retired key leaked into generated configuration");
     fs.writefile(applied_path_file, generated_path + "\n");
-    call("diagnostics/runtime.uc", [ "clash-api-ready" ], env);
+    expect_ready(status, expected);
 }
 
 let lan = { up: true, l3_device: "br-lan", "ipv4-address": [{ address:"192.0.2.1" }] };
@@ -71,10 +78,20 @@ for (let address in [ "", "0.0.0.0", "::", "[::]", "198.51.100.2" ])
     check_controller(source_path, address, {}, "127.0.0.1", true);
 check_controller(source_path, "198.51.100.2", { ...lan, up: false }, "127.0.0.1", true);
 check_controller(source_path, "198.51.100.2", { ...lan, "ipv4-address": [{ address:"0.0.0.0" }] }, "127.0.0.1", true);
-call("diagnostics/runtime.uc", [ "clash-api-ready" ], controller_env(lan, "127.0.0.1"));
-fs.writefile(generated_path, sprintf("%J", { experimental:{ clash_api:{ external_controller:"198.51.100.2:9090" } } }));
-call("diagnostics/runtime.uc", [ "clash-api-ready" ], controller_env(lan, "192.0.2.1"));
+expect_ready(lan, "127.0.0.1");
+
+// Netifd may publish new LAN settings before the running core is reloaded.
+// Check the applied listener here. New configs above still bind to LAN only.
+function set_applied_controller(controller) {
+    fs.writefile(generated_path, sprintf("%J", { experimental:{ clash_api:{ external_controller:controller } } }));
+}
+set_applied_controller("198.51.100.2:9090");
+expect_ready(lan, "198.51.100.2");
+set_applied_controller("0.0.0.0:9090");
+expect_ready(lan, "127.0.0.1");
+set_applied_controller("invalid:9090");
+expect_ready(lan, "192.0.2.1");
 fixture.settings.enable_yacd = "0";
 fs.writefile(source_path, sprintf("%J", fixture));
 check_controller(source_path, "198.51.100.2", lan, "192.0.2.1", false);
-print("PASS: legacy YACD migration, LAN-only Clash API binding and local readiness\n");
+print("PASS: legacy YACD migration, LAN-only Clash API binding and applied listener readiness\n");

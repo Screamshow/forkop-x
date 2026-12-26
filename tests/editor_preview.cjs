@@ -46,7 +46,12 @@ const context = {
   },
 };
 vm.createContext(context);
+vm.runInContext(text.match(/^function outboundNamesInSourceOrder\([\s\S]*?^}/m)[0], context);
 vm.runInContext(code,context);
+assert.deepEqual([...context.outboundNamesInSourceOrder({
+  orderedNames: ['Second', 'First', 'Second', '', null],
+  names: {a: 'First', b: 'Second'},
+})], ['Second', 'First']);
 vm.runInContext(text.match(/^function applyChildItemSettings\([\s\S]*?^}/m)[0], context);
 vm.runInContext(text.match(/^function currentOutboundNameChoices\([\s\S]*?^}/m)[0], context);
 vm.runInContext(text.match(/^function configureServerNameChoices\([\s\S]*?^}/m)[0], context);

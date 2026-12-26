@@ -61,6 +61,46 @@ assert(states.other.active == "primary" && slow_probes < 48,
 assert(sprintf("%J", map(switches, (event) => event.tag)) == '[ "primary", "backup", "primary" ]',
     "unexpected Priority selection order");
 assert(states.slow.scan != null, "slow group did not retain its in-progress scan");
+
+// Reproduce four backup groups whose 2-second active checks continually miss
+// their 5-second deadlines because the worker probes groups serially. A due
+// active check must not prevent their 15-second recovery scan from advancing.
+let active_probes = {}, recovery_probes = {}, timed_groups = [], timed_states = {};
+for (let i = 0; i < 4; i++) {
+    let tag = "timed-" + i;
+    let group = { tag, active_check_interval: "5s", recovery_check_interval: "15s",
+        levels: [{outbounds:["primary-" + i]}, {outbounds:["reserve-" + i]}] };
+    timed_groups[i] = group;
+    let state = init_group_state(group);
+    state.active = "reserve-" + i;
+    state.levelIndex = 1;
+    state.activeDelay = 20;
+    state.nextActiveCheck = now;
+    state.nextRecoveryCheck = now + 15;
+    timed_states[tag] = state;
+    active_probes[tag] = 0;
+    recovery_probes[tag] = 0;
+}
+let timed_probe = (tag, group) => {
+    now += 2;
+    if (tag == group.levels[1].outbounds[0]) {
+        active_probes[group.tag]++;
+        return { alive:true, delay:20 };
+    }
+    recovery_probes[group.tag]++;
+    return { alive:true, delay:30 };
+};
+let timed_steps = 0, recovery_total = 0;
+while (now < 300 && timed_steps++ < 500)
+    tick_groups(timed_groups, timed_states, timed_probe);
+for (let group in timed_groups) {
+    assert(active_probes[group.tag] > 0, "active checks stopped during recovery scans");
+    assert(recovery_probes[group.tag] > 0,
+        "recovery scan was starved for " + group.tag + " during a 300-second schedule");
+    recovery_total += recovery_probes[group.tag];
+}
+assert(recovery_total > 0, "active checks starved every recovery scan for 300 seconds");
+
 for (let kind in ["recovery", "fastest"]) {
     let group = {tag:"slow", levels:[{outbounds:dead},{outbounds:["B","C"]}]};
     let state = init_group_state(group);
@@ -77,7 +117,7 @@ for (let kind in ["recovery", "fastest"]) {
         });
     assert(state.active == "C" && now == start + 6, "scan blocked failover");
 }
-print("Priority checks interleave groups, including failover and recovery\n");
+print("Priority checks interleave groups, avoid recovery starvation and preserve failover\n");
 UCODE
 } >"$WORK/scheduler.uc"
 ucode "$WORK/scheduler.uc"

@@ -53,7 +53,15 @@ let second = module.request({operation: 'start', auth_key: 'tskey-auth-synthetic
 if (second.session_id == id) die('identity reused');
 reject({operation: 'stop', session_id:id});
 if (!module.status().active || fs.stat(root + '/session/cancelled')) die('Stale stop affected new session');
-module.request({operation: 'stop', session_id:second.session_id});
+fs.writefile(root + '/session/status.json', sprintf('%J', {schema: 2, session_id: second.session_id,
+    phase: 'failed', error: 'Temporary SSH authorization cleanup failed'}));
+let failed = module.request({operation: 'stop', session_id:second.session_id});
+if (failed.phase != 'failed' || failed.error != 'Temporary SSH authorization cleanup failed')
+    die('Cancellation masked cleanup failure');
+fs.writefile(root + '/lite/.unexpected', 'owner');
+if (module.status().removable) die('Removal offered with foreign files');
+reject({operation:'remove', consent:'remove-tailscale-lite'});
+fs.unlink(root + '/lite/.unexpected');
 reject({operation:'remove', consent:'remove-system-tailscale'});
 reject({operation:'remove', consent:'remove-tailscale-package'});
 fs.unlink(root + '/lite/.forkop-lite');

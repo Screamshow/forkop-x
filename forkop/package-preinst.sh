@@ -6,26 +6,55 @@ verify_forkop_pin() {
     pin="@XRUST_VERSION@"
     revision="@XRUST_REVISION@"
     expected_forkop="@FORKOP_VERSION@"
+    installed=
+    core_id_known=0
+    ambiguous_core_ids=0
     core_package="rust-x"
     if [ "@FORKOP_EDITION@" = lite ]; then
         core_package="rust-x-lite"
+        core_id_known=1
     fi
     if [ -r "$root/lib/apk/db/installed" ] || { [ -z "$root" ] && command -v apk >/dev/null 2>&1; }; then
         expected_core="$pin-r$revision"
-        installed="$(awk -F: -v want="$core_package" '
+        db="$root/lib/apk/db/installed"
+        rows="$(awk -F: '
             /^P:/ { package = $2 }
-            /^V:/ && package == want { print $2; exit }
-        ' "$root/lib/apk/db/installed" 2>/dev/null)"
+            /^V:/ && (package == "rust-x" || package == "xrust" || package == "rust-x-lite") {
+                print package "\t" $2
+            }
+        ' "$db" 2>/dev/null)"
     else
         expected_core="$pin-$revision"
-        installed="$(awk -F '\n' -v want="$core_package" '
+        db="$root/usr/lib/opkg/status"
+        rows="$(awk -F '\n' '
             BEGIN { RS = "" }
-            $0 ~ ("(^|\n)Package: " want "(\n|$)") && /(^|\n)Status: [^\n]* installed(\n|$)/ {
-                for (i = 1; i <= NF; i++) if ($i ~ /^Version: /) {
-                    sub(/^Version: /, "", $i); print $i; exit
+            $0 ~ /(^|\n)Package: (rust-x|xrust|rust-x-lite)(\n|$)/ && /(^|\n)Status: [^\n]* installed(\n|$)/ {
+                package = version = ""
+                for (i = 1; i <= NF; i++) {
+                    if ($i ~ /^Package: /) { package = $i; sub(/^Package: /, "", package) }
+                    if ($i ~ /^Version: /) { version = $i; sub(/^Version: /, "", version) }
                 }
+                if (package != "" && version != "") print package "\t" version
             }
-        ' "$root/usr/lib/opkg/status" 2>/dev/null)"
+        ' "$db" 2>/dev/null)"
+    fi
+
+    if [ "$core_package" = rust-x-lite ]; then
+        installed="$(printf '%s\n' "$rows" | awk -F '\t' '$1 == "rust-x-lite" { print $2 }')"
+    else
+        while IFS="$(printf '\t')" read -r name version; do
+            case "$name" in rust-x|xrust) ;; *) continue ;; esac
+            if [ "$core_id_known" = 1 ]; then
+                ambiguous_core_ids=1
+                installed=
+                break
+            fi
+            core_package="$name"
+            installed="$version"
+            core_id_known=1
+        done <<EOF
+$rows
+EOF
     fi
 
     if [ "$installed" = "$expected_core" ] &&
@@ -40,9 +69,10 @@ verify_forkop_pin() {
 
     # APK may run the Forkop hook before unpacking the core in a rollback.
     # Accept only the exact pair in the checked, explicitly invoked journal.
-    if [ "${FORKOP_PACKAGE_RECOVERY:-}" = 1 ] &&
-        "$root/etc/rc.d/S98forkop-upgrade-recovery" verify-preinst "$expected_forkop" "$expected_core"; then
-        return 0
+    if [ "${FORKOP_PACKAGE_RECOVERY:-}" = 1 ] && [ "$ambiguous_core_ids" = 0 ]; then
+        expected_id=
+        [ "$core_id_known" != 1 ] || expected_id="$core_package"
+        if "$root/etc/rc.d/S98forkop-upgrade-recovery" verify-preinst "$expected_forkop" "$expected_core" "$expected_id"; then return 0; fi
     fi
 
     installer="https://mirror.51343.ru/forkop/install.sh"

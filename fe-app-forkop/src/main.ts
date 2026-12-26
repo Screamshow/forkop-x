@@ -14,6 +14,7 @@ export { validateDNS, validateBootstrapDNS } from './validators/validateDns';
 export { validateUrl } from './validators/validateUrl';
 export { validatePath } from './validators/validatePath';
 export { validateSubnet } from './validators/validateSubnet';
+// Older LuCI views can stay open across an update of the main bundle.
 export { bulkValidate } from './validators/bulkValidate';
 export { validateOutboundJson } from './validators/validateOutboundJson';
 export { validateProxyUrl } from './validators/validateProxyUrl';

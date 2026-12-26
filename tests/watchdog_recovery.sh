@@ -9,7 +9,7 @@ trap 'rm -rf "$WORK"' EXIT
 {
     cat <<'UC'
 const GRACE_SECONDS = 0, FAILURE_SECONDS = 2, INTERVAL_SECONDS = 1, UPDATE_CHECK_INTERVAL_SECONDS = 60;
-const BIN_PATH = "forkop";
+const BIN_PATH = "forkop", LIB_DIR = "/lib";
 const RULESET_GUARD = "ruleset-guard";
 const CONFIG_NAME = "forkop";
 const TRANSPORT_UC = "proxy_transport.uc", TRANSPORT_UPGRADE_LOCK = "upgrade", TRANSPORT_RETRY_SECONDS = 2;
@@ -22,7 +22,7 @@ let fs = { stat: (path) => path == TRANSPORT_UPGRADE_LOCK && transport_marker ? 
 function clock(monotonic) { return [now, 0]; }
 function active() { return true; }
 function transitioning() { return transitioning_now; }
-function xrust_runtime_kind() { return kind; }
+function xrust_runtime_kind() { return type(kind) == "array" ? kind[now] : kind; }
 function transition_guard_present() { return guarded; }
 function recover_runtime() { recoveries++; guarded = false; return 0; }
 function log(message) { if (index(message, "Zapret transport hold") >= 0) transport_warnings++; }
@@ -35,6 +35,11 @@ UC
     cat <<'UC'
 for (let fixture in [
     { kind: "ambiguous", guarded: false, expected: 0 },
+    { kind: "deleted", expected: 0, replacements: 1 },
+    { kind: ["deleted", "ambiguous", "deleted", "deleted", "deleted"], expected: 0, replacements: 1 },
+    { kind: ["deleted", "deleted", "current", "deleted", "deleted"], expected: 0, replacements: 2 },
+    { kind: ["deleted", "deleted", "ambiguous", "current", "current"], expected: 0, replacements: 1 },
+    { kind: "deleted", transitioning: true, expected: 0 },
     { kind: "absent", guarded: false, expected: 1 },
     { kind: "current", guarded: true, expected: 1 },
     { kind: "current", transport_marker: true, expected: 0, transport_retries: 3 },
@@ -52,6 +57,13 @@ for (let fixture in [
     transport_warnings = 0;
     try { main(); } catch (e) { assert(e.message == "fixture complete", e.message); }
     assert(recoveries == fixture.expected, "incorrect recovery for " + kind);
+    if (fixture.replacements) {
+        assert(length(commands) == fixture.replacements, "unexpected replacement count for " + kind);
+        for (let command in commands)
+            assert(join(" ", command) == "ucode -L /lib /lib/service/initd.uc restart-deleted-service",
+                "replacement must recheck ownership under lock");
+        continue;
+    }
     let retries = fixture.transport_retries || 0;
     assert(length(commands) == retries, "unexpected guarded transport recovery attempts");
     for (let command in commands)
@@ -61,6 +73,47 @@ for (let fixture in [
 UC
 } >"$WORK/watchdog.uc"
 ucode "$WORK/watchdog.uc"
+
+{
+    cat <<'UC'
+const LIB_DIR = "/lib", UI_UC = "ui", RELOAD_LOCK_DIR = "reload", PACKAGE_UPGRADE_QUIESCE_FILE = "marker";
+let held = false, marker = null, checks = 0, status = 0;
+let fs = { stat: (path) => path == "marker" ? marker : null };
+let locks = { held: () => held };
+function system(command) {
+    assert(join(" ", command) == "ucode -L /lib ui package-upgrade-transition-active");
+    checks++;
+    return status;
+}
+UC
+    sed -n '/^function transitioning(/,/^}/p' "$LIB/service/watchdog.uc"
+    cat <<'UC'
+assert(!transitioning() && checks == 0, "idle watchdog started ui.uc");
+marker = {};
+assert(transitioning() && checks == 1, "live marker ignored");
+status = 1;
+assert(!transitioning() && checks == 2, "stale marker treated as active");
+held = true;
+assert(transitioning() && checks == 2, "lock should short circuit the query");
+UC
+} | ucode -
+
+{
+    cat <<'UC'
+const LIB_DIR = "/lib", RELOAD_LOCK_DIR = "reload";
+let locked = false;
+function acquire_start_lock() { locked = true; return true; }
+function release_runtime_dir_lock(path) { assert(path == "reload"); locked = false; }
+function module_status(path, args) {
+    assert(locked && path == "/lib/service/state.uc" && args[0] == "sing-box-deleted-owned-service-runtime");
+    return 1;
+}
+UC
+    sed -n '/^function restart_service(/,/^}/p' "$LIB/service/initd.uc"
+    cat <<'UC'
+assert(restart_service("77", true) == 1 && !locked, "stale replacement request reached restart");
+UC
+} | ucode -
 
 {
     cat <<'UC'

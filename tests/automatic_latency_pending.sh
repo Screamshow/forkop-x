@@ -91,7 +91,13 @@ printf '%s\n' "$*" >>"$TEST_LOG"
 EOF_LOGGER
 cat >"$WORK_DIR/bin/curl" <<'EOF_CURL'
 #!/bin/sh
+if [ -n "${TEST_CURL_ARGS_LOG:-}" ]; then printf '%s\n' "$*" >>"$TEST_CURL_ARGS_LOG"; fi
 case "$*" in
+  */connections/*|*/connections)
+    case " $* " in *" --max-time 5 "*) ;; *) exit 1 ;; esac
+    printf '\n204'
+    exit 0
+    ;;
   */proxies)
     case " $* " in
       *" --max-time 5 "*) [ "${TEST_CLASH_LIST_SLOW:-0}" != 1 ] || exit 28 ;;
@@ -236,6 +242,11 @@ if result="$(TEST_CLASH_LIST_TIMEOUT=1 ucode -L "$FORKOP_LIB" "$DIAGNOSTICS_UC" 
 fi
 ucode -e 'assert(json(ARGV[0]).error == "Could not read proxy list from Clash API");' "$result"
 [ ! -s "$TEST_CURL_LOG" ] || fail "manual sweep sent probes without a proxy catalogue"
+
+TEST_CURL_ARGS_LOG="$WORK_DIR/delete-args" ucode -L "$FORKOP_LIB" "$DIAGNOSTICS_UC" \
+  clash-api close_connection connection-1 >/dev/null
+TEST_CURL_ARGS_LOG="$WORK_DIR/delete-all-args" ucode -L "$FORKOP_LIB" "$DIAGNOSTICS_UC" \
+  clash-api close_all_connections >/dev/null
 
 # An HTTP error with a JSON body must count as a failed probe in a mixed batch.
 result="$(TEST_HTTP_ERROR_TAG=proxy-a ucode -L "$FORKOP_LIB" "$DIAGNOSTICS_UC" \

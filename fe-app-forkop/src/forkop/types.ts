@@ -19,7 +19,7 @@ export namespace ClashAPI {
     udp: boolean;
     history: ProxyHistoryEntry[];
     now?: string;
-    all?: string[];
+    all?: string[] | null;
     balancerStatus?: BalancerStatus;
   }
 

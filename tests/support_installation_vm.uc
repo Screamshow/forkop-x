@@ -7,6 +7,8 @@ source = replace(source, '/proc/[0-9]*/cmdline', root + '/proc/[0-9]*/cmdline');
 fs.writefile(root + '/session.uc', source);
 let module = loadfile(root + '/session.uc')();
 let status = module.status();
+if (getenv('EXPECT_PACKAGED') && status.package_installed !== (getenv('EXPECT_PACKAGED') == 'true'))
+    die('wrong opkg package status');
 let system_installed = getenv('EXPECT_SYSTEM') == 'true';
 let lite = getenv('EXPECT_LITE') == 'true';
 if (status.system_installed != system_installed || status.lite_installed != lite ||

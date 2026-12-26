@@ -11,8 +11,7 @@ primary=
 trap '[ -z "$worker" ] || kill "$worker" 2>/dev/null || true; [ -z "$worker" ] || wait "$worker" 2>/dev/null || true; [ -z "$primary" ] || kill "$primary" 2>/dev/null || true; [ -z "$primary" ] || wait "$primary" 2>/dev/null || true; rm -rf "$test_dir"' EXIT
 mkdir "$test_dir/lite" "$test_dir/session"
 chmod 700 "$test_dir/session"
-printf '#!/bin/sh\necho $$ >> "$FORKOP_SUPPORT_DIR/daemon-pids"\nexec "%s" "$@"\n' "$daemon_path" > "$test_dir/lite/tailscaled"
-chmod 755 "$test_dir/lite/tailscaled"
+export DAEMON="$daemon_path"
 # An independent instance must stay alive throughout all support tests.
 "$daemon_path" --tun=userspace-networking --state=mem: --statedir="$test_dir/primary" --socket="$test_dir/primary.socket" --port=0 --no-logs-no-support >/dev/null 2>&1 &
 primary=$!
@@ -21,10 +20,16 @@ mkdir "$test_dir/tools"
 for tool in sh cat cut rm mv jsonfilter ucode wc sleep rmdir ls touch awk; do
     ln -s "$(command -v "$tool")" "$test_dir/tools/$tool"
 done
-touch "$test_dir/lite/.forkop-lite"
-cat > "$test_dir/lite/tailscale" <<'EOF'
+printf 'forkop-tailscale-lite\n' > "$test_dir/lite/.forkop-lite"
+ln -s tailscale.combined "$test_dir/lite/tailscaled"
+ln -s tailscale.combined "$test_dir/lite/tailscale"
+cat > "$test_dir/lite/tailscale.combined" <<'EOF'
 #!/bin/sh
 set -eu
+if [ "${0##*/}" = tailscaled ]; then
+    echo $$ >> "$FORKOP_SUPPORT_DIR/daemon-pids"
+    exec "$DAEMON" "$@"
+fi
 case "$1" in --socket=*) ;; *) exit 1;; esac
 shift
 printf '%s\n' "$*" >> "$FORKOP_SUPPORT_DIR/commands"
@@ -74,7 +79,7 @@ status)
         printf '{"BackendState":"Running","Self":{"Online":true},"Health":["Unable to connect to the Tailscale coordination server to synchronize the state of your tailnet."]}\n'
     else
         # Offline self and unrelated DNS warnings must not trigger recovery.
-        printf '{"BackendState":"Running","Self":{"Online":false},"Health":["DNS configuration warning"]}\n'
+        printf '{"BackendState":"Running","Self":{"Online":false,"TailscaleIPs":["100.64.0.5"]},"Health":["DNS configuration warning"]}\n'
     fi
     ;;
 ping)
@@ -99,6 +104,7 @@ export FORKOP_SUPPORT_AUTHORIZED_KEYS="$test_dir/authorized_keys"
 export FORKOP_SUPPORT_HEALTH_INTERVAL=1 FORKOP_SUPPORT_HEALTH_GRACE=2 FORKOP_SUPPORT_RECOVERY_INTERVAL=3
 export FORKOP_SUPPORT_OPERATOR_IP=
 prepare() {
+    rm -rf "$test_dir/session/dns-cache"
     rm -f "$FORKOP_SUPPORT_DIR/"*
     printf 'existing-customer-key\n' > "$test_dir/authorized_keys"
     cp "$test_dir/authorized_keys" "$test_dir/original-keys"
@@ -152,7 +158,7 @@ if [ "${SUPPORT_REPLACEMENT_ONLY:-0}" = 1 ]; then
     export FORKOP_SUPPORT_LIB_DIR="$test_dir/backend"
     for ending in expiry cancel write-failure; do
         prepare
-        cp "$lib_path/health.uc" "$lib_path/ssh-access.uc" "$test_dir/backend/"
+        cp "$lib_path/health.uc" "$lib_path/ssh-access.uc" "$lib_path/lite-install.sh" "$lib_path/lite-files.uc" "$test_dir/backend/"
         PATH="$test_dir/tools" sh "$worker_path" & worker=$!
         for i in 1 2 3 4 5; do
             [ "$(jsonfilter -i "$FORKOP_SUPPORT_DIR/status.json" -e '@.phase' 2>/dev/null || true)" = connected ] && break
@@ -264,10 +270,12 @@ for SCENARIO in down-hang up-hang status-hang auth-hang peer-hang netcheck-hang;
     done
 done
 # Parser regression cases: backend, invalid JSON, control warning, unrelated warning.
-for fixture in '{"BackendState":"Stopped"}' '{}' 'bad-json' '{"BackendState":"Running","Health":["Tailscale has not received a network map from the coordination server"]}'; do
+for fixture in '{"BackendState":"Stopped"}' '{}' 'bad-json' '{"BackendState":"Running","Self":{"TailscaleIPs":[]}}' \
+    '{"BackendState":"Running","Self":{"TailscaleIPs":["100.128.1.1","100.64.0.256","127.0.0.1"]}}' \
+    '{"BackendState":"Running","Self":{"TailscaleIPs":["100.64.0.1"]},"Health":["Tailscale has not received a network map from the coordination server"]}'; do
     printf '%s' "$fixture" > "$test_dir/health.json"
     if ucode "$lib_path/health.uc" "$test_dir/health.json"; then echo 'bad status accepted'; exit 1; fi
 done
-printf '%s' '{"BackendState":"Running","Self":{"Online":false},"Health":null}' > "$test_dir/health.json"
-ucode "$lib_path/health.uc" "$test_dir/health.json"
+printf '%s' '{"BackendState":"Running","Self":{"Online":false,"TailscaleIPs":["::1","100.127.255.255"]},"Health":null}' > "$test_dir/health.json"
+test "$(ucode "$lib_path/health.uc" "$test_dir/health.json")" = 100.127.255.255
 echo 'health parser fixtures passed'

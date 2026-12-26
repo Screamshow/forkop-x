@@ -311,9 +311,10 @@ function prerm_cleanup(action) {
         warn("Unable to remove Forkop routing table entry before package replacement.\n");
         return false;
     }
-    // Explicit package removal also cancels any outstanding boot recovery.
-    // A package replacement keeps it armed until the complete set verifies.
-    if (as_string(action) == "remove" && path_exists(UPGRADE_RECOVERY_HOOK) &&
+    // opkg --force-reinstall runs prerm remove during a downgrade. Keep
+    // recovery armed until the rollback owner verifies the complete set.
+    if (as_string(action) == "remove" && env("FORKOP_OPKG_ROLLBACK", "") != "1" &&
+        path_exists(UPGRADE_RECOVERY_HOOK) &&
         !command_success_from_args([ UPGRADE_RECOVERY_HOOK, "commit" ])) {
         warn("Unable to cancel Forkop package recovery before removal.\n");
         return false;

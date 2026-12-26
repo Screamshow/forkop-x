@@ -51,7 +51,6 @@ let as_string = common.as_string;
 let read_json_file = common.read_json_file;
 let read_stdin = common.read_stdin;
 let read_stdin_json = common.read_stdin_json;
-let write_json = common.write_json;
 let csv_to_json_array = common.csv_to_json_array;
 let write_json_file = common.write_private_json_file;
 let strip_internal_fields = common.strip_internal_fields;
@@ -382,50 +381,14 @@ function outbound_tag(section_name) {
     return runtime_constants.outbound_tag(section_name);
 }
 
-function download_via_proxy_section_option_for_purpose(purpose) {
-    purpose = as_string(purpose || "lists");
-    if (purpose == "lists")
-        return "download_lists_via_proxy_section";
-    if (purpose == "components")
-        return "download_components_via_proxy_section";
-    return "";
-}
-
-function download_via_proxy_option_for_purpose(purpose) {
-    purpose = as_string(purpose || "lists");
-    if (purpose == "lists")
-        return "download_lists_via_proxy";
-    if (purpose == "components")
-        return "download_components_via_proxy";
-    return "";
-}
-
-function download_via_proxy_section(settings, purpose) {
-    let enabled_option = download_via_proxy_option_for_purpose(purpose);
-    if (enabled_option == "" || !bool_option(settings, enabled_option, false))
-        return "";
-
-    let section_option = download_via_proxy_section_option_for_purpose(purpose);
-    let configured = section_option != "" ? option(settings, section_option, "") : "";
-    if (configured != "")
-        return configured;
-
-    return option(settings, "download_lists_via_proxy_section", "");
-}
-
-function download_via_proxy_enabled(settings, purpose) {
-    let enabled_option = download_via_proxy_option_for_purpose(purpose);
-    return enabled_option != "" && bool_option(settings, enabled_option, false);
-}
-
 function download_via_proxy_any_enabled(settings, sections) {
-    return download_via_proxy_enabled(settings, "lists") ||
-        download_via_proxy_enabled(settings, "components") ||
+    return connections.download_via_proxy_enabled(settings, "lists") ||
+        connections.download_via_proxy_enabled(settings, "components") ||
         length(connections.subscription_download_targets(sections || [])) > 0;
 }
 
 function download_detour_tag(settings, purpose) {
-    let section_name = download_via_proxy_section(settings, purpose);
+    let section_name = connections.download_via_proxy_section(settings, purpose);
     return section_name == "" ? "" : outbound_tag(section_name);
 }
 
@@ -1117,7 +1080,9 @@ function copy_subscription_outbound(outbound, new_tag) {
         copy.tls = tls;
     }
     copy.tag = new_tag;
-    return without_reality_mldsa65_marker(copy);
+    // Manual links still need the verification marker for the compatibility
+    // check. Strip it only after the caller has accepted the outbound.
+    return copy;
 }
 
 function string_array_contains(values, needle) {
@@ -1176,20 +1141,6 @@ function rewrite_subscription_outbound_references(outbounds, tag_map, source_ref
     }
 }
 
-function unique_tag(base, taken) {
-    base = as_string(base);
-    if (base == "")
-        base = "server";
-    if (!taken[base])
-        return base;
-    for (let i = 1; i < 100000; i++) {
-        let candidate = base + "-" + i;
-        if (!taken[candidate])
-            return candidate;
-    }
-    return base + "-overflow";
-}
-
 function generate_subscription_xray_balancer(config, group, native, context) {
     let tag_map = context.tag_map;
     let source_refs = context.source_refs;
@@ -1220,8 +1171,7 @@ function generate_subscription_xray_balancer(config, group, native, context) {
     else {
         // Explicit direct reserves and unavailable provider targets fail closed.
         if (!context.unavailable_tag) {
-            let tag = unique_tag(context.source_section + "-xray-unavailable", context.taken);
-            context.taken[tag] = true;
+            let tag = common.allocate_tag(context.source_section + "-xray-unavailable", context.taken);
             context.unavailable_tag = tag;
             runtime_prunable_outbounds[tag] = true;
             push(config.outbounds, { type: "block", tag });
@@ -1362,14 +1312,13 @@ function add_subscription_source_with_state(config, section, source_index, sourc
             display_name = node_prefix + " " + display_name;
             base = display_name;
         }
-        let new_tag = unique_tag(base, taken);
+        let new_tag = common.allocate_tag(base, taken);
         subscription_filter_connections[new_tag] = filter_selection.connection(source_entry, outbound);
         subscription_previous_connections[new_tag] = filter_selection.previous_connections(source_entry, outbound);
-        taken[new_tag] = true;
         let source_tag = subscription_outbound_tag(outbound);
         if (source_tag != "")
             tag_map[source_tag] = new_tag;
-        let prepared_outbound = copy_subscription_outbound(outbound, new_tag);
+        let prepared_outbound = without_reality_mldsa65_marker(copy_subscription_outbound(outbound, new_tag));
         adapt_xray_options_for_core(prepared_outbound);
         use_supported_utls_fingerprint(prepared_outbound, "subscription outbound for rule '" + section_name + "'", display_name);
         let source_link = as_string(outbound.share_link || "");
@@ -2180,9 +2129,9 @@ function add_service_mixed_proxy(config, settings, sections) {
     add_global_download_service_mixed_proxy(config, settings, "components");
     add_subscription_download_service_mixed_proxies(config, sections);
 
-    if (download_via_proxy_enabled(settings, "lists") && download_detour_tag(settings, "lists") == "")
+    if (connections.download_via_proxy_enabled(settings, "lists") && download_detour_tag(settings, "lists") == "")
         runtime_generate_unsupported("download lists via proxy section is not set");
-    if (download_via_proxy_enabled(settings, "components") && download_detour_tag(settings, "components") == "")
+    if (connections.download_via_proxy_enabled(settings, "components") && download_detour_tag(settings, "components") == "")
         runtime_generate_unsupported("download components via proxy section is not set");
 }
 
@@ -2244,10 +2193,7 @@ function manual_link_outbound(link, tag_name) {
 }
 
 function add_manual_proxy_link(config, state, section_name, manual_index, link, taken, selector_tags, urltest_candidate_tags) {
-    let tag_name = outbound_tag(section_name + "-" + manual_index);
-    if (taken[tag_name])
-        tag_name = unique_tag(tag_name, taken);
-    taken[tag_name] = true;
+    let tag_name = common.allocate_tag(outbound_tag(section_name + "-" + manual_index), taken);
 
     let outbound = manual_link_outbound(link, tag_name);
     let display_name = url_fragment(link);
@@ -2309,10 +2255,7 @@ function add_connection_subscriptions(config, state, section, taken, selector_ta
 
 function add_interface_connection_outbound(config, state, section, interface_index, interface_name, taken, selector_tags, urltest_candidate_tags) {
     let section_name = section[".name"];
-    let tag_name = connection_item_tag(section_name, "interface", interface_index);
-    if (taken[tag_name])
-        tag_name = unique_tag(tag_name, taken);
-    taken[tag_name] = true;
+    let tag_name = common.allocate_tag(connection_item_tag(section_name, "interface", interface_index), taken);
 
     let domain_resolver = "";
     if (connections.interface_domain_resolver_enabled(section, interface_name)) {
@@ -2399,9 +2342,8 @@ function prepare_json_connection_outbounds(section, taken) {
         let display_name = trim(as_string(outbound.tag || ""));
         let legacy_tag = connection_item_tag(section[".name"], "json", i + 1);
         let base = display_name != "" ? display_name : legacy_tag;
-        let tag_name = unique_tag(base, taken);
+        let tag_name = common.allocate_tag(base, taken);
         ensure_explicit_outbound_supported(outbound, "JSON outbound", display_name != "" ? display_name : legacy_tag);
-        taken[tag_name] = true;
         if (display_name != "" && !tag_map[display_name])
             tag_map[display_name] = tag_name;
         push(legacy_tags, [ legacy_tag, tag_name ]);
@@ -2464,8 +2406,7 @@ function add_connections_outbound(config, section, taken, dns_state) {
             (expected == "wireguard" && (profile.system || length(array_or_empty(profile.peers)) != 1)))
             runtime_generate_unsupported("Invalid native tunnel profile for section " + section_name);
 
-        let tag = unique_tag(connection_item_tag(section_name, "tunnel", 1), taken);
-        taken[tag] = true;
+        let tag = common.allocate_tag(connection_item_tag(section_name, "tunnel", 1), taken);
         profile.tag = tag;
         if (tunnel == "warp")
             push(config.outbounds, profile);
@@ -3687,10 +3628,6 @@ function stdin_first_field() {
 
     if (length(fields) > 0 && fields[0] != "")
         print(fields[0], "\n");
-}
-
-function normalized_country_list() {
-    write_json(runtime_urltest.normalized_country_list(read_stdin_json()));
 }
 
 function service_route_check_section_fixture() {

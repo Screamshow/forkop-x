@@ -25,6 +25,13 @@ sid="$(ubus call session create '{"timeout":300}' | jsonfilter -e '@.ubus_rpc_se
 ubus call session set "{\"ubus_rpc_session\":\"$sid\",\"values\":{\"token\":\"test-token\",\"username\":\"root\"}}" >/dev/null
 ubus call session grant "{\"ubus_rpc_session\":\"$sid\",\"scope\":\"access-group\",\"objects\":[[\"luci-app-forkop\",\"read\"]]}" >/dev/null
 
+readonly_status="$(curl -sS -o /tmp/forkop-report-unauth.out -b "sysauth_http=$sid" -w '%{http_code}' "$URL")"
+[ "$readonly_status" = "403" ] || {
+  echo "expected read-only HTTP 403, got $readonly_status" >&2
+  exit 1
+}
+ubus call session grant "{\"ubus_rpc_session\":\"$sid\",\"scope\":\"access-group\",\"objects\":[[\"luci-app-forkop\",\"write\"]]}" >/dev/null
+
 auth_status="$(curl -sS \
   -D /tmp/forkop-report.headers \
   -o /tmp/forkop-report.txt.gz \

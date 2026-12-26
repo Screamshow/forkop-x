@@ -1,15 +1,15 @@
 {
   "assets": {
     "aarch64": {
-      "url": "https://mirror.51343.ru/forkop/support/tailscale-lite/1.98.3-r2/tailscale-lite-linux-arm64",
-      "sha256": "399c03f86d85e5a7cb5f0f766518f2f1e2d8395ecdb260947913db84dd2117cc",
-      "size": 16711842
+      "url": "https://mirror.51343.ru/forkop/support/tailscale-lite/1.106.7/tailscale-lite-linux-arm64",
+      "sha256": "d140e552008a3b6f9e8e36439567678e4304435ef79f036fc57e6b98cb374619",
+      "size": 17694880
     },
     "x86_64": {
-      "url": "https://mirror.51343.ru/forkop/support/tailscale-lite/1.98.3-r2/tailscale-lite-linux-amd64",
-      "sha256": "6fcae72080288bd1368f00690613e447d08e805ef64f8d7045544836494ca8ef",
-      "size": 17997986
+      "url": "https://mirror.51343.ru/forkop/support/tailscale-lite/1.106.7/tailscale-lite-linux-amd64",
+      "sha256": "a2fa5e543abff1482024874e0451a2b19a3b5ff5000e4bdbaf87e5188cb54275",
+      "size": 19165344
     }
   },
-  "version": "1.98.3"
+  "version": "1.106.7"
 }

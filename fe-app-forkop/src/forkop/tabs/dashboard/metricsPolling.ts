@@ -49,7 +49,10 @@ export function pollDashboardMetrics(
         return;
       }
       const response = await request();
-      if (stopped) return;
+      if (stopped || !isVisible()) {
+        previous = undefined;
+        return;
+      }
       if (!response.success || !isDashboardSnapshot(response.data)) {
         throw new Error('Invalid core statistics');
       }
@@ -73,7 +76,7 @@ export function pollDashboardMetrics(
       previous = { up: data.uploadTotal, down: data.downloadTotal, at: now };
     } catch {
       previous = undefined;
-      if (!stopped) onError();
+      if (!stopped && isVisible()) onError();
     } finally {
       if (!stopped) timer = setTimeout(() => void poll(), 3000);
     }

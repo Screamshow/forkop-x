@@ -24,10 +24,29 @@ fi
 prepare() {
     local manager="$1" enabled="$2" core_version="$3" config="$4" adapter="$5" archives="$6" core_mode="${7:-native}"
     local running="${8:-}"
-    local name version archive extension
+    local replacement_name="${9:-}" replacement_version="${10:-}"
+    local name version archive extension installed_core rust_x_version xrust_version
     case "$manager:$enabled" in apk:0|apk:1|opkg:0|opkg:1) ;; *) return 1 ;; esac
     case "$core_mode" in native|legacy) ;; *) return 1 ;; esac
     case "$running" in ''|0|1) ;; *) return 1 ;; esac
+    if [ "@FORKOP_EDITION@" = lite ]; then
+        installed_core=rust-x-lite
+    else
+        rust_x_version="$(installed_version rust-x)" || return 1
+        xrust_version="$(installed_version xrust)" || return 1
+        case "$rust_x_version:$xrust_version" in
+            : ) return 1 ;;
+            :*) installed_core=xrust; [ "$xrust_version" = "$core_version" ] || return 1 ;;
+            *: ) installed_core=rust-x; [ "$rust_x_version" = "$core_version" ] || return 1 ;;
+            *) return 1 ;;
+        esac
+    fi
+    if [ -n "$replacement_name$replacement_version" ]; then
+        [ "@FORKOP_EDITION@" != lite ] || return 1
+        case "$replacement_name" in rust-x|xrust) ;; *) return 1 ;; esac
+        [ "$replacement_name" != "$installed_core" ] || return 1
+        case "$replacement_version" in ''|*[!A-Za-z0-9._+~-]*) return 1 ;; esac
+    fi
     mkdir -p "$root/etc/forkop" "$root/etc/rc.d" "$root/tmp" || return 1
     exec 9>"$prepare_lock.guard"
     if command -v flock >/dev/null 2>&1; then flock -n 9 || return 1
@@ -43,9 +62,14 @@ prepare() {
     cp "$config" "$draft/configuration.tar.gz"
     cp "$adapter" "$draft/package-init"
     chmod 700 "$draft/recover" "$draft/package-init"
-    printf '%s\n' "$manager" "$enabled" "$core_version" "$core_mode" "$running" > "$draft/state"
+    # Keep the original fields and append exact package transition metadata.
+    printf '%s\n' "$manager" "$enabled" "$core_version" "$core_mode" "$running" "$installed_core" > "$draft/state"
+    if [ -n "$replacement_name" ]; then
+        printf '%s\n' "$replacement_name" "$replacement_version" >> "$draft/state"
+    fi
     while IFS="$tab" read -r name version archive; do
-        case "$name" in "$backend_package"|"$app_package"|"$i18n_package"|"$core_package") ;; *) return 1 ;; esac
+        case "$name" in "$backend_package"|"$app_package"|"$i18n_package"|"$installed_core") ;; *) return 1 ;; esac
+        if [ "$name" = "$installed_core" ] && [ "$version" != "$core_version" ]; then return 1; fi
         extension="${archive##*.}"
         case "$manager:$extension" in apk:apk|opkg:ipk) ;; *) return 1 ;; esac
         cp "$archive" "$draft/$name.$extension"
@@ -88,8 +112,40 @@ installed_version() {
     fi
 }
 
+reconcile_replacement_core() {
+    local replacement original output expected installed_replacement extension
+    [ "@FORKOP_EDITION@" != lite ] || return 0
+    if [ -z "$replacement_name" ]; then
+        if [ "$core_package" = rust-x ]; then replacement=xrust; else replacement=rust-x; fi
+        installed_replacement="$(installed_version "$replacement")" || return 1
+        [ -z "$installed_replacement" ] || return 1
+        return 0
+    fi
+    replacement="$replacement_name"
+    installed_replacement="$(installed_version "$replacement")" || return 1
+    [ -n "$installed_replacement" ] || return 0
+    [ "$installed_replacement" = "$replacement_version" ] || return 1
+    original="$(installed_version "$core_package")" || return 1
+    [ -z "$original" ] || return 1
+    # Never remove the replacement without the exact old package in the journal.
+    extension="$(awk -F '\t' -v package="$core_package" -v version="$core_version" \
+        '$1 == package && $2 == version { print $3 }' "$state/plan")" || return 1
+    case "$manager:$extension" in apk:apk|opkg:ipk) ;; *) return 1 ;; esac
+    [ -s "$state/$core_package.$extension" ] || return 1
+    if [ "$manager" = apk ]; then
+        output="$(apk del --simulate --no-network "$replacement" 2>&1)" || return 1
+        expected="(1/1) Purging $replacement ($replacement_version)"
+        [ "$(printf '%s\n' "$output" | sed '/^OK: /d')" = "$expected" ] || return 1
+        [ "$1" != remove ] || apk del --no-network "$replacement"
+    else
+        output="$(opkg remove --noaction "$replacement" 2>&1)" || return 1
+        [ "$output" = "Removing package $replacement from root..." ] || return 1
+        [ "$1" != remove ] || FORKOP_OPKG_ROLLBACK=1 opkg remove "$replacement"
+    fi
+}
+
 package_set_matches() {
-    local name version extension
+    local name version extension other_version
     while IFS="$tab" read -r name version extension; do
         [ "$(installed_version "$name")" = "$version" ] || return 1
     done < "$state/plan"
@@ -97,10 +153,18 @@ package_set_matches() {
         version="$(installed_version "$name")" || return 1
         [ -z "$version" ] || grep -q "^$name$tab" "$state/plan" || return 1
     done
+    if [ "@FORKOP_EDITION@" != lite ]; then
+        if [ "$core_package" = rust-x ]; then name=xrust; else name=rust-x; fi
+        other_version="$(installed_version "$name")" || return 1
+        [ -z "$other_version" ] || return 1
+    fi
 }
 
 restore_packages() {
     local name version extension archive
+    # Validate the core identity before any package removals or installs. Old
+    # journals have no rename target and must leave an unexpected ID untouched.
+    reconcile_replacement_core remove || return 1
     for name in "$i18n_package" "$app_package"; do
         version="$(installed_version "$name")" || return 1
         if [ -n "$version" ] && ! grep -q "^$name$tab" "$state/plan"; then
@@ -155,8 +219,22 @@ load_recovery_state() {
     {
         read -r manager && read -r enabled && read -r core_version && read -r core_mode || return 1
         read -r running || running=
+        read -r saved_core || saved_core=
+        read -r replacement_name || replacement_name=
+        read -r replacement_version || replacement_version=
     } < "$state/state"
     case "$manager:$enabled" in apk:0|apk:1|opkg:0|opkg:1) ;; *) return 1 ;; esac
+    if [ "@FORKOP_EDITION@" = lite ]; then
+        case "$saved_core" in ''|rust-x-lite) core_package=rust-x-lite ;; *) return 1 ;; esac
+        [ -z "$replacement_name$replacement_version" ] || return 1
+    else
+        case "$saved_core" in ''|rust-x) core_package=rust-x ;; xrust) core_package=xrust ;; *) return 1 ;; esac
+        if [ -n "$replacement_name$replacement_version" ]; then
+            case "$replacement_name" in rust-x|xrust) ;; *) return 1 ;; esac
+            [ "$replacement_name" != "$core_package" ] || return 1
+            case "$replacement_version" in ''|*[!A-Za-z0-9._+~-]*) return 1 ;; esac
+        fi
+    fi
 }
 
 commit_restored() {
@@ -176,6 +254,7 @@ commit_restored() {
 
 verify_preinst() {
     [ "$core_mode" = native ] && [ "$core_version" = "$2" ] &&
+        { [ -z "${3:-}" ] || [ "$core_package" = "$3" ]; } &&
         awk -F '\t' -v package="$backend_package" -v version="$1" \
             '$1 == package && $2 == version { found = 1 } END { exit !found }' "$state/plan"
 }
@@ -199,6 +278,9 @@ confirm_boot() {
 recover() {
     local was_enabled=0
     "$init" enabled && was_enabled=1
+    # A conflicting installation must not lose post-interruption UCI edits.
+    # Recheck the package identity immediately before the actual removal.
+    reconcile_replacement_core check || return 1
     restore_config && restore_packages && restore_config && core_matches || return 1
     case "$enabled" in
         0) "$init" disable && commit || return 1; return 0 ;;
@@ -223,7 +305,7 @@ case "${1:-}" in
     prepare) shift; prepare "$@" ;;
     commit) commit ;;
     commit-restored) load_recovery_state && commit_restored ;;
-    verify-preinst) load_recovery_state && verify_preinst "$2" "$3" ;;
+    verify-preinst) load_recovery_state && verify_preinst "$2" "$3" "${4:-}" ;;
     confirm-boot) load_recovery_state && confirm_boot ;;
     boot)
         if load_recovery_state && recover; then

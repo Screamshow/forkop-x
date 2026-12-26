@@ -1,40 +1,46 @@
 #!/bin/sh
+# Run with FORKOP_TEST_VM=1 on a dedicated OpenWrt VMware guest with Forkop X.
 set -eu
-peer=$1
-lib=/usr/lib/forkop
-fail() { echo "FAIL: $*" >&2; exit 1; }
-backup=/root/forkop1161-test/update-config.backup
-cp /etc/config/forkop "$backup"
-trap 'cp "$backup" /etc/config/forkop; uci revert forkop || true' EXIT
-/etc/init.d/forkop stop
-uci -q delete forkop.voice.community_lists || true
-uci add_list forkop.voice.remote_domain_lists="http://$peer:19091/domains.txt"
-uci add_list forkop.voice.remote_subnet_lists="http://$peer:19091/subnets.txt"
+# shellcheck source=tests/helpers/list_lifecycle_vm.sh
+. "$(dirname "$0")/helpers/list_lifecycle_vm.sh"
+
+list_fixture_begin
+select_lists_proxy
+add_plain_lists
 uci commit forkop
 
-echo 'CASE: lifecycle downloads domain and subnet lists through managed selected section'
-ucode -L "$lib" "$lib/service/initd.uc" start-service test "$$" || fail 'managed cold start failed'
-grep -q 'example.com' /tmp/sing-box/rulesets/voice-remote-domains-ruleset.json || fail 'domain list not imported'
-grep -q '203.0.113.0/24' /tmp/sing-box/rulesets/voice-remote-subnets-ruleset.json || fail 'subnet list not imported'
-test "$(uci get forkop.settings.download_lists_via_proxy)" = 1 || fail 'download setting changed'
-test -z "$(find /var/run/forkop -maxdepth 1 -name 'list-download-transport.*')" || fail 'transport leaked'
-cp /etc/forkop/list-cache/manifest.json /root/forkop1161-test/manifest-good.json
-echo 'PASS: both list types downloaded via selected connection; settings preserved'
-echo 'CASE: existing managed runtime serves regular list updates'
-/etc/init.d/forkop start
-remaining=90
-while [ ! -s /var/run/forkop/watchdog.ready ] && [ "$remaining" -gt 0 ]; do sleep 1; remaining=$((remaining - 1)); done
-test -s /var/run/forkop/watchdog.ready || fail 'custom-list startup failed'
-runtime_pid=$(pidof sing-box)
-ucode -L "$lib" "$lib/components/updates.uc" list-update || fail 'running-runtime update failed'
-test "$runtime_pid" = "$(pidof sing-box)" || fail 'unchanged list update replaced runtime'
-test -z "$(find /var/run/forkop -maxdepth 1 -name 'list-download-transport.*')" || fail 'second transport leaked'
-echo 'PASS: healthy runtime reused, unchanged generation does not restart it'
-echo 'CASE: failing source preserves the committed generation'
-uci add_list forkop.voice.remote_domain_lists="http://$peer:19091/missing.txt"
+stage 'selected connection downloads domain and subnet lists at startup'
+start_forkop
+assert_ready
+domains="$TMP_RULESET_FOLDER/voice-remote-domains-ruleset.json"
+subnets="$TMP_RULESET_FOLDER/voice-remote-subnets-ruleset.json"
+manifest="$FORKOP_PERSISTENT_LIST_CACHE_DIR/manifest.json"
+grep -Fq 'domain.fixture' "$domains"
+grep -Fq '203.0.113.0/24' "$subnets"
+grep -Fxq 'domains.lst http://127.0.0.1:4534' "$work/requests"
+test "$(uci get forkop.settings.download_lists_via_proxy)" = 1
+assert_list_clean
+
+stage 'a running core handles unchanged list updates without replacing its PID'
+runtime_pid=$(state sing-box-service-runtime-pid)
+: > "$work/requests"
+updates list-update
+assert_ready
+grep -Fxq 'domains.lst http://127.0.0.1:4534' "$work/requests"
+test "$runtime_pid" = "$(state sing-box-service-runtime-pid)" || fail 'unchanged lists replaced the runtime'
+assert_list_clean
+cp "$manifest" "$work/manifest-good.json"
+cp "$domains" "$work/domains-good.json"
+cp "$subnets" "$work/subnets-good.json"
+
+stage 'a failing source preserves the published generation and PID'
+uci add_list forkop.voice.remote_domain_lists="$fixture_url/missing.lst"
 uci commit forkop
-if FORKOP_LIST_UPDATE_PREPARE_ONLY=1 ucode -L "$lib" "$lib/components/updates.uc" list-update; then fail 'missing source accepted'; fi
-cmp /etc/forkop/list-cache/manifest.json /root/forkop1161-test/manifest-good.json || fail 'good cache replaced on failure'
-grep -q 'example.com' /tmp/sing-box/rulesets/voice-remote-domains-ruleset.json || fail 'active generation lost'
-test -z "$(find /var/run/forkop -maxdepth 1 -name 'list-download-transport.*')" || fail 'failed transport leaked'
-echo 'PASS: failure preserves last-known-good cache and cleans transport'
+if FORKOP_LIST_UPDATE_PREPARE_ONLY=1 updates list-update; then fail 'missing list source accepted'; fi
+grep -Fxq 'missing.lst http://127.0.0.1:4534' "$work/requests"
+cmp "$work/manifest-good.json" "$manifest"
+cmp "$work/domains-good.json" "$domains"
+cmp "$work/subnets-good.json" "$subnets"
+test "$runtime_pid" = "$(state sing-box-service-runtime-pid)"
+assert_list_clean
+echo 'PASS: running list updates reuse Xrust and preserve valid data if a source fails'

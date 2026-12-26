@@ -20,9 +20,6 @@ ops/deployed-nginx/
 !/tests/
 /tests/*
 !/tests/xrust_path_migration.sh
-!/tests/lite_backend.sh
-!/tests/lite_yacd_cleanup.sh
-!/tests/lite_installer.sh
 !/tests/armv7_package_selection.sh
 !/tests/forkop_upgrade_recovery.sh
 !/tests/vless_encryption_capabilities.sh
@@ -57,12 +54,9 @@ ops/deployed-nginx/
 !/tests/ruleset_binary_validation_vm.sh
 !/tests/singbox_single_process.sh
 !/tests/clash_api_auth.uc
-!/tests/sing_box_runtime.sh
 !/tests/zapret_manager_detection.sh
 !/tests/zapret_removed.sh
-!/tests/sing_box_manual_version.sh
 !/tests/release_queue_vm.sh
-!/tests/release_update_vm.sh
 !/tests/list_update_final_reload.sh
 !/tests/sing_box_dns114.sh
 !/tests/sing_box_ntp_bootstrap.sh
@@ -80,7 +74,6 @@ ops/deployed-nginx/
 !/tests/rust_x_reality_pqv.sh
 !/tests/byedpi_removed.sh
 !/tests/installer_release_dependencies.sh
-!/tests/sing_box_extended_manual_only.sh
 !/tests/rust_x_release_selection.sh
 !/tests/zapret_manager_web.sh
 !/tests/zapret_manager_migration.sh
@@ -112,7 +105,6 @@ ops/deployed-nginx/
 !/tests/config_backup_ui_worker.sh
 !/tests/installer_update_rollback.sh
 !/tests/installer_package_upgrade_vm.sh
-!/tests/forkop_update_vm.sh
 !/tests/opkg_lock_retry.sh
 !/tests/installer_opkg_lock_retry.sh
 !/tests/reality_xhttp.uc
@@ -123,16 +115,8 @@ ops/deployed-nginx/
 !/tests/dns_action_source_exclusions.sh
 !/tests/dns_rollback_transaction.sh
 !/tests/subscription_bootstrap_dns.sh
-!/tests/sing_box_package_preflight.sh
-!/tests/sing_box_payload_size.sh
-!/tests/sing_box_flash_transition_vm.sh
-!/tests/sing_box_storage_low_space_vm.sh
-!/tests/sing_box_tmp_shortage_vm.sh
-!/tests/sing_box_component_transition_vm.sh
-!/tests/sing_box_x_transition_vm.sh
 !/tests/installer_sing_box_x_plan.sh
 !/tests/fixtures/
-!/tests/fixtures/fail_sing_box_apk_add.sh
 /docs/releases/*
 !/docs/releases/2.3.0-canary.1.md
 !/docs/releases/1.3.8.md
@@ -179,13 +163,11 @@ ops/deployed-nginx/
 !/tests/trojan_capabilities.sh
 !/tests/support_operator_migration.sh
 !/tests/singbox_transient_process.sh
-!/tests/sing_box_memory_storage.sh
 !/tests/installer_download_memory.sh
 !/tests/installer_unattended_storage.sh
 !/tests/helpers/
 /tests/helpers/*
 !/tests/helpers/udp_echo.c
-!/tests/tachyon_improvements.sh
 !/tests/ruleset_transport_nft.sh
 !/tests/subscription_runtime_readiness.sh
 !/tests/subscription_runtime_unchanged.sh
@@ -210,8 +192,6 @@ ops/deployed-nginx/
 !/tests/subscription_filter_selection.sh
 !/tests/subscription_filter_selection.uc
 !/tests/startup_filter_reconciliation.sh
-!/tests/subscription_package_upgrade_vm.sh
-!/tests/subscription_upgrade_ipk_vm.sh
 !/tests/hysteria2_certificate_pins.sh
 !/tests/hysteria2_default_port.sh
 !/tests/hysteria2_uri_auth.sh
@@ -244,3 +224,15 @@ ops/deployed-nginx/
 !/tests/openwrt_ip_namespace.py
 
 !/tests/priority_display_sweep.sh
+!/tests/component_download_limits.sh
+!/tests/runtime_health_and_release_http.sh
+!/tests/component_package_metadata.sh
+!/tests/ui_xrust_probe.sh
+!/tests/xrust_runtime_config.sh
+!/tests/helpers/list_lifecycle_vm.sh
+!/tests/luci_assets_staging.sh
+!/scripts/tests/xrust_cold_rulesets.py
+!/tests/helpers/test_netns.sh
+!/tests/helpers/runtime_idle.sh
+!/tests/helpers/mock_routing_ip.sh
+!/tests/installer_xrust_space.sh

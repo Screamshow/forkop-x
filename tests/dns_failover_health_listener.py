@@ -78,7 +78,7 @@ for (let i = 0; i < int(ARGV[0]); i++) {
     push(bootstrap, "198.51.100." + (i + 1));
 }
 let output = dns.config({ dns_server: main, bootstrap_dns_server: bootstrap, dns_query_mode: ARGV[1] });
-if (ARGV[1] == null) {
+if (ARGV[1] == "parallel") {
     dns.add_tunnel_dns_server(output.servers, output.servers[1], "tunnel-dns", "tunnel", "", "");
     let group = output.servers[length(output.servers) - 1];
     assert(group.mode == "parallel" && length(group.servers) == 2);
@@ -130,7 +130,8 @@ def main():
     assert legacy["state"]["health_probe_mode"] is None and len(legacy["inbounds"]) == 17
     assert len(initial["inbounds"]) == 1 and initial["inbounds"] == enlarged["inbounds"] == single["inbounds"]
     assert len(enlarged["rules"]) == 19
-    parallel = render(2, target[1], mode=None)
+    assert render(2, target[1], mode=None) == initial
+    parallel = render(2, target[1], mode="parallel")
     for resolver in parallel["servers"][:2]:
         assert resolver["type"] == "group" and resolver["mode"] == "parallel"
         assert len(resolver["servers"]) == 2

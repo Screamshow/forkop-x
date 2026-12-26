@@ -3,6 +3,7 @@
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 LIB=${FORKOP_LIB:-$ROOT/forkop/files/usr/lib}
+read -r XRUST_VERSION _ < "$ROOT/forkop/xrust-pin"
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
@@ -13,14 +14,17 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 # sources and translations must not mention ByeDPI or its ciadpi binary.
 # The configuration migration is the only exception: it cleans up what
 # ByeDPI left behind, and may name it only inside that cleanup.
-if grep -rIil --exclude=migration.uc 'byedpi\|ciadpi' \
+status=0
+grep -rIil --exclude=migration.uc 'byedpi\|ciadpi' \
     "$ROOT/forkop/files" \
     "$ROOT/luci-app-forkop/htdocs" \
     "$ROOT/luci-app-forkop/generated" \
     "$ROOT/luci-app-forkop/po" \
     "$ROOT/fe-app-forkop/src" \
-    "$ROOT/fe-app-forkop/locales" >"$WORK/hits"; then
+    "$ROOT/fe-app-forkop/locales" >"$WORK/hits" || status=$?
+if [ "$status" -ne 1 ]; then
     cat "$WORK/hits" >&2
+    [ "$status" -eq 0 ] || fail "could not scan all runtime and frontend paths"
     fail "ByeDPI references remain"
 fi
 awk '
@@ -86,11 +90,11 @@ echo 'Upgrades disable ByeDPI rules and clear their strategy and download refere
 cat >"$WORK/fixture.json" <<'JSON'
 {"settings":{".name":"settings",".type":"settings","dns_server":"1.1.1.1"},
  "section":[{".name":"socksrule",".type":"section","enabled":"1","action":"connection",
-  "selector_proxy_links":["socks5://user:pw@127.0.0.1:1080#Manual%20SOCKS","socks4://127.0.0.1:1081#SOCKS4"],
+  "selector_proxy_links":["socks5://user:pw@127.0.0.1:1080#Manual%20SOCKS","socks5://127.0.0.1:1081#Unauthenticated"],
   "outbound_jsons":["{\"type\":\"socks\",\"tag\":\"JSON SOCKS\",\"server\":\"127.0.0.1\",\"server_port\":1082,\"version\":\"5\"}"]}]}
 JSON
 ucode -L "$LIB" "$LIB/xrust/generator.uc" generate-config-fixture \
-    "$WORK/fixture.json" "$WORK/generated.json" 127.0.0.1 0 1 '' 1.14.2-x-1.0.4 \
+    "$WORK/fixture.json" "$WORK/generated.json" 127.0.0.1 0 1 '' "$XRUST_VERSION" '' 0 0 '' 1 \
     >"$WORK/log" 2>&1 || { cat "$WORK/log" >&2; fail "SOCKS connection generation failed"; }
 ucode -e '
 let c = json(require("fs").readfile(ARGV[0]));
@@ -99,8 +103,19 @@ for (let o in c.outbounds)
     if (o.type == "socks")
         socks[o.server_port] = o;
 assert(socks[1080] && socks[1080].version == "5" && socks[1080].username == "user" && socks[1080].password == "pw", "manual SOCKS5 link lost");
-assert(socks[1081] && socks[1081].version == "4", "manual SOCKS4 link lost");
+assert(socks[1081] && socks[1081].version == "5" && !socks[1081].username && !socks[1081].password, "unauthenticated SOCKS5 link lost");
 assert(socks[1082] && socks[1082].tag == "JSON SOCKS", "SOCKS JSON outbound lost");
 assert(length(keys(socks)) == 3, "unexpected socks outbound");
 ' "$WORK/generated.json"
 echo 'Manual SOCKS links and SOCKS JSON outbounds still generate socks outbounds'
+
+# The parser can read historical SOCKS4 links, but Xrust must not silently
+# upgrade them to SOCKS5 or discard an explicitly configured connection.
+sed 's|socks5://127.0.0.1:1081|socks4://127.0.0.1:1081|' "$WORK/fixture.json" > "$WORK/socks4.json"
+if ucode -L "$LIB" "$LIB/xrust/generator.uc" generate-config-fixture \
+    "$WORK/socks4.json" "$WORK/rejected.json" 127.0.0.1 0 1 '' "$XRUST_VERSION" '' 0 0 '' 1 \
+    >"$WORK/rejected.log" 2>&1; then
+    fail "Xrust accepted SOCKS4"
+fi
+grep -Fq 'requires SOCKS version 5 in Xrust' "$WORK/rejected.log" ||
+    { cat "$WORK/rejected.log" >&2; fail "wrong SOCKS4 rejection reason"; }

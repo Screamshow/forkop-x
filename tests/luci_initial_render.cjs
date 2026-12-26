@@ -138,6 +138,30 @@ function checkMultiSelectScrolling(Dropdown, nativeScrollParent) {
   assert.equal(dropdown.setFocus(widget), 'native focus');
 }
 
+function checkLegacyMainSurface(main) {
+  // Cached views can load the new main.js after an upgrade.
+  assert.equal(typeof main.bulkValidate, 'function', 'older section.js calls bulkValidate');
+  const validation = main.bulkValidate(['ok', 'invalid'], value => ({
+    valid: value === 'ok', message: value === 'ok' ? '' : 'Invalid input',
+  }));
+  assert.deepEqual(structuredClone(validation), {
+    valid: false,
+    results: [
+      { valid: true, message: '', value: 'ok' },
+      { valid: false, message: 'Invalid input', value: 'invalid' },
+    ],
+  });
+  assert.equal(typeof main.showToast, 'function', 'older server.js calls showToast');
+  for (const method of [
+    'getOutboundMetadata',
+    'getSubscriptionMetadata',
+    'getClashApiProxyLatencies',
+    'checkXrustLogs',
+  ]) {
+    assert.equal(typeof main.ForkopShellMethods[method], 'function', method);
+  }
+}
+
 async function checkManualSocks5Connection(assetDir) {
   const extendable = { extend(values) { return Object.assign(Object.create(this), values); } };
   const context = vm.createContext({
@@ -154,6 +178,7 @@ async function checkManualSocks5Connection(assetDir) {
     uci: {}, fs: {},
   });
   context.main = loadLuciEntry(dir, 'main', context);
+  checkLegacyMainSurface(context.main);
   const rules = loadLuciEntry(assetDir, 'section', context);
   const open = 'socks5://127.0.0.1:1080';
   const auth = 'socks5://u+%3A:p%2F%40%23@[::1]:1080#Label';

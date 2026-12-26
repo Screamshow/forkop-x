@@ -342,7 +342,13 @@ function version(package_name) {
 
 let mode = ARGV[0] || "";
 
-if (mode == "installed")
+if (mode == "any-installed") {
+    for (let name in slice(ARGV, 1))
+        if (installed(name))
+            exit(0);
+    exit(1);
+}
+else if (mode == "installed")
     exit(installed(ARGV[1]) ? 0 : 1);
 else if (mode == "apk-installed")
     exit(apk_installed(ARGV[1]) ? 0 : 1);
@@ -370,6 +376,6 @@ else if (mode == "installed-version") {
     }
 }
 else {
-    warn("Usage: core/packages.uc <installed|apk-installed|opkg-installed|version|apk-version|apk-available-version|opkg-version|installed-version> <package>\n");
+    warn("Usage: core/packages.uc <installed|any-installed|apk-installed|opkg-installed|version|apk-version|apk-available-version|opkg-version|installed-version> <package> [package ...]\n");
     exit(1);
 }

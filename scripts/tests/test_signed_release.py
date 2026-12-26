@@ -35,6 +35,138 @@ def archive(name, data):
     return output.getvalue()
 
 
+class FullSourceGateTests(unittest.TestCase):
+    source = 'a' * 40
+    version = '0.0.74'
+    name = 'xrust-openwrt-0.0.74.tar.gz'
+    old = 'xrust-openwrt-0.0.73.tar.gz'
+    supplement = 'xrust-openwrt-0.0.73-source-r2.tar.gz'
+    base = release.BASE + '/forkop/rust-x/sources/'
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.directory = Path(temp.name)
+        review = self.directory / 'openwrt-sources'
+        review.mkdir()
+        for version in (self.version, '0.0.73', '0.0.72'):
+            (review / f'{version}.txt').write_text(self.source + '\n')
+        (review / f'{self.version}.README.md').write_bytes(b'notice')
+        (review / f'{self.version}.txt').write_text(
+            self.source + '\nREADME.md sha256=' + hashlib.sha256(b'notice').hexdigest() + '\n')
+        self.archives = {self.name: b'new archive', self.old: b'original',
+                         self.supplement: b'supplement', 'xrust-openwrt-0.0.72.tar.gz': b'older archive'}
+        history = {f'0.0.{i}': release.openwrt_source_name(f'0.0.{i}') for i in range(71, 0, -1)}
+        self.archives.update({name: name.encode() for name in history.values()})
+        options = ''.join(f'<option value="{name}">{v}</option>' for v, name in history.items())
+        self.sums = {name: hashlib.sha256(data).hexdigest() for name, data in self.archives.items()}
+        self.sha_rows = ''.join(f'{digest}  {name}\n' for name, digest in self.sums.items()).encode()
+        self.index = f"""
+            <link rel="alternate" href="{self.old}">
+            <select id="version">
+                <option value="{self.name}">0.0.74</option>
+                <option value="{self.supplement}">0.0.73</option>
+                <option value="xrust-openwrt-0.0.72.tar.gz">0.0.72</option>
+                {options}
+            </select>
+            <a id="download" href="{self.name}" download>Download</a>
+        """
+
+    def verify(self, version=None, index=None, checksums=None, overrides=None):
+        payloads = {self.base + name: data for name, data in self.archives.items()}
+        payloads.update({
+            self.base: (self.index if index is None else index).encode(),
+            self.base + 'SHA256SUMS': self.sha_rows if checksums is None else checksums,
+        })
+        payloads.update(overrides or {})
+
+        def export(args, *, check):
+            self.assertTrue(check)
+            path = Path(args[-1])
+            path.write_bytes(self.archives[path.name])
+
+        with patch.object(release, 'XRUST_FINALIZE', self.directory / 'finalize_release.py'), \
+                patch.object(release, 'fetch', side_effect=payloads.__getitem__) as fetch, \
+                patch.object(release.subprocess, 'run', side_effect=export), \
+                patch.object(release, 'OPENWRT_SOURCE_73_HASHES',
+                             {name: self.sums[name] for name in (self.old, self.supplement)}):
+            release.verify_openwrt_source(version or self.version, self.source)
+        return [call.args[0] for call in fetch.call_args_list]
+
+    def test_selects_an_older_version_after_adding_a_new_version(self):
+        for version in (self.version, '0.0.72'):
+            with self.subTest(version=version):
+                requests = self.verify(version)
+                self.assertIn(self.base + f'xrust-openwrt-{version}.tar.gz', requests)
+
+    def test_version_73_checks_both_immutable_archives(self):
+        requests = self.verify('0.0.73')
+        self.assertIn(self.base + self.old, requests)
+        self.assertIn(self.base + self.supplement, requests)
+        for name in (self.old, self.supplement):
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(ValueError, 'archive mismatch'):
+                    self.verify('0.0.73', overrides={self.base + name: b'changed'})
+                bogus = hashlib.sha256(b'changed').hexdigest()
+                wrong = self.sha_rows.replace(self.sums[name].encode(), bogus.encode())
+                with self.assertRaisesRegex(ValueError, 'checksum missing or incorrect'):
+                    self.verify('0.0.73', checksums=wrong, overrides={self.base + name: b'changed'})
+        default_73 = self.index.replace(f'<option value="{self.name}">0.0.74</option>', '')
+        default_73 = default_73.replace(f'href="{self.name}"', f'href="{self.supplement}"')
+        self.verify('0.0.73', index=default_73, checksums=self.sha_rows.split(b'\n', 1)[1])
+
+    def test_public_gate_requires_history_even_when_current_archive_matches(self):
+        older = 'xrust-openwrt-0.0.72.tar.gz'
+        option = f'<option value="{older}">0.0.72</option>'
+        row = f'{self.sums[older]}  {older}\n'.encode()
+        missing = self.sha_rows.replace(row, b'')
+        for html, sums in ((self.index.replace(option, ''), missing),
+                           (self.index.replace(option, ''), self.sha_rows),
+                           (self.index, missing),
+                           (self.index, self.sha_rows.replace(self.sums[self.old].encode(), b'0' * 64))):
+            with self.assertRaisesRegex(ValueError, 'source (index|checksum)'):
+                self.verify(index=html, checksums=sums)
+
+    def test_legacy_alternate_link_does_not_replace_selector_entry(self):
+        wrong_index = self.index.replace(f'value="{self.supplement}"', f'value="{self.old}"')
+        with self.assertRaisesRegex(ValueError, 'index version'):
+            self.verify('0.0.73', index=wrong_index)
+
+    def test_rejects_missing_ambiguous_or_hidden_controls(self):
+        anchor = f'<a id="download" href="{self.name}" download>Download</a>'
+        option = f'<option value="{self.name}">0.0.74</option>'
+        variants = [
+            self.index.replace(anchor, f'<link rel="alternate" href="{self.name}">'),
+            self.index.replace(anchor, '<!--' + anchor + '-->'),
+            self.index.replace(anchor, '<div hidden>' + anchor + '</div>'),
+            self.index.replace(anchor, '<template>' + anchor + '</template>'),
+            self.index.replace(anchor, '<title>' + anchor + '</title>'),
+            self.index.replace(anchor, anchor.replace('<a ', '<a style="display: none" ')),
+            self.index.replace(anchor, anchor.replace(self.name, self.supplement)),
+            self.index.replace(anchor, anchor + anchor),
+            self.index.replace(option, ''),
+            self.index.replace(option, option + option),
+            self.index.replace(option, option.replace('<option ', '<option hidden ')),
+            self.index.replace(option, option.replace('<option ', '<option label="0.0.72" ')),
+            self.index.replace(f'<option value="{self.supplement}"', f'<option selected value="{self.supplement}"'),
+            self.index.replace(option, '').replace('</select>', option + '</select>')
+                      .replace(f'href="{self.name}"', f'href="{self.supplement}"'),
+            self.index.replace('id="version"', 'id="other"') + '<select id="version"></select>',
+            '<base href="https://elsewhere.invalid/">' + self.index,
+        ]
+        for wrong_index in variants:
+            with self.subTest(index=wrong_index), self.assertRaisesRegex(ValueError, 'source index'):
+                self.verify(index=wrong_index)
+
+    def test_rejects_missing_or_conflicting_checksum_rows(self):
+        row = f'{self.sums[self.name]}  {self.name}\n'.encode()
+        wrong = f'{"0" * 64}  {self.name}\n'.encode()
+        for checksums in (self.sha_rows.replace(row, b''), self.sha_rows + wrong,
+                          wrong + self.sha_rows, self.sha_rows + b'invalid\n'):
+            with self.subTest(checksums=checksums), self.assertRaisesRegex(ValueError, '[Cc]hecksum'):
+                self.verify(checksums=checksums)
+
+
 class SignatureGateTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -69,6 +201,11 @@ class SignatureGateTests(unittest.TestCase):
             signer.validate(self.directory, manifest)
         manifest['xrust_version'] = '0.0.44'
         signer.validate(self.directory, manifest)
+
+    def test_full_signer_rejects_a_lite_manifest(self):
+        manifest = {**self.manifest, 'edition': 'lite'}
+        with self.assertRaisesRegex(ValueError, 'edition mismatch'):
+            signer.validate(self.directory, manifest)
 
     def test_rejects_corruption(self):
         (self.directory / self.manifest['assets'][0]['file']).write_bytes(b'corrupted')
@@ -125,18 +262,6 @@ class SignatureGateTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'source changed'):
                 release.wait_run('example/repo', 1, 'a' * 40, 1)
 
-    def test_normal_forkop_release_publishes_lite_with_the_exact_source(self):
-        operation = SimpleNamespace(version='3.2.0-canary.1', repo='Screamshow/forkop-x', source='a' * 40)
-        args = SimpleNamespace(resume=False, lite=None, lite_app_source=None, lite_app_run=None, lite_core_run=None)
-        with patch.object(release, 'gh', return_value=[{'name': 'install-lite.sh'}]), \
-                patch.object(release, 'lite_artifact_run', return_value=(123, None)) as artifact, \
-                patch.object(release, 'publish_lite') as publish:
-            release.publish_automatic_lite(args, operation)
-        artifact.assert_called_once_with(operation.repo, operation.source, 'lite-files-3.2.0-canary.1')
-        publish.assert_called_once_with(args)
-        self.assertEqual((args.lite, args.lite_app_source, args.lite_app_run, args.lite_core_run),
-                         (operation.version, operation.source, 123, None))
-
     def test_full_source_requires_review_matching_commit(self):
         review = self.directory / 'openwrt-sources'
         review.mkdir()
@@ -144,6 +269,19 @@ class SignatureGateTests(unittest.TestCase):
         with patch.object(release, 'XRUST_FINALIZE', self.directory / 'finalize_release.py'), \
                 self.assertRaisesRegex(ValueError, 'binary commit'):
             release.verify_openwrt_source('0.0.73', 'a' * 40)
+
+    def test_draft_stops_before_signing(self):
+        argv = ['release.py', '--rust', '0.0.74', '--draft-only']
+        with patch.object(release.sys, 'argv', argv), patch.object(release, 'XRUST_FINALIZE'), \
+                patch.object(release, 'Release') as factory:
+            release.main()
+            operation = factory.return_value
+            operation.build.assert_called_once_with()
+            operation.finalize.assert_not_called()
+            operation.sync.assert_not_called()
+        with patch.object(release.sys, 'argv', argv + ['--forkop', '3.2.9']), \
+                patch.object(release.sys, 'stderr'), self.assertRaises(SystemExit):
+            release.main()
 
     def test_paired_command_only_publishes_full(self):
         finalizer = self.directory / 'finalizer.py'
@@ -167,134 +305,7 @@ class SignatureGateTests(unittest.TestCase):
             release.main()
         self.assertEqual(exc.exception.code, 2)
 
-    def test_historical_forkop_without_lite_skips_publication(self):
-        operation = SimpleNamespace(version='3.1.0', repo='Screamshow/forkop-x', source='a' * 40)
-        with patch.object(release, 'gh', return_value=[{'name': 'install.sh'}]), \
-                patch.object(release, 'publish_lite') as publish:
-            release.publish_automatic_lite(SimpleNamespace(resume=False), operation)
-        publish.assert_not_called()
-
-    def test_existing_lite_release_resumes_without_workflow_artifacts(self):
-        operation = SimpleNamespace(version='3.2.0', repo='Screamshow/forkop-x', source='a' * 40)
-        with patch.object(release, 'gh', return_value=[{'name': 'install-lite.sh'}]), \
-                patch.object(release, 'verify_existing_lite', return_value=True), \
-                patch.object(release, 'lite_artifact_run') as artifact:
-            release.publish_automatic_lite(SimpleNamespace(resume=True), operation)
-        artifact.assert_not_called()
-
-    def test_existing_lite_pointer_with_missing_core_needs_recovery(self):
-        operation = SimpleNamespace(version='3.2.0', repo='Screamshow/forkop-x', source='a' * 40)
-        pointer = {'tag_name': operation.version, 'xrust_version': '0.0.54', 'xrust_revision': 1}
-        app = {**pointer, 'version': operation.version, 'edition': 'lite',
-               'source_commit': operation.source, 'apk_signed': True}
-        with patch.object(release, 'optional_public_json', return_value=pointer), \
-                patch.object(release, 'public_json', side_effect=[app, pointer]), \
-                patch.object(release, 'archived_lite_core', return_value=None) as archived:
-            self.assertFalse(release.verify_existing_lite(operation))
-        archived.assert_called_once_with('0.0.54', 1)
-
-    def test_lite_run_search_ignores_expired_and_different_source_artifacts(self):
-        name = 'xrust-lite-openwrt-0.0.54'
-        def artifact(run_id, source, expired=False):
-            return {'name': name, 'expired': expired, 'workflow_run': {'id': run_id, 'head_sha': source}}
-        rows = [{'artifacts': [artifact(1, 'a' * 40, expired=True), artifact(2, 'b' * 40)]},
-                {'artifacts': [artifact(run_id, 'a' * 40) for run_id in range(3, 8)]}]
-        success = {'status': 'completed', 'conclusion': 'success', 'workflowName': 'Release', 'headSha': 'a' * 40}
-        with patch.object(release, 'gh', side_effect=[
-            rows, {**success, 'conclusion': 'cancelled'}, {**success, 'workflowName': 'CI'},
-            {**success, 'status': 'in_progress', 'conclusion': ''}, {**success, 'headSha': 'b' * 40}, success,
-            rows, success,
-        ]) as github:
-            self.assertEqual(release.lite_artifact_run('Screamshow/xrust', 'a' * 40, name), (7, None))
-            self.assertEqual(release.lite_artifact_run('Screamshow/xrust', 'a' * 40, name, expected_run=6), (6, None))
-        checked = [call.args[2] for call in github.call_args_list if call.args[0] == 'run']
-        self.assertEqual(checked, [3, 4, 5, 6, 7, 6])
-
-    def test_lite_ignores_failed_artifacts_and_waits_for_an_artifact_of_an_active_run(self):
-        repo, source, name = 'Screamshow/forkop-x', 'a' * 40, 'lite-files-3.1.3'
-        rows = [{'artifacts': [
-            {'name': name, 'expired': False, 'workflow_run': {'id': run, 'head_sha': source}}
-            for run in (320, 321)
-        ]}]
-        failed = {'status': 'completed', 'conclusion': 'failure', 'workflowName': 'Build packages', 'headSha': source}
-        with patch.object(release, 'gh', side_effect=[
-            rows, failed, {**failed, 'status': 'in_progress', 'conclusion': ''},
-            rows, {**failed, 'conclusion': 'success'},
-        ]) as github, patch.object(release, 'wait_run') as wait:
-            args = SimpleNamespace(resume=True, timeout=12)
-            self.assertEqual(release.require_lite_artifact(args, repo, source, '3.1.3'), 321)
-        self.assertEqual(github.call_count, 5)
-        wait.assert_called_once_with(repo, 321, source, 12)
-
-    def test_lite_resume_rebuilds_from_the_exact_tag_without_standard_publication(self):
-        args = SimpleNamespace(resume=True, timeout=12)
-        source = 'a' * 40
-        for repo, version, tag, workflow, build_input in (
-            ('Screamshow/xrust', '0.0.54', 'rust-x-v0.0.54', 'release.yml', 'inputs[lite_only]=true'),
-            ('Screamshow/forkop-x', '3.1.3', '3.1.3', 'build.yml', 'inputs[publish_release]=false'),
-        ):
-            with self.subTest(repo=repo), \
-                    patch.object(release, 'lite_artifact_run', side_effect=[(None, None), (321, None)]), \
-                    patch.object(release, 'github_contents', return_value=b'      lite_only:\n'), \
-                    patch.object(release, 'gh', side_effect=[
-                        {'sha': source}, {'workflow_runs': []}, {'workflow_run_id': 321},
-                    ]) as github, patch.object(release, 'wait_run') as wait:
-                self.assertEqual(release.require_lite_artifact(args, repo, source, version), 321)
-                dispatch = github.call_args.args
-                self.assertEqual(dispatch[1], f'repos/{repo}/actions/workflows/{workflow}/dispatches')
-                self.assertIn(f'ref={tag}', dispatch)
-                self.assertIn(build_input, dispatch)
-                wait.assert_called_once_with(repo, 321, source, 12)
-
-    def test_lite_resume_waits_for_an_existing_recovery_run(self):
-        args = SimpleNamespace(resume=True, timeout=12)
-        repo = 'Screamshow/xrust'
-        source = 'a' * 40
-        version = '0.0.54'
-        with patch.object(release, 'lite_artifact_run', side_effect=[(None, None), (321, None)]), \
-                patch.object(release, 'github_contents', return_value=b'      lite_only:\n'), \
-                patch.object(release, 'gh', side_effect=[
-                    {'sha': source}, {'workflow_runs': [
-                        {'id': 320, 'head_sha': 'b' * 40, 'status': 'in_progress'},
-                        {'id': 321, 'head_sha': source, 'status': 'queued'},
-                    ]},
-                ]) as github, patch.object(release, 'wait_run') as wait:
-            self.assertEqual(release.require_lite_artifact(args, repo, source, version), 321)
-        self.assertEqual(github.call_count, 2)
-        wait.assert_called_once_with(repo, 321, source, 12)
-
-    def test_lite_resume_recovers_when_existing_artifact_run_is_cancelled(self):
-        args = SimpleNamespace(resume=True, timeout=12)
-        repo, source = 'Screamshow/xrust', 'a' * 40
-        with patch.object(release, 'lite_artifact_run', side_effect=[(None, 320), (321, None)]), \
-                patch.object(release, 'github_contents', return_value=b'      lite_only:\n'), \
-                patch.object(release, 'gh', side_effect=[
-                    {'sha': source}, {'workflow_runs': []}, {'workflow_run_id': 321},
-                ]), patch.object(release, 'wait_run', side_effect=[
-                    release.BuildFailed('Build failed: cancelled'), None,
-                ]) as wait:
-            self.assertEqual(release.require_lite_artifact(args, repo, source, '0.0.54'), 321)
-        self.assertEqual([call.args[1] for call in wait.call_args_list], [320, 321])
-
-    def test_lite_resume_does_not_dispatch_a_legacy_core_workflow(self):
-        repo, source = 'Screamshow/xrust', 'a' * 40
-        args = SimpleNamespace(resume=True, timeout=12)
-        with patch.object(release, 'lite_artifact_run', return_value=(None, None)), \
-                patch.object(release, 'gh', return_value={'sha': source}) as github, \
-                patch.object(release, 'github_contents', return_value=b'      tag:\n') as contents:
-            with self.assertRaisesRegex(RuntimeError, 'Restore the original signed Lite archive'):
-                release.require_lite_artifact(args, repo, source, '0.0.53')
-        github.assert_called_once_with('api', 'repos/Screamshow/xrust/commits/rust-x-v0.0.53')
-        contents.assert_called_once_with(repo, '.github/workflows/release.yml', source)
-
-    def test_lite_resume_refuses_a_mismatched_tag_before_dispatch(self):
-        with patch.object(release, 'lite_artifact_run', return_value=(None, None)), \
-                patch.object(release, 'gh', return_value={'sha': 'b' * 40}) as github:
-            with self.assertRaisesRegex(ValueError, 'exact release source'):
-                release.require_lite_artifact(SimpleNamespace(resume=True), 'Screamshow/xrust', 'a' * 40, '0.0.54')
-        github.assert_called_once_with('api', 'repos/Screamshow/xrust/commits/rust-x-v0.0.54')
-
-    def test_forkop_only_reuses_an_exact_signed_core_revision(self):
+    def test_archived_lite_manifest_lookup_checks_the_exact_signed_revision(self):
         manifest = dict(schema=1, name='rust-x-lite', edition='lite', version='0.0.53',
                         package_revision=1, apk_signed=True, binary_source_commit='b' * 40)
         with patch.object(release, 'optional_public_json', return_value=manifest):
@@ -520,17 +531,29 @@ class SignatureGateTests(unittest.TestCase):
         manifest = dict(schema=1, name='rust-x', version=version, package_revision=1,
                         minimum_forkop_major=3, apk_signed=True, assets=[])
         uploaded = dict(tag_name='rust-x-v0.0.44', draft=False, prerelease=False, assets=[])
-        for fmt, revision in (('apk', 'r1'), ('ipk', '1')):
-            name = f'rust-x_{version}-{revision}_x86_64.{fmt}'
-            manifest['assets'].append(dict(name=name, format=fmt, architecture='x86_64',
-                version=f'{version}-{revision}', package='rust-x', size=len(data), sha256=checksum,
-                url=f'{release.BASE}/forkop/rust-x/releases/{version}/{name}'))
-            uploaded['assets'].append(dict(name=name, size=len(data), digest='sha256:' + checksum))
+        for arch in ('x86_64', 'aarch64_cortex-a53', 'mipsel_24kc'):
+            for fmt, revision in (('apk', 'r1'), ('ipk', '1')):
+                name = f'rust-x_{version}-{revision}_{arch}.{fmt}'
+                manifest['assets'].append(dict(name=name, file=name, format=fmt, architecture=arch,
+                    version=f'{version}-{revision}', package='rust-x', size=len(data), sha256=checksum,
+                    url=f'{release.BASE}/forkop/rust-x/releases/{version}/{name}'))
+                uploaded['assets'].append(dict(name=name, size=len(data), digest='sha256:' + checksum))
         with patch.object(release, 'gh', return_value=uploaded), \
                 patch.object(release, 'public_json', return_value=manifest), \
                 patch.object(release.urllib.request, 'urlopen', side_effect=lambda *_a, **_kw: io.BytesIO(data)) as fetch_file:
             release.verify_xrust_pin(version, expected_revision=1)
             self.assertEqual([call.args[0] for call in fetch_file.call_args_list], [a['url'] for a in manifest['assets']])
+            fetch_file.reset_mock()
+            for missing in ({0, 1}, {2, 3}, {5}, {1, 2}):
+                # Matching GitHub and mirror lists must still form complete pairs.
+                assets = [a for i, a in enumerate(manifest['assets']) if i not in missing]
+                github = [a for i, a in enumerate(uploaded['assets']) if i not in missing]
+                with patch.dict(manifest, assets=assets), patch.dict(uploaded, assets=github), \
+                        self.assertRaisesRegex(ValueError, 'Incomplete mirror archive'):
+                    release.verify_xrust_pin(version)
+            with patch.dict(manifest['assets'][0], file='other.apk'), self.assertRaisesRegex(ValueError, 'asset mismatch'):
+                release.verify_xrust_pin(version)
+            fetch_file.assert_not_called()
             with self.assertRaisesRegex(ValueError, 'Invalid mirror manifest'):
                 release.verify_xrust_pin(version, expected_revision=2)
             fetch_file.side_effect = FileNotFoundError
@@ -568,6 +591,26 @@ class SignatureGateTests(unittest.TestCase):
         with patch.object(operation, 'current', return_value={'isDraft': False}), patch.object(release, 'run') as commands:
             with self.assertRaisesRegex(ValueError, 'Unsigned APK'):
                 operation.finalize()
+            self.assertTrue(all(call.args[:3] == ('gh', 'release', 'download') for call in commands.call_args_list))
+
+    def test_public_xrust_resume_checks_the_source_archive(self):
+        args = SimpleNamespace(output=self.directory, ssh_key=Path('test-key'), timeout=1, resume=True)
+        operation = release.Release(args, 'rust-x', '0.0.74')
+        operation.source = 'a' * 40
+        manifest = {'binary_source_commit': operation.source, 'assets': [], 'minimum_forkop_major': 3}
+        with patch.object(operation, 'current', return_value={'isDraft': False}), \
+                patch.object(release, 'run') as commands, \
+                patch.object(release, 'load', return_value=SimpleNamespace(validate=lambda *_a, **_kw: manifest)), \
+                patch.object(release, 'verify_uploaded'), patch.object(operation, 'verify_signatures') as signatures, \
+                patch.object(release, 'verify_openwrt_source', side_effect=ValueError('OpenWrt source index')) as gate:
+            with self.assertRaisesRegex(ValueError, 'OpenWrt source index'):
+                operation.finalize()
+            gate.assert_called_once_with(operation.version, operation.source)
+            signatures.assert_not_called()
+            gate.reset_mock(side_effect=True)
+            operation.finalize()
+            gate.assert_called_once_with(operation.version, operation.source)
+            signatures.assert_called_once()
             self.assertTrue(all(call.args[:3] == ('gh', 'release', 'download') for call in commands.call_args_list))
 
     def stable_setup(self):

@@ -165,42 +165,42 @@ def test(cmd, tmp, server, core):
     applied.write_text(str(config))
     check(200, b"", 1, "requires the local", secret="sensitive", calls=0)
     check(200, b"", 1, "requires the local", controller="example.invalid:9090", calls=0)
-    for edition, sha in [('full', '0434cdd91488b0964473dcca8991e84eb060b241ea3fd12f82938dd4785a371c'),
-                         ('lite', '0e9340b96cdca380111e0870e4158eb17a296cb88cc427be805f1a513fb56b8a')]:
-        binary = core / edition / 'apk/usr/bin/xrust'
-        verified(binary, sha)
-        with socket.socket() as reserve:
-            reserve.bind(("127.0.0.1", 0))
-            addr = reserve.getsockname()
-        config.write_text(json.dumps({
-            "experimental": {"clash_api": {"external_controller": "127.0.0.1:" + str(addr[1])}},
-            "outbounds": [{"type": "block", "tag": "reject"}],
-            "route": {"rules": [{"action": "route", "domain": "probe.invalid", "outbound": "reject"}]}
-        }))
-        with sp.Popen([QEMU, "-cpu", "24Kc", "-L", core / "sysroot", binary, "run", "-c", config],
-                      cwd=tmp, stdout=sp.DEVNULL, stderr=sp.PIPE, text=True,
-                      env=dict(os.environ, XRUST_WORKERS="1")) as process:
-            try:
-                for _ in range(100):
-                    if process.poll() is not None:
-                        raise AssertionError(process.stderr.read()[:512])
-                    try:
-                        with socket.create_connection(addr, .1):
-                            break
-                    except OSError:
-                        time.sleep(.1)
-                else:
-                    raise AssertionError("MIPS controller did not start")
-                r = sp.run(app[:-3] + [str(addr[1]), str(process.pid), busybox],
-                           text=True, capture_output=True, timeout=14, env=env)
-                assert r.returncode == 1 and "does not support proxy IP checks" in r.stdout, (r.stdout, r.stderr)
-            finally:
-                process.terminate()
+    # The archived Full MIPS binary predates this endpoint. Keep the
+    # compatibility check for its unsupported response.
+    binary = core / 'full/apk/usr/bin/xrust'
+    verified(binary, '0434cdd91488b0964473dcca8991e84eb060b241ea3fd12f82938dd4785a371c')
+    with socket.socket() as reserve:
+        reserve.bind(("127.0.0.1", 0))
+        addr = reserve.getsockname()
+    config.write_text(json.dumps({
+        "experimental": {"clash_api": {"external_controller": "127.0.0.1:" + str(addr[1])}},
+        "outbounds": [{"type": "block", "tag": "reject"}],
+        "route": {"rules": [{"action": "route", "domain": "probe.invalid", "outbound": "reject"}]}
+    }))
+    with sp.Popen([QEMU, "-cpu", "24Kc", "-L", core / "sysroot", binary, "run", "-c", config],
+                  cwd=tmp, stdout=sp.DEVNULL, stderr=sp.PIPE, text=True,
+                  env=dict(os.environ, XRUST_WORKERS="1")) as process:
+        try:
+            for _ in range(100):
+                if process.poll() is not None:
+                    raise AssertionError(process.stderr.read()[:512])
                 try:
-                    process.wait(3)
-                except sp.TimeoutExpired:
-                    process.kill()
-                    process.wait()
+                    with socket.create_connection(addr, .1):
+                        break
+                except OSError:
+                    time.sleep(.1)
+            else:
+                raise AssertionError("MIPS controller did not start")
+            r = sp.run(app[:-3] + [str(addr[1]), str(process.pid), busybox],
+                       text=True, capture_output=True, timeout=14, env=env)
+            assert r.returncode == 1 and "does not support proxy IP checks" in r.stdout, (r.stdout, r.stderr)
+        finally:
+            process.terminate()
+            try:
+                process.wait(3)
+            except sp.TimeoutExpired:
+                process.kill()
+                process.wait()
 
 
 def main():

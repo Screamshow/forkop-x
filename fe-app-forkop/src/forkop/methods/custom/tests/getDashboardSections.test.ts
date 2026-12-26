@@ -34,12 +34,12 @@ vi.mock('../../../../helpers', () => ({
   getClashHttpUrl: () => 'http://router.example:9090',
   getProxyUrlName: (link?: string) =>
     link?.includes('#') ? decodeURIComponent(link.split('#').pop() || '') : '',
-  isCopyableProxyLink: (link?: string) => Boolean(link),
 }));
 
 import {
   getDashboardSections,
   hydrateConfigSections,
+  invalidateDashboardRuntimeMetadata,
 } from '../getDashboardSections';
 import { ClashAPI, Forkop } from '../../../types';
 
@@ -204,6 +204,7 @@ describe('getDashboardSections', () => {
     ).toBe(false);
   });
   beforeEach(() => {
+    invalidateDashboardRuntimeMetadata();
     mocks.getConfigSections.mockReset();
     mocks.getClashApiProxies.mockReset();
     mocks.canUseDirectClashApi.mockReset();
@@ -484,6 +485,46 @@ describe('getDashboardSections', () => {
     expect(transitioning.data[0].outbounds[0].urlTestInfo?.interval).not.toBe(
       '70s',
     );
+  });
+
+  it('refreshes runtime URLTest overrides even when the revision stays the same', async () => {
+    const tag = 'main-urltest-out';
+    const runtime = (interval: string) =>
+      JSON.stringify({
+        outbounds: [{ type: 'urltest', tag, interval }],
+      });
+    const intervalOf = (
+      result: Awaited<ReturnType<typeof getDashboardSections>>,
+    ) =>
+      result.data[0].outbounds.find((outbound) => outbound.code === tag)
+        ?.urlTestInfo?.interval;
+    mocks.getConfigSections.mockResolvedValue([proxySection()]);
+    mocks.getCachedRuntimeUiState.mockReturnValue({
+      runtime_config: { path: '/srv/custom/xrust.json', revision: 'same' },
+    });
+    let finishOldRead!: (value: string) => void;
+    const oldRead = new Promise<string>((resolve) => {
+      finishOldRead = resolve;
+    });
+    mocks.fsRead.mockImplementation(async (path: string) =>
+      path === 'same'
+        ? runtime('75s')
+        : JSON.stringify({ urltestGroups: { [tag]: { interval: '55s' } } }),
+    );
+    mocks.fsRead.mockReturnValueOnce(oldRead);
+    const previous = getDashboardSections();
+    await Promise.resolve();
+    expect(mocks.fsRead).toHaveBeenCalledWith('same');
+
+    invalidateDashboardRuntimeMetadata();
+
+    expect(intervalOf(await getDashboardSections())).toBe('75s');
+    finishOldRead(runtime('40s'));
+    expect(intervalOf(await previous)).toBe('55s');
+    expect(intervalOf(await getDashboardSections())).toBe('75s');
+    expect(
+      mocks.fsRead.mock.calls.filter(([path]) => path === 'same'),
+    ).toHaveLength(2);
   });
 
   it('keeps an empty configured URLTest visible when Xrust skipped the group', async () => {
@@ -1532,6 +1573,70 @@ describe('getDashboardSections', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it.each([
+    {},
+    { proxies: [] },
+    { proxies: { 'main-out': null } },
+    { proxies: { 'main-out': { type: 'Selector', all: 'proxy-1' } } },
+    { proxies: { 'main-out': { type: 'Selector', all: ['proxy-1', 42] } } },
+  ])('uses rpcd fallback for a malformed HTTP 200 response %#', async (data) => {
+    mocks.getConfigSections.mockResolvedValue([proxySection()]);
+    mocks.canUseDirectClashApi.mockReturnValue(true);
+    const request = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => data,
+    });
+    vi.stubGlobal('fetch', request);
+
+    const result = await getDashboardSections();
+
+    expect(request).toHaveBeenCalledOnce();
+    expect(mocks.getClashApiProxies).toHaveBeenCalledOnce();
+    expect(result.success).toBe(true);
+    expect(result.data[0].outbounds.length).toBeGreaterThan(0);
+  });
+
+  it('accepts a valid empty proxy map without repeating the request over rpcd', async () => {
+    mocks.getConfigSections.mockResolvedValue([]);
+    mocks.canUseDirectClashApi.mockReturnValue(true);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({ proxies: {} }),
+      }),
+    );
+
+    expect(await getDashboardSections()).toEqual({ success: true, data: [] });
+    expect(mocks.getClashApiProxies).not.toHaveBeenCalled();
+  });
+
+  it('accepts a selector whose member list is null', async () => {
+    mocks.getConfigSections.mockResolvedValue([proxySection()]);
+    mocks.canUseDirectClashApi.mockReturnValue(true);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          proxies: {
+            ...clashProxies,
+            'main-out': proxy('Selector', {
+              name: 'main-out',
+              all: null,
+            }),
+          },
+        }),
+      }),
+    );
+
+    expect(await getDashboardSections()).toMatchObject({
+      success: true,
+      data: [{ code: 'main-out' }],
+    });
+    expect(mocks.getClashApiProxies).not.toHaveBeenCalled();
   });
 
   it('uses rpcd fallback when direct Clash API access is unsafe', async () => {

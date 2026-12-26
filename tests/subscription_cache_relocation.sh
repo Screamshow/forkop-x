@@ -12,7 +12,7 @@ let fs=require("fs"), common=require("core.common"), parser=require("subscriptio
 let source_cache=require("subscription.source_cache");
 let TMP_SUBSCRIPTION_FOLDER=getenv("FORKOP_CACHE_TEST_DIR")+"/runtime";
 let FORKOP_PERSISTENT_SUBSCRIPTION_CACHE_DIR=getenv("FORKOP_CACHE_TEST_DIR")+"/persistent";
-let auto_user_agents={}, default_ua="sing-box/1.14.2-x-1.0.4";
+const SUBSCRIPTION_USER_AGENT="INCY/3.2.9", default_ua="xrust/OpenWrt (0.0.74)";
 let as_string=common.as_string;
 function trim(v){return replace(v,/^[ \t\r\n]+|[ \t\r\n]+$/g,"");}
 function command_output_from_args(args) {
@@ -31,7 +31,6 @@ function section_is_subscription_proxy(s){return true;}
 function section_name(s){return s.name;}
 let connections={subscription_urls:function(s){return s.urls;}};
 function subscription_source_profile(s,e){return e;}
-function get_subscription_user_agent(v){return default_ua;}
 UC
 for fn in source_id source_json_path source_url_path source_user_agent_path source_hwid_path cache_section_is_safe \
     user_agent_supported user_agent_matches_config hwid_matches_config \
@@ -57,11 +56,9 @@ seed("main-subscription-1","https://a.invalid","sing-box/1.14.2-x-1.0.1","auto-d
 seed("main-subscription-2","https://b.invalid","sing-box/1.14.2-rust-x-0.0.7","auto-device","B");
 seed("other-subscription-1","https://c.invalid","INCY/2.2.1-canary.1","auto-device","C");
 let sections=[{name:"main",urls:[entry("https://b.invalid"),entry("https://c.invalid")]},{name:"moved",urls:[entry("https://a.invalid")]}];
-for(let ua in ["sing-box/1.14.2-x-1.0.4","sing-box/1.14.2-rust-x-0.0.12"]){
- default_ua=ua;clear_runtime();recover_subscription_sources_for_sections(sections);
- check("main-subscription-1","B");check("main-subscription-2","C");check("moved-subscription-1","A");
- if(!persist_recovered_subscription_sources(sections))die("persist relocation\n");
-}
+assert(recover_subscription_sources_for_sections(sections));
+check("main-subscription-1","B");check("main-subscription-2","C");check("moved-subscription-1","A");
+if(!persist_recovered_subscription_sources(sections))die("persist relocation\n");
 // Remove stale slots to simulate prune; relocation must survive another boot.
 for(let p in fs.glob(FORKOP_PERSISTENT_SUBSCRIPTION_CACHE_DIR+"/other-subscription-1.*")||[])fs.unlink(p);
 clear_runtime();recover_subscription_sources_for_sections(sections);check("moved-subscription-1","A");check("main-subscription-2","C");
@@ -89,24 +86,51 @@ for(let i=1;i<=2;i++) {
 assert(recover_subscription_sources_for_sections([{name:"main", urls:[entry("https://c.invalid"),entry("https://b.invalid")]}]));
 check("main-subscription-1","C RAM");
 check("main-subscription-2","B RAM");
-print("Subscription relocation: swaps, section move, reboot, metadata, both X core profiles and URL/UA/HWID guards passed\n");
+print("Subscription relocation: swaps, section move, reboot, metadata, legacy profiles and URL/UA/HWID guards passed\n");
 UC
 } > "$WORK/check.uc"
 ucode -L "$ROOT/forkop/files/usr/lib" "$WORK/check.uc"
 
-# Run the complete preparation module with isolated UCI and cache paths. Network
-# refresh is disabled; a stub version command exercises both core identities.
-mkdir "$WORK/actual" "$WORK/actual/persistent" "$WORK/bin"
-cat > "$WORK/bin/sing-box" <<'SH'
+# Exercise offline relocation and the runtime download path with separate fixtures.
+mkdir "$WORK/actual" "$WORK/actual/persistent" "$WORK/bin" "$WORK/download"
+cat > "$WORK/bin/xrust" <<'SH'
 #!/bin/sh
-echo "sing-box version $FORKOP_TEST_CORE_VERSION"
+[ "$#" -eq 1 ] && [ "$1" = version ] || exit 1
+printf 'xrust version %s\n' "${FORKOP_TEST_CORE_VERSION:?}"
 SH
-chmod +x "$WORK/bin/sing-box"
+cat > "$WORK/bin/curl" <<'SH'
+#!/bin/sh
+set -eu
+printf 'request\n' >>"${FORKOP_TEST_CURL_CALLS:?}"
+output= config=
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -o) output=$2; shift ;;
+        --config) config=$2; shift ;;
+    esac
+    shift
+done
+[ -n "$output" ] && [ -f "$config" ]
+ucode -e '
+    let lines = split(require("fs").readfile(ARGV[0]), "\n");
+    let url = filter(lines, line => substr(line, 0, 6) == "url = ");
+    assert(length(url) == 1 && json(substr(url[0], 6)) == "https://cache.example/test-b");
+    for (let line in lines)
+        if (substr(line, 0, 9) == "header = ") {
+            let header = json(substr(line, 9));
+            if (substr(header, 0, 12) == "User-Agent: ")
+                print(substr(header, 12), "\n");
+        }
+' "$config" >>"${FORKOP_TEST_CURL_USER_AGENTS:?}"
+printf '%s\n' 'vless://00000000-0000-4000-8000-000000000001@new.invalid:443?security=tls&sni=new.invalid#Download' >"$output"
+SH
+chmod +x "$WORK/bin/xrust" "$WORK/bin/curl"
 export PATH="$WORK/bin:$PATH" FORKOP_LIB="$ROOT/forkop/files/usr/lib"
-export FORKOP_UCI_STATE_FILE="$WORK/uci.state" TMP_SING_BOX_FOLDER="$WORK/actual/sing-box"
+export FORKOP_XRUST_BIN="$WORK/bin/xrust" FORKOP_TEST_CURL_USER_AGENTS="$WORK/request-user-agents"
+export FORKOP_TEST_CURL_CALLS="$WORK/request-calls"
+export FORKOP_UCI_STATE_FILE="$WORK/uci.state" TMP_SING_BOX_FOLDER="$WORK/actual/xrust"
 export FORKOP_RUNTIME_STATE_DIR="$WORK/actual/state"
 export FORKOP_PERSISTENT_SUBSCRIPTION_CACHE_DIR="$WORK/actual/persistent"
-export SB_VARIANT_STATE_FILE="$WORK/absent-variant" SB_VERSION_STATE_FILE="$WORK/absent-version"
 cat > "$WORK/uci.state" <<'STATE'
 forkop.settings=settings
 forkop.test=section
@@ -119,26 +143,34 @@ for spec in '1 A a' '2 B b'; do
     prefix="$WORK/actual/persistent/test-subscription-$1"
     printf '{"outbounds":[{"type":"socks","tag":"%s","server":"%s.invalid","server_port":1080}]}' "$2" "$3" > "$prefix.json"
     printf 'https://cache.example/test-%s' "$3" > "$prefix.url"
-    printf 'sing-box/1.14.2-x-1.0.1' > "$prefix.user_agent"
+    case "$1" in
+        1) printf 'sing-box/1.14.2-x-1.0.1' > "$prefix.user_agent" ;;
+        2) printf 'xrust/OpenWrt (0.0.73)' > "$prefix.user_agent" ;;
+    esac
     : > "$prefix.hwid"
     printf '{"label":"%s"}' "$2" > "$prefix.metadata.json"
     chmod 600 "$prefix".*
 done
-for version in 1.14.2-x-1.0.4 1.14.2-rust-x-0.0.12; do
+for version in 0.0.74 0.0.75; do
     export FORKOP_TEST_CORE_VERSION="$version"
+    : > "$FORKOP_TEST_CURL_USER_AGENTS"
+    : > "$FORKOP_TEST_CURL_CALLS"
     if ! ucode -L "$FORKOP_LIB" "$SOURCE" prepare-caches runtime 0 1 > "$WORK/prepare.log" 2>&1; then
         cat "$WORK/prepare.log"
         exit 1
     fi
-    grep -q 'B.invalid\|b.invalid' "$WORK/actual/sing-box/subscriptions/test-subscription-1.json"
-    grep -q 'a.invalid' "$WORK/actual/sing-box/subscriptions/test-subscription-2.json"
+    runtime="$WORK/actual/xrust/subscriptions"
+    grep -q 'b.invalid' "$runtime/test-subscription-1.json"
+    grep -q 'a.invalid' "$runtime/test-subscription-2.json"
     ucode -L "$FORKOP_LIB" -e '
         let cache = require("subscription.source_cache");
-        assert(cache.read(ARGV[0], "test-subscription-1").profile.url == "https://cache.example/test-b");
+        let native = cache.read(ARGV[0], "test-subscription-1").profile;
+        let legacy = cache.read(ARGV[0], "test-subscription-2").profile;
+        assert(native.url == "https://cache.example/test-b" && native.user_agent == "xrust/OpenWrt (0.0.73)");
+        assert(legacy.url == "https://cache.example/test-a" && legacy.user_agent == "sing-box/1.14.2-x-1.0.1");
     ' "$WORK/actual/persistent"
     # Missing section metadata during candidate generation must never
     # publish a guarded source to flash, even if a later rollback restores RAM.
-    runtime="$WORK/actual/sing-box/subscriptions"
     file=test-subscription-1.json
     mkdir "$runtime/.update-rollback"
     ln "$runtime/$file" "$runtime/.update-rollback/$file"
@@ -151,9 +183,21 @@ for version in 1.14.2-x-1.0.4 1.14.2-rust-x-0.0.12; do
     ucode -L "$FORKOP_LIB" "$SOURCE" finish-source-update rollback
     grep -q b.invalid "$runtime/$file"
     cmp "$WORK/accepted" "$WORK/actual/persistent/$file"
+    [ ! -s "$FORKOP_TEST_CURL_CALLS" ] || { echo 'FAIL: offline relocation attempted a download' >&2; exit 1; }
+
+    # Inspect the curl config emitted by the same runtime fetch used for refreshes.
+    ucode -L "$FORKOP_LIB" "$SOURCE" prefetch-direct 1 test 1 "$WORK/download"
+    expected_ua="xrust/OpenWrt ($version)"
+    [ "$(cat "$FORKOP_TEST_CURL_CALLS")" = request ] &&
+        [ "$(cat "$FORKOP_TEST_CURL_USER_AGENTS")" = "$expected_ua" ] ||
+        { echo "FAIL: expected one download with User-Agent $expected_ua" >&2; exit 1; }
+    ucode -e '
+        let fs = require("fs"), result = json(fs.readfile(ARGV[0]));
+        assert(result.status == 0 && result.user_agent == ARGV[1], "download profile lost the request User-Agent");
+    ' "$WORK/download/test-subscription-1.result" "$expected_ua"
     # Clear only this test's runtime via the module's normal format migration.
     printf '9\n' > "$WORK/actual/persistent/cache-format"
     printf 'old-format' > "$WORK/actual/state/cache-format"
     ucode -L "$FORKOP_LIB" "$SOURCE" ensure-runtime-cache-format
 done
-echo 'Complete offline prepare-caches passed across core identities and runtime cache reset'
+echo 'Offline relocation, guarded rollback, and runtime request User-Agent passed for two Xrust versions'

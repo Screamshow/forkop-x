@@ -6,6 +6,12 @@ let constants = require("core.constants");
 let duration = require("core.duration");
 let uci_core = require("core.uci");
 let connections = require("config.connections");
+let as_string = common.as_string;
+let object_or_empty = common.object_or_empty;
+let array_or_empty = common.array_or_empty;
+let option = common.option;
+let read_json_file = common.read_json_file;
+let write_json = common.write_json;
 let core_ip = require("core.ip");
 let bootstrap_dns = require("dns.bootstrap");
 let xrust = require("xrust.binary");
@@ -89,8 +95,6 @@ const NFT_DISCORD_SET_NAME = getenv("NFT_DISCORD_SET_NAME") || "forkop_discord_s
 const NFT_DISCORD6_SET_NAME = getenv("NFT_DISCORD6_SET_NAME") || "forkop_discord_subnets6";
 const NFT_INTERFACE_SET_NAME = getenv("NFT_INTERFACE_SET_NAME") || "forkop_interfaces";
 const NFT_FAKEIP_MARK = getenv("NFT_FAKEIP_MARK") || "0x04000000";
-const SB_SERVICE_MIXED_INBOUND_ADDRESS = getenv("SB_SERVICE_MIXED_INBOUND_ADDRESS") || "127.0.0.1";
-const SB_SERVICE_MIXED_INBOUND_PORT = getenv("SB_SERVICE_MIXED_INBOUND_PORT") || "4534";
 let core_constants = require("core.constants");
 const GITHUB_RAW_URL = getenv("GITHUB_RAW_URL") || core_constants.GITHUB_RAW_URL;
 const FORKOP_MIRROR_BASE_URL = core_constants.FORKOP_MIRROR_BASE_URL || "";
@@ -136,10 +140,6 @@ function xrust_rulesets_module() {
     if (xrust_rulesets_module_value == null)
         xrust_rulesets_module_value = require("xrust.rulesets");
     return xrust_rulesets_module_value;
-}
-
-function as_string(value) {
-    return value == null ? "" : "" + value;
 }
 
 function read_stdin() {
@@ -252,23 +252,6 @@ function safe_remote_source_identity(url, logical_name) {
     return label == "" ? identity : "rule '" + label + "': " + identity;
 }
 
-function read_json_file(path) {
-    let data = fs.readfile(path);
-    if (data == null)
-        return null;
-
-    try {
-        return json(data);
-    }
-    catch (e) {
-        return null;
-    }
-}
-
-function write_json(value) {
-    print(sprintf("%J", value), "\n");
-}
-
 function json_text(value) {
     return sprintf("%J", value) + "\n";
 }
@@ -331,10 +314,6 @@ function arg_number(value) {
     return int(value);
 }
 
-function object_or_empty(value) {
-    return type(value) == "object" ? value : {};
-}
-
 function text_first_chars(value, max_chars) {
     value = as_string(value);
     max_chars = int(max_chars || "0", 10) || 0;
@@ -355,22 +334,6 @@ function file_last_nonblank_line_value(path, fallback, max_chars) {
         result = as_string(fallback);
 
     return text_first_chars(result, max_chars);
-}
-
-function array_or_empty(value) {
-    return type(value) == "array" ? value : [];
-}
-
-function option(section, key, fallback) {
-    if (fallback == null)
-        fallback = "";
-
-    let value = object_or_empty(section)[key];
-    if (value == null)
-        return fallback;
-    if (type(value) == "array")
-        return join(" ", value);
-    return as_string(value);
 }
 
 function bool_option(section, key, fallback) {
@@ -2682,46 +2645,6 @@ function component_updates_if_due() {
     release_runtime_lock(COMPONENT_UPDATE_CHECK_LOCK_DIR);
 }
 
-function download_via_proxy_option_for_purpose(purpose) {
-    purpose = as_string(purpose || "lists");
-    if (purpose == "lists")
-        return "download_lists_via_proxy";
-    if (purpose == "components")
-        return "download_components_via_proxy";
-    return "";
-}
-
-function download_via_proxy_section_option_for_purpose(purpose) {
-    purpose = as_string(purpose || "lists");
-    if (purpose == "lists")
-        return "download_lists_via_proxy_section";
-    if (purpose == "components")
-        return "download_components_via_proxy_section";
-    return "";
-}
-
-function download_via_proxy_section(settings, purpose) {
-    let enabled_option = download_via_proxy_option_for_purpose(purpose);
-    if (enabled_option == "" || !bool_option(settings, enabled_option, false))
-        return "";
-
-    let section_option = download_via_proxy_section_option_for_purpose(purpose);
-    let configured = section_option != "" ? option(settings, section_option, "") : "";
-    if (configured != "")
-        return configured;
-
-    return option(settings, "download_lists_via_proxy_section", "");
-}
-
-function service_proxy_port_for_purpose(purpose) {
-    return int(SB_SERVICE_MIXED_INBOUND_PORT) + (as_string(purpose || "lists") == "components" ? 1 : 0);
-}
-
-function service_proxy_address(settings, purpose) {
-    return download_via_proxy_section(settings, purpose) != "" ?
-        SB_SERVICE_MIXED_INBOUND_ADDRESS + ":" + service_proxy_port_for_purpose(purpose) : "";
-}
-
 function jsdelivr_fallback_url(url) {
     url = as_string(url);
     let sources = [
@@ -3177,7 +3100,7 @@ function import_domain_ip_list_reference_into_rulesets(reference, section, setti
         return false;
 
     let ok = true;
-    if (download_to_file(reference, tmpfile, service_proxy_address(settings, "lists")) && file_nonempty(tmpfile)) {
+    if (download_to_file(reference, tmpfile, connections.service_proxy_address(settings, "lists")) && file_nonempty(tmpfile)) {
         convert_crlf_to_lf(tmpfile);
         ok = import_domain_ip_list_file_into_rulesets(tmpfile, section);
     }
@@ -3232,7 +3155,7 @@ function import_builtin_subnets_from_rule(section, settings) {
                 continue;
             }
 
-            if (!download_to_file(url, tmpfile, service_proxy_address(settings, "lists")) || !file_nonempty(tmpfile)) {
+            if (!download_to_file(url, tmpfile, connections.service_proxy_address(settings, "lists")) || !file_nonempty(tmpfile)) {
                 log_message("Failed to download built-in " + as_string(service) + " subnet list; skipping it until the next successful update", "error");
                 ok = false;
                 remove_file(tmpfile);
@@ -3308,7 +3231,7 @@ function import_custom_ruleset_subnets_from_remote(url, format, section, label, 
         return false;
     }
 
-    if (!download_to_file(url, remote_tmpfile, service_proxy_address(settings, "lists")) || !file_nonempty(remote_tmpfile)) {
+    if (!download_to_file(url, remote_tmpfile, connections.service_proxy_address(settings, "lists")) || !file_nonempty(remote_tmpfile)) {
         log_message("Failed to download remote rule set " + safe_remote_source_identity(url, section_name(section)) + "; skipping it until the next successful update", "error");
         remove_files([ remote_tmpfile, json_tmpfile ]);
         return false;
@@ -3380,7 +3303,7 @@ function import_domains_from_remote_plain_file(url, section, settings) {
     if (tmpfile == "")
         return false;
 
-    if (!download_to_file(url, tmpfile, service_proxy_address(settings, "lists")) || !file_nonempty(tmpfile)) {
+    if (!download_to_file(url, tmpfile, connections.service_proxy_address(settings, "lists")) || !file_nonempty(tmpfile)) {
         log_message("Failed to download remote domain list " + safe_remote_source_identity(url, section_name(section)) + "; skipping it until the next successful update", "error");
         remove_file(tmpfile);
         return false;
@@ -3418,7 +3341,7 @@ function import_subnets_from_remote_json_file(url, section, settings) {
     if (json_tmpfile == "")
         return false;
 
-    if (!download_to_file(url, json_tmpfile, service_proxy_address(settings, "lists")) || !file_nonempty(json_tmpfile)) {
+    if (!download_to_file(url, json_tmpfile, connections.service_proxy_address(settings, "lists")) || !file_nonempty(json_tmpfile)) {
         log_message("Failed to download remote JSON subnet list " + safe_remote_source_identity(url, section_name(section)) + "; skipping it until the next successful update", "error");
         remove_file(json_tmpfile);
         return false;
@@ -3439,7 +3362,7 @@ function import_subnets_from_remote_srs_file(url, section, settings) {
         return false;
     }
 
-    if (!download_to_file(url, binary_tmpfile, service_proxy_address(settings, "lists")) || !file_nonempty(binary_tmpfile)) {
+    if (!download_to_file(url, binary_tmpfile, connections.service_proxy_address(settings, "lists")) || !file_nonempty(binary_tmpfile)) {
         log_message("Failed to download remote SRS subnet list " + safe_remote_source_identity(url, section_name(section)) + "; skipping it until the next successful update", "error");
         remove_files([ binary_tmpfile, json_tmpfile ]);
         return false;
@@ -3462,7 +3385,7 @@ function import_subnets_from_remote_plain_file(url, section, settings) {
     if (tmpfile == "")
         return false;
 
-    if (!download_to_file(url, tmpfile, service_proxy_address(settings, "lists")) || !file_nonempty(tmpfile)) {
+    if (!download_to_file(url, tmpfile, connections.service_proxy_address(settings, "lists")) || !file_nonempty(tmpfile)) {
         log_message("Failed to download remote plain subnet list " + safe_remote_source_identity(url, section_name(section)) + "; skipping it until the next successful update", "error");
         remove_file(tmpfile);
         return false;
@@ -3725,7 +3648,7 @@ function prepare_guarded_list_nft() {
         !length(filter(list_preflight_entries(sections), entry => entry.format != "plain")))
         return false;
     defer_remote_projections = true;
-    let ok = prepare_list_downloads(sections, service_proxy_address(settings, "lists"), true) &&
+    let ok = prepare_list_downloads(sections, connections.service_proxy_address(settings, "lists"), true) &&
         begin_list_nft_candidate();
     list_download_cache_only = true;
     let stage = ok ? prepare_materialized_lists(sections, settings) : false;
@@ -3755,7 +3678,7 @@ function run_deferred_ruleset_refresh() {
     module_background([
         RULESET_CACHE_UC,
         request == "due" ? "refresh-if-due-and-reload" : "refresh-and-reload",
-        service_proxy_address(uci_settings(), "lists")
+        connections.service_proxy_address(uci_settings(), "lists")
     ]);
 }
 
@@ -3788,7 +3711,7 @@ function finish_list_update(status, applied, generation_changed) {
         let ruleset_status = module_status([
             RULESET_CACHE_UC,
             ruleset_request == "due" ? "refresh-if-due" : "refresh",
-            service_proxy_address(uci_settings(), "lists")
+            connections.service_proxy_address(uci_settings(), "lists")
         ]);
         ruleset_changed = ruleset_status == 0;
         if (ruleset_status > 1)
@@ -3883,7 +3806,7 @@ function list_update(reuse_sources, scheduled) {
     list_update_signature_at_start = as_string(signatures.materialized);
     if (list_update_signature_at_start == "")
         finish_list_update(1, false);
-    let proxy_address = service_proxy_address(settings, "lists");
+    let proxy_address = connections.service_proxy_address(settings, "lists");
     if (!reuse_sources && !dns_probe_passed(proxy_address)) {
         finish_list_update(1, false);
     }

@@ -6,7 +6,6 @@ function as_string(value) {
     return value == null ? "" : "" + value;
 }
 
-const CONFIG_NAME = getenv("FORKOP_CONFIG_NAME") || "forkop";
 const SOURCE_LIB_DIR = getenv("FORKOP_SOURCE_LIB") || "/usr/lib/forkop";
 const BYTECODE_CACHE_DIR = getenv("FORKOP_BYTECODE_CACHE_DIR") || "/var/run/forkop/bytecode";
 
@@ -46,7 +45,6 @@ function entry_library_dir() {
 
 const LIB_DIR = entry_library_dir();
 const BIN_PATH = getenv("FORKOP_BIN") || "/usr/bin/forkop";
-const SERVICE_INIT = getenv("FORKOP_SERVICE_INIT") || "/etc/init.d/forkop";
 
 function shell_quote(value) {
     return "'" + replace(as_string(value), /'/g, "'\\''") + "'";

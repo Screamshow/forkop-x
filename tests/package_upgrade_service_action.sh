@@ -37,6 +37,24 @@ state() { ucode -L "$FORKOP_LIB" "$FORKOP_LIB/service/state.uc" "$@"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
 owner_ticks=$(awk '{print $22}' /proc/$$/stat)
 
+# opkg uses the same prerm action for a force-reinstall and an explicit
+# uninstall. Only the latter should disarm the recovery journal.
+(
+    export FORKOP_PACKAGE_UPGRADE_STATE="$work/remove.state"
+    export FORKOP_PACKAGE_UPGRADE_QUIESCE_FILE="$work/remove.quiesce"
+    export FORKOP_TEST_RECOVERY="$work/recovery"
+    sed 's|^const UPGRADE_RECOVERY_HOOK = .*;$|const UPGRADE_RECOVERY_HOOK = getenv("FORKOP_TEST_RECOVERY");|' \
+        "$package_uc" > "$work/remove.uc"
+    grep -Fxq 'const UPGRADE_RECOVERY_HOOK = getenv("FORKOP_TEST_RECOVERY");' "$work/remove.uc" || fail 'missing recovery fixture'
+    package_uc="$work/remove.uc"
+    printf '%s\n' '#!/bin/sh' 'test "$1" = commit && touch "$0.committed"' > "$FORKOP_TEST_RECOVERY"
+    chmod 700 "$FORKOP_TEST_RECOVERY"
+    FORKOP_OPKG_ROLLBACK=1 pkg prerm remove || fail 'opkg rollback prerm failed'
+    test ! -e "$FORKOP_TEST_RECOVERY.committed" || fail 'rollback disarmed recovery prematurely'
+    FORKOP_OPKG_ROLLBACK=0 pkg prerm remove || fail 'explicit removal prerm failed'
+    test -f "$FORKOP_TEST_RECOVERY.committed" || fail 'explicit removal left recovery armed'
+)
+
 printf '100 forkop\n' > "$work/rt_tables"
 job=$(ui service-action-begin-if-idle start test) || fail 'could not create active start'
 [ -n "$job" ] || fail 'missing job id'

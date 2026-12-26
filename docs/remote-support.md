@@ -58,13 +58,22 @@ and wall-clock corrections. Cancellation or expiry terminates its own daemon,
 closing its transport, and removes credentials, temporary SSH authorization and
 the startup lock. A forced-command gate rejects new SSH shells outside the active
 session and monotonic deadline, including leftover authorization after reboot.
-Package
-replacement and full Forkop uninstall stop this service. Main Tailscale is not
-logged out or stopped by session shutdown. Stopping the transport does not
+A guard owns the daemon and watches the worker's PID, Linux start time and
+the original deadline. If the worker disappears, the guard stops its daemon,
+revokes temporary authorization and releases the session lock. A new session
+cannot reuse the directory during cleanup. The worker also watches the guard.
+An active Lite session with matching private state can survive package
+replacement, including a verified forced opkg rollback. Explicit removal
+stops support. Full uninstall waits for cleanup before removing packages.
+Main Tailscale stays logged in and running. Stopping the transport does not
 guarantee cancellation of commands deliberately detached by a root operator.
 
-Provisioning is asynchronous. It never upgrades an existing client. A partially
-installed client needs manual repair. It does not provide a cancel button during
+Provisioning is asynchronous. It never upgrades an existing client. After
+upgrading Forkop, disconnect support, remove the private Lite client and
+install it again to get the version pinned in the installed Forkop package.
+An existing system client takes precedence over provisioning a new Lite copy.
+The installer reclaims its own interrupted staging files. An unmarked existing
+destination or unexpected files require manual inspection. LuCI omits cancellation during
 package installation, because interrupting a package transaction can leave it
 inconsistent.
 
@@ -135,14 +144,20 @@ corrected regression passed on OpenWrt 25 with real package state unchanged.
 Lite installation uses pinned per-architecture file sizes and SHA-256 from
 `support/lite.json`. Flash preflight requires the exact binary size plus 1 MiB;
 RAM preflight requires download space plus 8 MiB available memory. Failed downloads
-and interrupted copies are cleaned up. The file is verified before becoming
-executable. Existing destination directories are never overwritten.
+and interrupted copies are cleaned up. Both the download and the staged file
+are verified before publishing the directory with a same-filesystem rename.
+Existing destination directories are never overwritten.
 
-The pinned upstream v1.98.3 source produces a stripped multicall binary with
-CLI, userspace netstack, local socket identity, routing/port detection and port
-mapping. Build tags remove optional features; no UPX is used. ARM64 is 16,711,842
-bytes (15.94 MiB); AMD64 is 17,997,986 bytes (17.16 MiB). Rebuild with
-`scripts/build-tailscale-lite.sh` from the pinned source revision.
+Run `scripts/build-tailscale-lite.sh <clean-checkout> <output>` with the exact
+upstream commit pinned in that script. It builds stripped amd64 and arm64
+multicall binaries and writes a candidate `lite.json` beside them. Keep the
+packaged manifest unchanged until publication is authorized and both immutable
+mirror downloads match the candidate lengths and SHA-256 digests. Then copy the
+verified manifest to `forkop/files/usr/lib/support/lite.json` before packaging.
+For a rebuild of the same upstream version, select a fresh revision directory
+and adjust the candidate URLs before verification. Never overwrite an existing
+version. Test the previous and candidate manifest/binary pairs with
+`scripts/tests/support_lite_transactions.sh` on the target architecture.
 
 VM tests downloaded Lite from the public mirror, rejected insufficient storage
 and tampered content, started its real daemon with synthetic authorization,

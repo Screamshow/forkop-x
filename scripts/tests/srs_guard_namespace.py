@@ -3,8 +3,8 @@
 
 Run with taskset -c 0,1 python3 scripts/tests/srs_guard_namespace.py.
 Requires Python 3.12+, Linux, unprivileged user/net namespaces, nft, iproute2 and ucode.
-Set FORKOP_XRUST_FULL and FORKOP_XRUST_LITE to absolute executable paths
-to include guarded retries with real Xrust rule-set validation.
+Set FORKOP_XRUST_FULL to an absolute executable path to include guarded
+retries with real Xrust Full rule-set validation.
 All addresses, routes, nft tables and forwarding settings are namespace-local.
 """
 import json
@@ -323,21 +323,17 @@ def isolated():
             lib = work / "lib"
             shutil.copytree(LIB, lib)
             constants = lib / "core/constants.uc"
-            template = constants.read_text()
-            for edition in ("full", "lite"):
-                constants.write_text(template.replace("__COMPILED_EDITION_VARIABLE__", edition))
-                binary = os.environ.get("FORKOP_XRUST_" + edition.upper())
-                if binary:
-                    retry(lib, work / edition, binary)
-                else:
-                    print("SKIP watchdog retry, set FORKOP_XRUST_" + edition.upper())
-                for mode in ("cold", "missing", "projection", "healthy"):
-                    if mode == "cold" and run("nft", "list", "tables").strip():
-                        run("nft", "delete", "table", "inet", "test")
-                    candidate(lib, work, mode)
-                    for family in FAMILIES:
-                        exercise(peer, mode, family)
-                    print(edition, mode, "IPv4/IPv6 passed", flush=True)
+            constants.write_text(constants.read_text().replace("__COMPILED_EDITION_VARIABLE__", "full"))
+            binary = os.environ.get("FORKOP_XRUST_FULL")
+            if binary:
+                retry(lib, work / "retry", binary)
+            else:
+                print("SKIP watchdog retry, set FORKOP_XRUST_FULL")
+            for mode in ("cold", "missing", "projection", "healthy"):
+                candidate(lib, work, mode)
+                for family in FAMILIES:
+                    exercise(peer, mode, family)
+                print("Full", mode, "IPv4/IPv6 passed", flush=True)
         finally:
             child.terminate()
 

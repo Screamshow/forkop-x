@@ -20,7 +20,7 @@ push(rules, regular[0]);
 fs.writefile(ARGV[0], sprintf("%J", {version:3,rules}));
 ' "$WORK_DIR/config.json.rulesets/voice-community-subnets-lists-ruleset.json"
 ucode -L "$FORKOP_LIB" "$FORKOP_LIB/xrust/generator.uc" generate-config-fixture \
-  "$WORK_DIR/fixture.json" "$WORK_DIR/config.json" "127.0.0.1" "0" "1" "" "1.12.22"
+  "$WORK_DIR/fixture.json" "$WORK_DIR/config.json" "127.0.0.1" "0" "1" "" "0.0.74"
 ucode -e '
 let fs=require("fs"); let c=json(fs.readfile(ARGV[0])); let found=false;
 for (let r in c.route.rules) {
@@ -40,7 +40,7 @@ if (!found) die("materialized community subnets not routed\n");
 for (let i,r in c.route.rule_set) if(r.type=="remote") c.route.rule_set[i]={type:"inline",tag:r.tag,rules:[{domain_suffix:["discord.com"]}]};
 fs.writefile(ARGV[1],sprintf("%J",c));
 ' "$WORK_DIR/config.json" "$WORK_DIR/check.json"
-"${XRUST_BIN:-xrust}" check -c "$WORK_DIR/check.json"
+"${FORKOP_XRUST_BIN:-${XRUST_BIN:-xrust}}" check -c "$WORK_DIR/check.json"
 # Missing, empty and corrupt downloaded lists must fail instead of using
 # hardcoded Discord/Cloudflare ranges.
 rm "$WORK_DIR/config.json.rulesets/voice-community-subnets-lists-ruleset.json"
@@ -50,7 +50,7 @@ for state in missing empty invalid; do
     invalid) printf 'invalid' > "$WORK_DIR/config.json.rulesets/voice-community-subnets-lists-ruleset.json" ;;
   esac
   if ucode -L "$FORKOP_LIB" "$FORKOP_LIB/xrust/generator.uc" generate-config-fixture \
-    "$WORK_DIR/fixture.json" "$WORK_DIR/config.json" "127.0.0.1" "0" "1" "" "1.12.22" > "$WORK_DIR/error.log" 2>&1; then
+    "$WORK_DIR/fixture.json" "$WORK_DIR/config.json" "127.0.0.1" "0" "1" "" "0.0.74" > "$WORK_DIR/error.log" 2>&1; then
     echo "FAIL: $state Discord subnets accepted" >&2
     exit 1
   fi

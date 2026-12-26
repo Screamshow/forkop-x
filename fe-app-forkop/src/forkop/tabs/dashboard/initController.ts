@@ -56,11 +56,14 @@ const LATENCY_TEST_BUTTON_LABEL_CLASS =
 let stopSectionsPolling: (() => void) | null = null;
 let sectionsRefreshPromise: Promise<boolean> | null = null;
 let sectionsRefreshQueued = false;
+let sectionsGeneration = 0;
+let sectionsReadGeneration = 0;
 let actionStateUnsubscribe: (() => void) | null = null;
 let dashboardMounted = false;
 let dashboardMountId = 0;
 let dashboardDataUpdatesStarted = false;
 let dashboardDataUpdatesId = 0;
+let dashboardSocketSession = 0;
 let dashboardSocketUnsubscribes: Array<() => void> = [];
 let pageUnloading = false;
 let stopMetricsPolling: (() => void) | null = null;
@@ -90,10 +93,22 @@ if (typeof window !== 'undefined') {
 
 // Fetchers
 
-async function fetchDashboardSectionsOnce(mountId: number) {
-  if (getDashboardServiceAvailability() === 'stopped') {
-    return false;
-  }
+function canReadDashboardSections(generation: number) {
+  return (
+    dashboardMounted &&
+    generation === sectionsGeneration &&
+    document.visibilityState !== 'hidden' &&
+    getDashboardServiceAvailability() !== 'stopped'
+  );
+}
+
+function invalidateSectionsRead() {
+  sectionsGeneration += 1;
+  sectionsRefreshQueued = false;
+}
+
+async function fetchDashboardSectionsOnce(generation: number) {
+  if (!canReadDashboardSections(generation)) return false;
 
   const prev = store.get().sectionsWidget;
   const hasRenderedData = prev.data.length > 0;
@@ -109,13 +124,7 @@ async function fetchDashboardSectionsOnce(mountId: number) {
   try {
     const { data, success } = await CustomForkopMethods.getDashboardSections();
 
-    if (
-      !dashboardMounted ||
-      mountId !== dashboardMountId ||
-      getDashboardServiceAvailability() === 'stopped'
-    ) {
-      return false;
-    }
+    if (!canReadDashboardSections(generation)) return false;
 
     if (!success) {
       throw new Error('failed to fetch dashboard sections');
@@ -134,15 +143,8 @@ async function fetchDashboardSectionsOnce(mountId: number) {
 
     return true;
   } catch (error) {
+    if (!canReadDashboardSections(generation)) return false;
     logger.error('[DASHBOARD]', 'fetchDashboardSections: failed', error);
-
-    if (
-      !dashboardMounted ||
-      mountId !== dashboardMountId ||
-      getDashboardServiceAvailability() === 'stopped'
-    ) {
-      return false;
-    }
 
     const current = store.get().sectionsWidget;
 
@@ -160,39 +162,35 @@ async function fetchDashboardSectionsOnce(mountId: number) {
 }
 
 async function fetchDashboardSections(options: { force?: boolean } = {}) {
+  if (!canReadDashboardSections(sectionsGeneration)) return false;
+
   if (sectionsRefreshPromise) {
-    if (options.force) {
+    // Let a paused read settle before requesting the current generation.
+    if (options.force || sectionsReadGeneration !== sectionsGeneration) {
       sectionsRefreshQueued = true;
     }
 
     return sectionsRefreshPromise;
   }
 
-  const mountId = dashboardMountId;
-  const promise = (async () => {
+  sectionsRefreshPromise = (async () => {
     let success = false;
 
-    do {
-      sectionsRefreshQueued = false;
-      success = await fetchDashboardSectionsOnce(mountId);
-    } while (
-      sectionsRefreshQueued &&
-      dashboardMounted &&
-      mountId === dashboardMountId
-    );
-
-    return success;
-  })();
-
-  sectionsRefreshPromise = promise;
-
-  try {
-    return await promise;
-  } finally {
-    if (sectionsRefreshPromise === promise) {
+    try {
+      do {
+        sectionsRefreshQueued = false;
+        sectionsReadGeneration = sectionsGeneration;
+        success = await fetchDashboardSectionsOnce(sectionsReadGeneration);
+      } while (
+        sectionsRefreshQueued &&
+        canReadDashboardSections(sectionsGeneration)
+      );
+      return success;
+    } finally {
       sectionsRefreshPromise = null;
     }
-  }
+  })();
+  return sectionsRefreshPromise;
 }
 
 function setSubscriptionUpdating(
@@ -473,18 +471,26 @@ function stopActionStateWatcher() {
   actionStateUnsubscribe = null;
 }
 
-function startMetricsPolling(dataUpdatesId: number) {
+function canUpdateDashboardMetrics(dataUpdatesId: number) {
+  return (
+    dashboardMounted &&
+    dataUpdatesId === dashboardDataUpdatesId &&
+    document.visibilityState !== 'hidden' &&
+    getDashboardServiceAvailability() !== 'stopped'
+  );
+}
+
+function disconnectDashboardSockets() {
+  dashboardSocketSession += 1;
+  for (const unsubscribe of dashboardSocketUnsubscribes) unsubscribe();
+  dashboardSocketUnsubscribes = [];
+}
+
+function startMetricsPolling(isCurrent: () => boolean) {
   // subscribe() may fail synchronously: wait for its cleanup handles.
   void Promise.resolve().then(() => {
-    if (
-      stopMetricsPolling ||
-      !dashboardMounted ||
-      dataUpdatesId !== dashboardDataUpdatesId ||
-      getDashboardServiceAvailability() === 'stopped'
-    )
-      return;
-    for (const unsubscribe of dashboardSocketUnsubscribes) unsubscribe();
-    dashboardSocketUnsubscribes = [];
+    if (stopMetricsPolling || !isCurrent()) return;
+    disconnectDashboardSockets();
     stopMetricsPolling = pollDashboardMetrics(
       () => ForkopShellMethods.getClashApiConnections(),
       (data) => {
@@ -538,16 +544,17 @@ function startMetricsPolling(dataUpdatesId: number) {
 }
 
 function connectToClashSockets(dataUpdatesId: number) {
+  if (stopMetricsPolling || dashboardSocketUnsubscribes.length > 0) return;
+  const canUpdate = () => canUpdateDashboardMetrics(dataUpdatesId);
   if (!canUseDirectClashApi()) {
-    startMetricsPolling(dataUpdatesId);
+    startMetricsPolling(canUpdate);
     return;
   }
 
+  const session = ++dashboardSocketSession;
   const isCurrent = () =>
-    dashboardMounted &&
-    dataUpdatesId === dashboardDataUpdatesId &&
-    getDashboardServiceAvailability() !== 'stopped';
-  const onFallback = () => startMetricsPolling(dataUpdatesId);
+    session === dashboardSocketSession && canUpdate();
+  const onFallback = () => startMetricsPolling(isCurrent);
   const subscribe = (path: string, onData: (message: string) => void) =>
     startDirectConnections({
       isCurrent,
@@ -622,11 +629,10 @@ function stopDashboardDataUpdates() {
   stopSectionsPolling?.();
   stopSectionsPolling = null;
 
-  sectionsRefreshQueued = false;
+  invalidateSectionsRead();
   stopMetricsPolling?.();
   stopMetricsPolling = null;
-  for (const unsubscribe of dashboardSocketUnsubscribes) unsubscribe();
-  dashboardSocketUnsubscribes = [];
+  disconnectDashboardSockets();
 }
 
 function startDashboardDataUpdates() {
@@ -640,10 +646,17 @@ function startDashboardDataUpdates() {
 
   dashboardDataUpdatesStarted = true;
   const dataUpdatesId = ++dashboardDataUpdatesId;
-  stopSectionsPolling = pollWhileVisible(() => {
-    void fetchDashboardSections();
-  }, SECTIONS_REFRESH_INTERVAL_MS);
-  connectToClashSockets(dataUpdatesId);
+  stopSectionsPolling = pollWhileVisible(
+    () => {
+      connectToClashSockets(dataUpdatesId);
+      void fetchDashboardSections();
+    },
+    SECTIONS_REFRESH_INTERVAL_MS,
+    () => {
+      invalidateSectionsRead();
+      disconnectDashboardSockets();
+    },
+  );
 }
 
 function syncDashboardServiceAvailability() {
@@ -1084,6 +1097,8 @@ export function renderUrlTestEditorModal(outbound: Forkop.Outbound) {
     if (!result.data.success)
       throw new Error(result.data.message || _('Service action failed'));
     setBusy(true, _('Refreshing Dashboard…'));
+    CustomForkopMethods.invalidateDashboardRuntimeMetadata();
+    await refreshRuntimeUiState({ force: true });
     await fetchDashboardSections({ force: true });
   };
   const save = async () => {
@@ -2012,8 +2027,6 @@ function onPageUnmount() {
 
   stopDashboardDataUpdates();
   stopActionStateWatcher();
-  sectionsRefreshQueued = false;
-  sectionsRefreshPromise = null;
   // Remove old listener
   store.unsubscribe(onStoreUpdate);
   // Clear store

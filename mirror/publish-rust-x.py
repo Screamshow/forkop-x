@@ -118,6 +118,15 @@ def publish_lite_archive(source, destination, manifest, revision):
     publish_native_archive(source, destination / 'releases' / version, catalog)
 
 
+def complete_package_pairs(assets):
+    required = {'x86_64', 'aarch64_cortex-a53'}
+    supported = required | {'aarch64_cortex-a73', 'aarch64_generic', 'mipsel_24kc', 'mips_24kc', 'arm_cortex-a9_vfpv3-d16'}
+    actual = {(a['architecture'], a['format']) for a in assets}
+    architectures = {arch for arch, _ in actual}
+    complete = {(arch, fmt) for arch in architectures for fmt in ('apk', 'ipk')}
+    return required <= architectures <= supported and actual == complete and len(assets) == len(actual)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('source', type=Path)
@@ -138,28 +147,27 @@ def main():
     if minimum_forkop_major == 3 and args.latest:
         raise ValueError('Xrust for Forkop 3.x cannot replace the standalone 2.x latest pointer')
     version = m['version']
-    assert re.fullmatch(r'\d+\.\d+\.\d+', version)
-    assert m['apk_signed'] is True
-    assert hashlib.sha256((source / 'forkop-apk.pem').read_bytes()).hexdigest() == m['signing_public_key_sha256']
-    required = {'x86_64', 'aarch64_cortex-a53'}
-    supported = required | {'aarch64_cortex-a73', 'aarch64_generic', 'mipsel_24kc', 'mips_24kc', 'arm_cortex-a9_vfpv3-d16'}
-    actual = {(a['architecture'], a['format']) for a in m['assets']}
-    architectures = {arch for arch, _ in actual}
-    complete = {(arch, fmt) for arch in architectures for fmt in ('apk', 'ipk')}
-    assert required <= architectures <= supported and actual == complete and len(m['assets']) == len(actual)
+    if not re.fullmatch(r'\d+\.\d+\.\d+', version):
+        raise ValueError('Invalid Xrust version')
+    if (m.get('apk_signed') is not True or
+            hashlib.sha256((source / 'forkop-apk.pem').read_bytes()).hexdigest() != m['signing_public_key_sha256']):
+        raise ValueError('Unsigned APK release or signing key mismatch')
+    if not complete_package_pairs(m['assets']):
+        raise ValueError('Incomplete or unsupported Xrust package pairs')
     # Canary.2 accepts a cortex-a53 fallback on Beam; place the exact Beam
     # package first so existing installations select it before that fallback.
     m['assets'].sort(key=lambda a: (a['architecture'] != 'aarch64_cortex-a73', a['architecture'], a['format']))
     assets = []
     for a in m['assets']:
         revision = 'r1' if a['format'] == 'apk' else '1'
-        assert a['package'] == 'rust-x' and a['version'] == version + '-' + revision
-        assert a['file'] == f'rust-x_{a["version"]}_{a["architecture"]}.{a["format"]}'
+        if (a['package'] != 'rust-x' or a['version'] != version + '-' + revision or
+                a['file'] != f'rust-x_{a["version"]}_{a["architecture"]}.{a["format"]}'):
+            raise ValueError('Invalid Xrust package identity')
         p = source / a['file']
-        assert p.stat().st_size == a['size']
-        assert hashlib.sha256(p.read_bytes()).hexdigest() == a['sha256']
-        if a['format'] == 'apk':
-            assert a['signed'] is True
+        if p.stat().st_size != a['size'] or hashlib.sha256(p.read_bytes()).hexdigest() != a['sha256']:
+            raise ValueError(f'Size or checksum mismatch: {p.name}')
+        if a['format'] == 'apk' and a.get('signed') is not True:
+            raise ValueError(f'Unsigned APK: {p.name}')
         assets.append({**a, 'name': a['file'],
                        'url': f'https://mirror.51343.ru/forkop/rust-x/releases/{version}/{a["file"]}'})
     catalog = {**m, 'schema': 1, 'name': 'rust-x', 'package_revision': 1, 'assets': assets}
@@ -172,7 +180,8 @@ def main():
     for a in assets:
         p = target / a['name']
         if p.exists():
-            assert hashlib.sha256(p.read_bytes()).hexdigest() == a['sha256'], 'Refusing to replace existing package'
+            if hashlib.sha256(p.read_bytes()).hexdigest() != a['sha256']:
+                raise ValueError('Refusing to replace existing package')
         else:
             shutil.copyfile(source / a['name'], p)
     for name in ('openwrt-manifest.json', 'forkop-apk.pem', 'SHA256SUMS'):

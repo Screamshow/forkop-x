@@ -23,7 +23,7 @@ let fs = { stat: path => {
 } };
 function procd(path) {
     return { "forkop-xrust": { instances: { client: { running: true, pid: owner,
-        command: ["/usr/lib/rust-x/sing-box", "run", "-c", path, "-D", "/usr/share/xrust"] } } } };
+        command: ["/usr/bin/xrust", "run", "-c", path, "-D", "/usr/share/xrust"] } } } };
 }
 UC
     sed -n '/^function monitoring_runtime_config(/,/^}/p' "$UI"

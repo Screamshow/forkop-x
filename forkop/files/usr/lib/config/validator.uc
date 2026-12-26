@@ -1256,42 +1256,6 @@ function validate_rule(section, sections, context) {
     validate_common_rule_references(section, context);
 }
 
-function download_via_proxy_option_for_purpose(purpose) {
-    purpose = as_string(purpose || "lists");
-    if (purpose == "lists")
-        return "download_lists_via_proxy";
-    if (purpose == "components")
-        return "download_components_via_proxy";
-    return "";
-}
-
-function download_via_proxy_section_option_for_purpose(purpose) {
-    purpose = as_string(purpose || "lists");
-    if (purpose == "lists")
-        return "download_lists_via_proxy_section";
-    if (purpose == "components")
-        return "download_components_via_proxy_section";
-    return "";
-}
-
-function download_via_proxy_section(settings, purpose) {
-    let enabled_option = download_via_proxy_option_for_purpose(purpose);
-    if (enabled_option == "" || !bool_option(settings, enabled_option, false))
-        return "";
-
-    let section_option = download_via_proxy_section_option_for_purpose(purpose);
-    let configured = section_option != "" ? option(settings, section_option, "") : "";
-    if (configured != "")
-        return configured;
-
-    return option(settings, "download_lists_via_proxy_section", "");
-}
-
-function download_via_proxy_enabled(settings, purpose) {
-    let enabled_option = download_via_proxy_option_for_purpose(purpose);
-    return enabled_option != "" && bool_option(settings, enabled_option, false);
-}
-
 function basic_rows_from_sections(sections) {
     let rows = [];
     for (let section in sections) {
@@ -1383,15 +1347,15 @@ function validate_runtime_config(context) {
     for (let value in list_option(settings, "subscription_exclude_regex", []))
         validate_urltest_regex_value(value, "settings");
 
-    if (download_via_proxy_enabled(settings, "lists")) {
+    if (connections.download_via_proxy_enabled(settings, "lists")) {
         validate_download_section_rows(
-            download_via_proxy_section(settings, "lists"),
+            connections.download_via_proxy_section(settings, "lists"),
             basic_rows_from_sections(sections)
         );
     }
-    if (download_via_proxy_enabled(settings, "components")) {
+    if (connections.download_via_proxy_enabled(settings, "components")) {
         validate_download_section_rows(
-            download_via_proxy_section(settings, "components"),
+            connections.download_via_proxy_section(settings, "components"),
             basic_rows_from_sections(sections)
         );
     }

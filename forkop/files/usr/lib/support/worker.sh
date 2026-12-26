@@ -7,11 +7,10 @@ lib=${FORKOP_SUPPORT_LIB_DIR:-/usr/lib/forkop/support}
 session_lib=$lib
 cli=tailscale
 daemon=tailscaled
-if [ ! -L "$lite" ] && [ -f "$lite/.forkop-lite" ] && [ -x "$lite/tailscale" ] && [ -x "$lite/tailscaled" ]; then
-    cli="$lite/tailscale"
-    daemon="$lite/tailscaled"
-fi
 daemon_pid=
+daemon_start=
+guard_pid=
+lease=
 auth_pid=
 phase=stopped
 error=
@@ -42,6 +41,9 @@ event() {
 }
 within_session() {
     if [ -f "$dir/cancelled" ] || [ "$(uptime_seconds)" -ge "$deadline" ]; then phase=stopped; exit 0; fi
+    if [ -n "${guard_pid:-}" ] && ! same_process "$guard_pid" "$guard_start"; then
+        phase=failed; error='Tailscale session guard exited'; exit 1
+    fi
 }
 # Bound even a hung local API command, and check expiry while it runs.
 run_cli() {
@@ -49,6 +51,7 @@ run_cli() {
     limit=$(( $(uptime_seconds) + $1 )); shift
     "$cli" --socket="$dir/socket" "$@" > "$dir/check.json" 2>/dev/null &
     auth_pid=$!
+    track_cli
     while kill -0 "$auth_pid" 2>/dev/null; do
         within_session
         if [ "$(uptime_seconds)" -ge "$limit" ]; then
@@ -89,6 +92,79 @@ probe_peer() {
     # A failed peer probe is not evidence that coordination or SSH has failed.
     next_peer_check=$(( $(uptime_seconds) + 60 ))
 }
+# Linux starttime is field 22. comm may contain spaces and closing brackets.
+process_start() {
+    case "$1" in ''|0*|1|*[!0-9]*) return 1;; esac
+    IFS= read -r stat_line 2>/dev/null < "/proc/$1/stat" || return 1
+    set -- ${stat_line##*) }
+    [ "$#" -ge 20 ] && [ "$1" != Z ] && [ "$1" != X ] || return 1
+    proc_start=${20}
+}
+same_process() {
+    process_start "$1" && [ "$proc_start" = "$2" ]
+}
+track_cli() {
+    if [ -n "${lease:-}" ] && process_start "$auth_pid"; then
+        printf '%s %s %s\n' "$session_id" "$auth_pid" "$proc_start" > "$dir/cli-owner"
+    fi
+}
+stop_daemon() {
+    if [ -n "$daemon_pid" ] && same_process "$daemon_pid" "$daemon_start"; then
+        kill -KILL "$daemon_pid" 2>/dev/null || true
+    fi
+}
+# The guard owns the daemon from its first instruction. Never rely on the
+# worker's EXIT trap alone: procd or the OOM killer may send SIGKILL.
+guard_daemon() {
+    trap - EXIT
+    trap ':' TERM INT HUP
+    set +e
+    # fd 8 was opened by the shell for this guard alone. Never recreate the
+    # lease by pathname after the worker has disarmed it during cancellation.
+    if ! same_process "$worker_pid" "$worker_start"; then
+        case "$(cat "$dir/status.json" 2>/dev/null)" in
+            *"\"$session_id\""*) [ ! -f "$lease" ] || cleanup;;
+            *) rm -f "$lease";;
+        esac
+        return 0
+    fi
+    if [ ! -f "$dir/operation" ]; then rm -f "$lease"; return 0; fi
+    "$daemon" --tun=userspace-networking --state=mem: --statedir="$dir" --socket="$dir/socket" --port=0 --no-logs-no-support 8>&- >"$dir/daemon.log" 2>&1 &
+    daemon_pid=$!
+    if process_start "$daemon_pid"; then
+        daemon_start=$proc_start
+        if ! printf '%s %s\n' "$daemon_pid" "$daemon_start" >&8; then
+            stop_daemon
+        fi
+    fi
+    exec 8>&-
+    while [ -f "$lease" ] && same_process "$worker_pid" "$worker_start"; do
+        IFS=' .' read -r now rest < /proc/uptime || now=$deadline
+        if [ "$now" -ge "$deadline" ] || [ -f "$dir/cancelled" ]; then
+            stop_daemon
+            # Give a responsive worker time to revoke the key and reap its CLI.
+            for delay in 1 2 3; do
+                [ -f "$lease" ] && same_process "$worker_pid" "$worker_start" || break
+                sleep 1
+            done
+            if [ -f "$lease" ] && same_process "$worker_pid" "$worker_start"; then
+                kill -KILL "$worker_pid" 2>/dev/null
+            fi
+        fi
+        sleep 1
+    done
+    stop_daemon
+    wait "$daemon_pid" 2>/dev/null
+    # A nonempty lock prevents request handlers from reusing this workspace
+    # until revocation is complete. A normal worker disarms us as its last step.
+    [ -f "$lease" ] || return 0
+    if [ -f "$dir/cli-owner" ] && read -r owner pid started < "$dir/cli-owner" &&
+        [ "$owner" = "$session_id" ] && same_process "$pid" "$started"; then
+        kill_tree "$pid"
+    fi
+    phase=stopped
+    cleanup
+}
 cleanup() {
     trap - EXIT
     trap '' TERM INT
@@ -96,25 +172,30 @@ cleanup() {
     set +e
     case "$phase" in starting|connected|degraded|recovering) phase=stopped;; esac
     state
-    # Revoke SSH authorization before closing the support transport.
-    ucode "$session_lib/ssh-access.uc" remove >/dev/null 2>&1 || true
+    # Guard death may interrupt startup before our first successful poll.
+    if [ -z "$daemon_pid" ] && [ -n "$lease" ] && [ -s "$lease" ]; then
+        read -r daemon_pid daemon_start < "$lease" || daemon_pid=
+    fi
+    stop_daemon
+    # Keep the directory locked, but reject a delayed SSH add which has not
+    # acquired its key-file lock yet when the worker dies.
+    if [ -n "$lease" ] && [ -f "$lease" ]; then printf '%s' '' > "$lease"; fi
+    if [ -n "$lease" ] && ! ucode "$session_lib/ssh-access.uc" remove >/dev/null 2>&1; then
+        phase=failed; error='Temporary SSH authorization cleanup failed'
+    fi
     [ -z "$auth_pid" ] || kill_tree "$auth_pid"
     [ -z "$auth_pid" ] || wait "$auth_pid" 2>/dev/null || true
-    [ -z "$daemon_pid" ] || kill_tree "$daemon_pid"
-    [ -z "$daemon_pid" ] || wait "$daemon_pid" 2>/dev/null || true
     if [ "$phase" = failed ] && [ -n "$daemon_pid" ]; then
         FORKOP_SUPPORT_DIR="$dir" ucode "$lib/auth-diagnostic.uc" >/dev/null 2>&1 || true
     fi
     rm -f "$dir/daemon.log" "$dir/auth.log"
     rm -f "$dir/lite.download"
-    if [ "${lite_installing:-0}" = 1 ]; then
-        rm -f "$lite/tailscale" "$lite/tailscaled" "$lite/tailscale.combined" "$lite/.forkop-lite"
-        rmdir "$lite" 2>/dev/null || true
-    fi
     rm -f "$dir/auth.key" "$dir/socket" "$dir/operation" "$dir/lite-session"
     rm -f "$dir/health.uc" "$dir/ssh-access.uc"
-    rm -f "$dir/check.json"
+    rm -f "$dir/check.json" "$dir/cli-owner"
     state
+    [ -z "$lease" ] || rm -f "$lease"
+    [ -z "$guard_pid" ] || wait "$guard_pid" 2>/dev/null || true
     rmdir "$dir/lock" 2>/dev/null || true
 }
 trap cleanup EXIT
@@ -143,15 +224,17 @@ operation=$1 session_id=$2 deadline=$3
 within_session
 rm -f "$dir/auth-detail.txt"
 : > "$dir/recovery.log"
+. "$lib/lite-install.sh"
+if lite_installed; then
+    cli="$lite/tailscale"
+    daemon="$lite/tailscaled"
+elif { [ -e "$lite" ] || [ -L "$lite" ]; } && [ "$operation" != install ]; then
+    phase=failed; error='Tailscale Lite installation changed'; exit 1
+fi
 if [ "$operation" = remove-lite ] || [ "$operation" = remove-package ]; then
     phase=removing; state
     if [ "$operation" = remove-lite ]; then
-        if [ "$cli" != "$lite/tailscale" ] || [ -L "$lite/.forkop-lite" ] ||
-            [ "$(cat "$lite/.forkop-lite")" != forkop-tailscale-lite ]; then
-            phase=failed; error='Tailscale Lite installation changed'; exit 1
-        fi
-        rm -f "$lite/tailscale" "$lite/tailscaled" "$lite/tailscale.combined" "$lite/.forkop-lite"
-        rmdir "$lite" || { phase=failed; error='Tailscale Lite removal failed'; exit 1; }
+        if ! remove_lite; then phase=failed; exit 1; fi
         phase=stopped; exit 0
     fi
     if [ -e "$lite" ] || [ -L "$lite" ]; then
@@ -162,7 +245,7 @@ if [ "$operation" = remove-lite ] || [ "$operation" = remove-package ]; then
         phase=failed; error='Stop and disable the existing Tailscale service before removing it'; exit 1
     fi
     for proc in /proc/[0-9]*/cmdline; do
-        args=$(tr '\000' ' ' < "$proc" 2>/dev/null) || continue
+        args=$(tr '\000' ' ' 2>/dev/null < "$proc") || continue
         executable=${args%% *}
         case "${executable##*/}" in
             tailscaled) phase=failed; error='Stop and disable the existing Tailscale service before removing it'; exit 1;;
@@ -182,24 +265,40 @@ if [ "$operation" = install ]; then
     if command -v tailscale >/dev/null 2>&1 || command -v tailscaled >/dev/null 2>&1; then
         phase=failed; error='An existing Tailscale installation needs manual repair'; exit 1
     fi
-    . /usr/lib/forkop/support/lite-install.sh
     if ! install_lite; then phase=failed; exit 1; fi
     phase=stopped; exit 0
 fi
 [ "$operation" = start ] && [ -s "$dir/auth.key" ] || { phase=failed; error='Missing temporary auth key'; exit 1; }
 phase=starting; state
-"$daemon" --tun=userspace-networking --state=mem: --statedir="$dir" --socket="$dir/socket" --port=0 --no-logs-no-support >"$dir/daemon.log" 2>&1 &
-daemon_pid=$!
+if [ "$cli" = "$lite/tailscale" ]; then
+    # The guard and worker both need revocation during package replacement.
+    /bin/cp "$lib/health.uc" "$lib/ssh-access.uc" "$dir/" || {
+        phase=failed; error='Cannot prepare Tailscale Lite session'; exit 1
+    }
+    session_lib=$dir
+fi
+worker_pid=$$
+process_start "$worker_pid"
+worker_start=$proc_start
+lease="$dir/lock/$session_id"
+guard_daemon 8>"$lease" &
+guard_pid=$!
+process_start "$guard_pid"
+guard_start=$proc_start
 count=0
-while [ ! -S "$dir/socket" ]; do
+while :; do
     within_session
-    kill -0 "$daemon_pid" 2>/dev/null || { phase=failed; error='Tailscale failed to start'; exit 1; }
+    if [ -s "$lease" ] && read -r daemon_pid daemon_start < "$lease"; then
+        same_process "$daemon_pid" "$daemon_start" || { within_session; phase=failed; error='Tailscale failed to start'; exit 1; }
+        [ ! -S "$dir/socket" ] || break
+    fi
     count=$((count + 1)); [ "$count" -lt 15 ] || { phase=failed; error='Tailscale startup timed out'; exit 1; }
     sleep 1
 done
 # Credentials only enter tailscale via a root-readable file, never argv.
 "$cli" --socket="$dir/socket" up --hostname="$hostname" --accept-dns=false --accept-routes=false --netfilter-mode=off --auth-key="file:$dir/auth.key" --timeout=60s >"$dir/auth.log" 2>&1 &
 auth_pid=$!
+track_cli
 auth_deadline=$(( $(uptime_seconds) + 60 ))
 [ "$auth_deadline" -le "$deadline" ] || auth_deadline=$deadline
 while kill -0 "$auth_pid" 2>/dev/null; do
@@ -211,20 +310,12 @@ while kill -0 "$auth_pid" 2>/dev/null; do
     sleep 1
 done
 if ! wait "$auth_pid"; then
-    auth_pid=; phase=failed; error='Tailscale authorization failed or timed out'; exit 1
+    auth_pid=; within_session; phase=failed; error='Tailscale authorization failed or timed out'; exit 1
 fi
 auth_pid=
 rm -f "$dir/auth.key"
 within_session
-if [ "$cli" = "$lite/tailscale" ]; then
-    # The package may disappear during replacement. Keep the health check
-    # and revocation available in the private session directory until exit.
-    /bin/cp "$lib/health.uc" "$lib/ssh-access.uc" "$dir/" || {
-        phase=failed; error='Cannot prepare Tailscale Lite session'; exit 1
-    }
-    session_lib=$dir
-fi
-ucode "$lib/ssh-access.uc" add >/dev/null 2>&1 || { phase=failed; error='Temporary SSH authorization failed'; exit 1; }
+FORKOP_SUPPORT_LEASE="$lease" ucode "$session_lib/ssh-access.uc" add >/dev/null 2>&1 || { phase=failed; error='Temporary SSH authorization failed'; exit 1; }
 if [ "$cli" = "$lite/tailscale" ]; then
     printf '%s\n' "$session_id" > "$dir/lite-session"
 fi
@@ -236,15 +327,14 @@ next_check=0
 while [ "$(uptime_seconds)" -lt "$deadline" ]; do
     within_session
     [ "$(wc -c < "$dir/daemon.log")" -le 262144 ] || : > "$dir/daemon.log"
-    kill -0 "$daemon_pid" 2>/dev/null || { phase=failed; error='Tailscale connection process exited'; exit 1; }
+    same_process "$daemon_pid" "$daemon_start" || { within_session; phase=failed; error='Tailscale connection process exited'; exit 1; }
     now=$(uptime_seconds)
     if [ "$now" -ge "$next_check" ]; then
-        if run_cli 5 status --json && ucode "$session_lib/health.uc" "$dir/check.json"; then
-            address=$(jsonfilter -i "$dir/check.json" -e '@.Self.TailscaleIPs[*]' 2>/dev/null |
-                awk -F. 'NF == 4 && $0 ~ /^100\.[0-9]+\.[0-9]+\.[0-9]+$/ && $2 >= 64 && $2 <= 127 && $3 <= 255 && $4 <= 255 { print; exit }')
+        if run_cli 5 status --json && address=$(ucode "$session_lib/health.uc" "$dir/check.json"); then
             if [ "$phase" != connected ]; then event control-healthy; fi
             phase=connected; error=; bad_since=0; state
         else
+            address=
             now=$(uptime_seconds)
             if [ "$bad_since" = 0 ]; then bad_since=$now; event control-unhealthy; fi
             phase=degraded; error='Tailscale control connection is unhealthy'; state

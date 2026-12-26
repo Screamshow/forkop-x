@@ -4,9 +4,10 @@ const DIR = '/var/run/forkop/support';
 const SERVICE = '/etc/init.d/forkop-support';
 const LITE = '/usr/lib/forkop-support';
 const CANCELLED = DIR + '/cancelled';
+let lite_files = loadfile((getenv('FORKOP_SUPPORT_LIB_DIR') || '/usr/lib/forkop/support') + '/lite-files.uc')();
 
 function lite_installed() {
-    return fs.lstat(LITE)?.type == 'directory' && fs.stat(LITE + '/.forkop-lite')?.type == 'file' && fs.stat(LITE + '/tailscale')?.type == 'file' && fs.stat(LITE + '/tailscaled')?.type == 'file';
+    return lite_files.installed(LITE);
 }
 
 function output(command) {
@@ -49,10 +50,11 @@ function version(command, path, cache) {
 }
 function uptime() { return int(split(fs.readfile('/proc/uptime') || '0', ' ')[0]); }
 function available() {
-    return lite_installed() || (output('command -v tailscale') != '' && output('command -v tailscaled') != '');
+    if (fs.lstat(LITE)) return lite_installed();
+    return output('command -v tailscale') != '' && output('command -v tailscaled') != '';
 }
 function packaged() {
-    return system('(if command -v apk >/dev/null 2>&1; then apk info -e tailscale; else opkg status tailscale | grep -q "Status: install ok installed"; fi) >/dev/null 2>&1') == 0;
+    return system('(if command -v apk >/dev/null 2>&1; then apk info -e tailscale; else opkg status tailscale | grep -Eq "^Status: install (ok|user) installed$"; fi) >/dev/null 2>&1') == 0;
 }
 function primary_enabled() {
     return system('/etc/init.d/tailscale enabled >/dev/null 2>&1') == 0;
@@ -89,6 +91,8 @@ function status() {
     let cancelled = fs.stat(CANCELLED) != null;
     let managed = packaged();
     let lite = lite_installed();
+    let conflict = !lite && !!fs.lstat(LITE);
+    let extra_files = lite && !lite_files.exclusive(LITE);
     let system_path = output('command -v tailscale');
     let system_installed = system_path != '';
     let primary = primary_running();
@@ -100,20 +104,21 @@ function status() {
         (access && (!match(state.session_id || '', /^[a-f0-9-]{36}$/) || !state.deadline))));
     let active = running === true && !unknown && !cancelled && (!access || remaining > 0);
     let result = {
-        installed: lite || (system_installed && output('command -v tailscaled') != ''),
+        installed: lite || (!conflict && system_installed && output('command -v tailscaled') != ''),
         package_installed: managed,
         lite_installed: lite,
         system_installed,
         lite_version,
         system_version,
-        removable: running === false && (lite || (managed && !primary && !primary_enabled())),
+        removable: running === false && !conflict && !extra_files && (lite || (managed && !primary && !primary_enabled())),
         version: lite ? lite_version : system_version,
         primary_running: primary,
         active,
-        phase: unknown ? 'unknown' : (active ? state.phase : (!cancelled && state.phase == 'failed' ? 'failed' : 'stopped')),
+        phase: unknown ? 'unknown' : (active ? state.phase : (state.phase == 'failed' ? 'failed' : 'stopped')),
         session_id: state.session_id || '',
         recovery_attempts: int(state.recovery_attempts || 0),
-        error: state.error || '',
+        error: state.error || (conflict ? 'Tailscale Lite installation changed' :
+            (extra_files ? 'Unexpected files in the Tailscale Lite directory' : '')),
         free_kib: int(state.free_kib || 0),
         required_kib: int(state.required_kib || 0),
         error_detail: '',
@@ -181,11 +186,14 @@ function request(data) {
         // procd may remove its service entry before the worker finishes cleanup.
         // Keep the request guard until the original process has gone away.
         let until = uptime() + 7;
-        while ((previous.pid && fs.stat('/proc/' + previous.pid)) || session_service_running() !== false) {
+        while ((previous.pid && fs.stat('/proc/' + previous.pid)) ||
+            fs.lstat(DIR + '/lock/' + current.session_id) || session_service_running() !== false) {
             if (uptime() >= until) die('Support authorization was revoked but worker exit was not confirmed');
             sleep(100);
         }
-        publish('status.json', '{"phase":"stopped"}');
+        let final_state = read_json(DIR + '/status.json');
+        if (final_state.phase != 'failed')
+            publish('status.json', '{"phase":"stopped"}');
         fs.unlink(DIR + '/operation');
         fs.rmdir(DIR + '/lock');
         if (match(current.session_id || '', /^[a-f0-9-]{36}$/))
@@ -197,6 +205,7 @@ function request(data) {
         fs.stat('/tmp/forkop-full-uninstall.lock') != null)
         die('Wait for the current package operation to finish');
     if (session_service_running() !== false) die('Cannot confirm that the support service is idle');
+    if (fs.lstat(LITE) && !lite_installed()) die('Tailscale Lite installation changed');
     let operation = data.operation;
     if (data.operation == 'start') {
         if (!available()) die('Install Tailscale first');
@@ -207,6 +216,7 @@ function request(data) {
     } else if (data.operation == 'remove') {
         if (lite_installed()) {
             if (data.consent !== 'remove-tailscale-lite') die('Confirm Tailscale Lite removal');
+            if (!lite_files.exclusive(LITE)) die('Unexpected files in the Tailscale Lite directory');
             operation = 'remove-lite';
         } else {
             if (data.consent !== 'remove-system-tailscale') die('Confirm system Tailscale removal');

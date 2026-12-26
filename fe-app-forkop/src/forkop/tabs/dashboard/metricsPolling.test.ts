@@ -77,4 +77,36 @@ describe('dashboard metrics through LuCI', () => {
     expect(update.mock.lastCall?.[0]).toMatchObject({ up: 0, down: 0 });
     stop();
   });
+
+  it('discards a response or a failure that arrives after the page is hidden', async () => {
+    vi.useFakeTimers();
+    let visible = true;
+    let respond!: (value: ReturnType<typeof snapshot>) => void;
+    let reject!: () => void;
+    const request = vi.fn(
+      () =>
+        new Promise<ReturnType<typeof snapshot>>((resolve, fail) => {
+          respond = resolve;
+          reject = fail;
+        }),
+    );
+    const update = vi.fn();
+    const error = vi.fn();
+    const stop = pollDashboardMetrics(request, update, error, () => visible);
+    visible = false;
+    respond(snapshot());
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(update).not.toHaveBeenCalled();
+    expect(request).toHaveBeenCalledOnce();
+
+    visible = true;
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(request).toHaveBeenCalledTimes(2);
+    visible = false;
+    reject();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(error).not.toHaveBeenCalled();
+    expect(request).toHaveBeenCalledTimes(2);
+    stop();
+  });
 });

@@ -6,6 +6,36 @@ function as_string(value) {
     return value == null ? "" : "" + value;
 }
 
+// Each occupied tag also stores the next suffix to try for that base.
+// Pre-reserved tags use true, which converts to the first suffix (1).
+function allocate_tag(base, taken) {
+    base = as_string(base) || "server";
+    let tag = base;
+    if (taken[base]) {
+        let suffix = int(taken[base]);
+        while (taken[tag]) {
+            tag = base + (suffix == 100000 ? "-overflow" : "-" + suffix);
+            suffix++;
+        }
+        taken[base] = suffix;
+    }
+    taken[tag] = 1;
+    return tag;
+}
+
+function release_tag(tag, taken) {
+    delete taken[tag];
+    // A retagged Xray outbound can leave a hole in a previously dense run.
+    let dash = rindex(tag, "-");
+    if (dash > 0) {
+        let base = substr(tag, 0, dash);
+        let part = substr(tag, dash + 1);
+        let suffix = part == "overflow" ? 100000 : int(part, 10);
+        if (taken[base] && suffix > 0 && suffix < int(taken[base]))
+            taken[base] = suffix;
+    }
+}
+
 function read_json_file(path) {
     let data = fs.readfile(path);
     if (data == null)
@@ -238,6 +268,8 @@ function int_option(section, key, fallback) {
 
 return {
     as_string,
+    allocate_tag,
+    release_tag,
     read_json_file,
     read_stdin,
     read_stdin_json,

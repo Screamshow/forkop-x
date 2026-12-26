@@ -398,7 +398,7 @@ EOF
     mkdir -p "$generated.rulesets"
     cp "$local_ruleset" "$generated.rulesets/"
     FORKOP_LIST_MATERIALIZATION_PREPARED=1 ucode -L "$LIB" "$LIB/xrust/generator.uc" generate-config-fixture \
-      "$fixture" "$generated" 127.0.0.1 0 1 "" 1.14.0 || fail "$transition config generation failed"
+      "$fixture" "$generated" 127.0.0.1 0 1 "" 0.0.74 || fail "$transition config generation failed"
     cmp "$local_ruleset" "$generated.rulesets/$(basename "$local_ruleset")" ||
       fail "$transition generator reread the local source"
     ucode -e '

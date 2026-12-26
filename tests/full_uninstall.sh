@@ -46,6 +46,7 @@ SH
     cat > "$ROOT/etc/init.d/forkop-support" <<'SH'
 #!/bin/sh
 printf 'support %s\n' "$1" >> "$FORKOP_UNINSTALL_ROOT/service-calls"
+exit "${FAIL_SUPPORT_STOP:-0}"
 SH
     cat > "$ROOT/etc/init.d/forkop" <<'SH'
 #!/bin/sh
@@ -71,6 +72,10 @@ SH
     ln -s ../init.d/tailscale "$ROOT/etc/rc.d/S80tailscale"
     cat > "$ROOT/usr/bin/ucode" <<'SH'
 #!/bin/sh
+if [ "$1" = "$FORKOP_UNINSTALL_ROOT/usr/lib/forkop/support/ssh-access.uc" ]; then
+    test "$FORKOP_SUPPORT_AUTHORIZED_KEYS" = "$FORKOP_UNINSTALL_ROOT/etc/dropbear/authorized_keys" || exit 2
+    exit "${FAIL_KEY_CLEANUP:-0}"
+fi
 if [ "${2:-}" = remove ]; then
     test "$FORKOP_ZAPRET_ROOT" = "$FORKOP_UNINSTALL_ROOT/opt" &&
         test "$FORKOP_PROXY_TRANSPORT_RUN_DIR" = "$FORKOP_UNINSTALL_ROOT/var/run" || exit 2
@@ -132,12 +137,16 @@ wait_result() {
 }
 
 fixture opkg
+mkdir "$ROOT/usr/lib/forkop-support.pending"
+printf 'forkop-tailscale-lite\n' > "$ROOT/usr/lib/forkop-support.pending/.forkop-lite"
+printf 'partial\n' > "$ROOT/usr/lib/forkop-support.pending/tailscale.combined"
 printf 'repair configuration backup\n' > "$ROOT/etc/forkop-backups/forkop-before-xrust.aB0cD1"
 printf 'user backup\n' > "$ROOT/etc/forkop-backups/forkop-before-xrust.manual-copy"
 mkdir -p "$ROOT/tmp/forkop-full-uninstall.lock" "$ROOT/var/run/forkop/component-action.lock"
 printf '99999999\n' > "$ROOT/tmp/forkop-full-uninstall.lock/pid"
 printf '99999999\n' > "$ROOT/var/run/forkop/component-action.lock/pid"
 run_case complete
+[ ! -e "$ROOT/usr/lib/forkop-support.pending" ]
 [ ! -e "$ROOT/etc/forkop-backups/forkop-before-xrust.aB0cD1" ]
 grep -qx 'user backup' "$ROOT/etc/forkop-backups/forkop-before-xrust.manual-copy"
 grep -Fq 'https://vendor.example.test/releases/24.10.2/' "$ROOT/etc/opkg/distfeeds.conf"
@@ -203,6 +212,24 @@ mkdir -p "$ROOT/rom/etc/opkg"
 printf 'firmware repositories\n' > "$ROOT/rom/etc/opkg/distfeeds.conf"
 run_case complete
 grep -Fq 'mirror.51343.ru' "$ROOT/etc/opkg/distfeeds.conf"
+
+fixture failed_support_stop
+mkdir -p "$ROOT/var/run/forkop/support/lock"
+touch "$ROOT/var/run/forkop/support/lock/lease"
+FAIL_SUPPORT_STOP=1 run_case failed
+test -f "$ROOT/packages/forkop"
+test -e "$ROOT/var/run/forkop/support/lock/lease"
+fixture failed_key_cleanup
+mkdir -p "$ROOT/etc/dropbear"
+touch "$ROOT/etc/dropbear/authorized_keys"
+FAIL_KEY_CLEANUP=1 run_case failed
+test -f "$ROOT/packages/forkop"
+fixture stalled_support
+mkdir -p "$ROOT/var/run/forkop/support/lock"
+touch "$ROOT/var/run/forkop/support/lock/lease"
+run_case failed
+test -f "$ROOT/packages/forkop"
+test -e "$ROOT/var/run/forkop/support/lock/lease"
 
 fixture failed_stop
 FAIL_MANAGED_STOP=2 run_case failed

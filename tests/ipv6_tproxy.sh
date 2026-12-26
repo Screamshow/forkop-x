@@ -1,5 +1,8 @@
 #!/bin/sh
 set -eu
+core=${FORKOP_XRUST_BIN:-xrust}
+version=$("$core" version | sed -n 's/^xrust version //p')
+[ -n "$version" ] || { echo 'Xrust is required for config validation' >&2; exit 1; }
 
 ROOT_DIR=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 FORKOP_LIB=${FORKOP_LIB:-$ROOT_DIR/forkop/files/usr/lib}
@@ -49,6 +52,8 @@ cat >"$WORK_DIR/bin/logger" <<'EOF'
 exit 0
 EOF
 chmod +x "$WORK_DIR/bin/ip" "$WORK_DIR/bin/logger"
+. "$(dirname "$0")/helpers/mock_routing_ip.sh"
+mock_routing_ip "$NFT_UC" "$WORK_DIR"
 cat >"$WORK_DIR/fixture.json" <<'EOF'
 {"settings":{"dns_server":"1.1.1.1"},"section":[{".name":"test",".type":"section","enabled":"1","action":"connection","outbound_jsons":"{\"type\":\"direct\"}","domain_suffix":"example.org","ports":"443","fully_routed_ips":["192.0.2.1/32","2001:db8::1/128"]},{".name":"ports",".type":"section","enabled":"1","action":"block","ports":"443"}]}
 EOF
@@ -134,10 +139,8 @@ for mode in enabled all-disabled lo-disabled missing; do
         [ "$sb_signature" != "$enabled_sb_signature" ] || fail 'IPv6 change did not change sing-box signature'
     fi
     ucode -L "$FORKOP_LIB" "$FORKOP_LIB/xrust/generator.uc" generate-config-fixture \
-        "$WORK_DIR/fixture.json" "$WORK_DIR/$mode.json" 127.0.0.1 0 '' '' 0.0.46
-    if command -v sing-box >/dev/null 2>&1; then
-        sing-box check -c "$WORK_DIR/$mode.json"
-    fi
+        "$WORK_DIR/fixture.json" "$WORK_DIR/$mode.json" 127.0.0.1 0 '' '' "$version"
+    "$core" check -c "$WORK_DIR/$mode.json"
     if [ "$mode" = enabled ]; then
         grep -q 'tproxy6-in' "$WORK_DIR/$mode.json" || fail 'IPv6 listener missing'
     elif grep -q 'tproxy6-in' "$WORK_DIR/$mode.json"; then

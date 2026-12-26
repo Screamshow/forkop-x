@@ -119,6 +119,35 @@ finish() {
     exit "$code"
 }
 
+stop_support() (
+    local support="$ROOT/var/run/forkop/support" service="$ROOT/etc/init.d/forkop-support"
+    local attempts=0
+    # The uninstall lock already rejects new starts. Serialize with a request
+    # that passed that check just before we claimed it.
+    if [ -d "$support" ]; then
+        exec 8>>"$support/request.guard"
+        if command -v flock >/dev/null 2>&1; then flock -xn 8 || return 1
+        else busybox flock -xn 8 || return 1; fi
+    fi
+    if [ -x "$service" ]; then
+        if ! "$service" stop; then
+            # procd can report an absent service on a never-used installation.
+            [ ! -e "$support/operation" ] && [ ! -d "$support/lock" ] && [ ! -S "$support/socket" ] || return 1
+        fi
+    fi
+    # procd can lose the worker before its independent guard has revoked SSH.
+    while [ -d "$support/lock" ] || [ -S "$support/socket" ]; do
+        attempts=$((attempts + 1))
+        [ "$attempts" -le 8 ] || return 1
+        sleep 1
+    done
+    if [ -f "$ROOT/etc/dropbear/authorized_keys" ]; then
+        FORKOP_SUPPORT_AUTHORIZED_KEYS="$ROOT/etc/dropbear/authorized_keys" \
+            "$UCODE_BIN" "$ROOT/usr/lib/forkop/support/ssh-access.uc" remove || return 1
+    fi
+    if [ -x "$service" ]; then "$service" disable || true; fi
+)
+
 run() {
     trap finish EXIT
     state running
@@ -136,6 +165,10 @@ run() {
 
     PHASE=stop
     state running
+    if [ "$EDITION" = full ] && ! stop_support; then
+        echo "Remote support cleanup could not be confirmed" >&2
+        return 1
+    fi
     if [ -x "$ROOT/etc/init.d/forkop" ]; then
         if ! FORKOP_INTERNAL_SERVICE_STOP=1 "$ROOT/etc/init.d/forkop" stop; then
             echo "Forkop service did not stop cleanly; removal stopped before deleting packages" >&2
@@ -146,10 +179,6 @@ run() {
     if [ "$EDITION" = full ] && [ -x "$ROOT/etc/init.d/forkop-tailscale" ]; then
         "$ROOT/etc/init.d/forkop-tailscale" stop || true
         "$ROOT/etc/init.d/forkop-tailscale" disable || true
-    fi
-    if [ "$EDITION" = full ] && [ -x "$ROOT/etc/init.d/forkop-support" ]; then
-        "$ROOT/etc/init.d/forkop-support" stop || true
-        "$ROOT/etc/init.d/forkop-support" disable || true
     fi
     if [ -x "$BIN" ] && ! "$BIN" dnsmasq_restore; then
         echo "Could not restore dnsmasq; removal stopped before deleting packages" >&2
@@ -198,14 +227,24 @@ run() {
 
     PHASE=files
     state running
-    # Remove the private Tailscale executable used by Full support sessions.
-    if [ "$EDITION" = full ] && [ ! -L "$ROOT/usr/lib/forkop-support" ] && \
-        [ ! -L "$ROOT/usr/lib/forkop-support/.forkop-lite" ] && \
-        [ -f "$ROOT/usr/lib/forkop-support/.forkop-lite" ] && \
-        grep -qx 'forkop-tailscale-lite' "$ROOT/usr/lib/forkop-support/.forkop-lite"; then
-        rm -f "$ROOT/usr/lib/forkop-support/tailscale" "$ROOT/usr/lib/forkop-support/tailscaled" \
-            "$ROOT/usr/lib/forkop-support/tailscale.combined" "$ROOT/usr/lib/forkop-support/.forkop-lite"
-        rmdir "$ROOT/usr/lib/forkop-support" 2>/dev/null || true
+    # The package is gone. Clean only known private files, including a
+    # marked staging directory left by an interrupted install or removal.
+    if [ "$EDITION" = full ]; then
+        for lite in "$ROOT/usr/lib/forkop-support" "$ROOT/usr/lib/forkop-support.pending"; do
+            [ -d "$lite" ] && [ ! -L "$lite" ] && [ ! -L "$lite/.forkop-lite" ] &&
+                [ -f "$lite/.forkop-lite" ] || continue
+            printf 'forkop-tailscale-lite\n' | cmp -s - "$lite/.forkop-lite" || continue
+            for name in tailscale tailscaled; do
+                if [ "$(readlink "$lite/$name" 2>/dev/null || true)" = tailscale.combined ]; then
+                    rm -f "$lite/$name"
+                fi
+            done
+            if [ -f "$lite/tailscale.combined" ] && [ ! -L "$lite/tailscale.combined" ]; then
+                rm -f "$lite/tailscale.combined"
+            fi
+            rm -f "$lite/.forkop-lite"
+            rmdir "$lite" 2>/dev/null || true
+        done
     fi
     # Shared cores and their directories have no exclusive Forkop ownership.
     # Remove only product paths, never a location supplied by a UCI option.

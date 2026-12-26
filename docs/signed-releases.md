@@ -1,5 +1,25 @@
 # Signed releases in one command
 
+## OpenWrt Full core package transition
+
+Ship the dual-name Forkop updater first, with the existing `rust-x` package.
+Forkop 3.2.8 checks the core before upgrading itself. Keep this intermediate
+release and its core available. Before switching to `xrust`, provide and test
+an upgrade path through the intermediate release for routers that skipped it.
+Keep the mirror prefix `/forkop/rust-x/` and the executable `/usr/bin/xrust`.
+
+The future package needs a distinct core version with its own immutable
+manifest. Preserve the exact old version and revision for offline rollback.
+The installed updater validates the manifest, archive metadata and binary,
+then permits a change of package ID only if removal affects the old core alone.
+Use the managed updater for this operation. Standalone repair cannot switch IDs.
+Before shipping the renamed package, update the build, signing and mirror
+validators together and repeat the transition on both opkg and apk with the
+actual release artifacts. Test both directions, a shell-only update, a missing
+rollback archive, interrupted replacement, service state and DNS.
+
+## Running the release script
+
 Run on the operator computer from the Forkop checkout with the reviewed
 release tooling. It requires Python 3, authenticated `gh`, OpenSSH and access
 to the existing mirror. Set `FORKOP_SSH_KEY` to the mirror key path or pass `--ssh-key` explicitly.

@@ -4,8 +4,8 @@ set -eu
 LIB=${LIB:-/usr/lib/forkop/support}
 TEST_ROOT=$(mktemp -d /tmp/forkop-support-installation.XXXXXX)
 trap 'rm -rf "$TEST_ROOT"' EXIT
-export LIB TEST_ROOT
-mkdir "$TEST_ROOT/bin" "$TEST_ROOT/lite" "$TEST_ROOT/session"
+export LIB TEST_ROOT FORKOP_SUPPORT_LIB_DIR="$LIB"
+mkdir "$TEST_ROOT/bin" "$TEST_ROOT/session"
 cat > "$TEST_ROOT/bin/ubus" <<'EOF'
 #!/bin/sh
 printf '{}'
@@ -28,18 +28,40 @@ EOF
 cp "$TEST_ROOT/bin/tailscale" "$TEST_ROOT/bin/tailscaled"
 chmod 755 "$TEST_ROOT/bin/tailscale" "$TEST_ROOT/bin/tailscaled"
 check true false '1.82.5'
-touch "$TEST_ROOT/lite/.forkop-lite"
-cat > "$TEST_ROOT/lite/tailscale" <<'EOF'
+# opkg marks packages explicitly selected by the user differently from dependencies.
+rm "$TEST_ROOT/bin/apk"
+ln -s "$(command -v grep)" "$TEST_ROOT/bin/grep"
+cat > "$TEST_ROOT/bin/opkg" <<'EOF'
+#!/bin/sh
+[ "$1" = status ] && [ "$2" = tailscale ] || exit 1
+printf 'Package: tailscale\nStatus: %s\n' "$OPKG_STATUS"
+EOF
+chmod 755 "$TEST_ROOT/bin/opkg"
+for flag in user ok; do
+    OPKG_STATUS="install $flag installed" EXPECT_PACKAGED=true check true false '1.82.5'
+done
+for status in 'install user unpacked' 'deinstall ok config-files' 'install ok not-installed'; do
+    OPKG_STATUS="$status" EXPECT_PACKAGED=false check true false '1.82.5'
+done
+rm "$TEST_ROOT/bin/opkg"
+mkdir "$TEST_ROOT/lite"
+printf 'forkop-tailscale-lite\n' > "$TEST_ROOT/lite/.forkop-lite"
+cat > "$TEST_ROOT/lite/tailscale.combined" <<'EOF'
 #!/bin/sh
 printf '1.98.3\n  tailscale commit: fixture-lite\n'
 EOF
-cp "$TEST_ROOT/lite/tailscale" "$TEST_ROOT/lite/tailscaled"
-chmod 755 "$TEST_ROOT/lite/tailscale" "$TEST_ROOT/lite/tailscaled"
+ln -s tailscale.combined "$TEST_ROOT/lite/tailscale"
+ln -s tailscale.combined "$TEST_ROOT/lite/tailscaled"
+chmod 755 "$TEST_ROOT/lite/tailscale.combined"
 check true true '1.98.3'
 rm "$TEST_ROOT/bin/tailscale" "$TEST_ROOT/bin/tailscaled"
 check false true '1.98.3'
-rm "$TEST_ROOT/lite/.forkop-lite"
+chmod 644 "$TEST_ROOT/lite/tailscale.combined"
 check false false ''
+chmod 755 "$TEST_ROOT/lite/tailscale.combined"
+printf 'wrong\n' > "$TEST_ROOT/lite/.forkop-lite"
+check false false ''
+rm -rf "$TEST_ROOT/lite"
 cat > "$TEST_ROOT/bin/tailscale" <<'EOF'
 #!/bin/sh
 printf 'misleading output\n'

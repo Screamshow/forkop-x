@@ -6,6 +6,10 @@ let common = require("core.common");
 let constants = require("core.constants");
 let xrust = require("xrust.binary");
 let connections = require("config.connections");
+let as_string = common.as_string;
+let object_or_empty = common.object_or_empty;
+let array_or_empty = common.array_or_empty;
+let option = common.option;
 let runtime_dns = require("xrust.dns");
 let runtime_constants = require("xrust.constants");
 let subscription_recovery = require("xrust.subscription_recovery");
@@ -41,12 +45,6 @@ const NFT_INTERFACE_SET_NAME = getenv("NFT_INTERFACE_SET_NAME") || "forkop_inter
 const NFT_LOCALV4_SET_NAME = getenv("NFT_LOCALV4_SET_NAME") || "localv4";
 const NFT_LOCALV6_SET_NAME = getenv("NFT_LOCALV6_SET_NAME") || "localv6";
 const NFT_FAKEIP_MARK = getenv("NFT_FAKEIP_MARK") || "0x04000000";
-const SB_SERVICE_MIXED_INBOUND_ADDRESS = getenv("SB_SERVICE_MIXED_INBOUND_ADDRESS") || "127.0.0.1";
-const SB_SERVICE_MIXED_INBOUND_PORT = getenv("SB_SERVICE_MIXED_INBOUND_PORT") || "4534";
-function as_string(value) {
-    return value == null ? "" : "" + value;
-}
-
 function shell_quote(value) {
     return "'" + replace(as_string(value), /'/g, "'\\''") + "'";
 }
@@ -108,34 +106,9 @@ function remove_files(paths) {
             remove_file(path);
 }
 
-function object_or_empty(value) {
-    return type(value) == "object" ? value : {};
-}
-
-function array_or_empty(value) {
-    return type(value) == "array" ? value : [];
-}
-
-function option(section, key, fallback) {
-    if (fallback == null)
-        fallback = "";
-
-    let value = object_or_empty(section)[key];
-    if (value == null)
-        return fallback;
-    if (type(value) == "array")
-        return join(" ", value);
-    return as_string(value);
-}
-
 function arg_bool(value) {
     value = lc(as_string(value));
     return value == "true" || value == "1" || value == "yes" || value == "on";
-}
-
-function bool_option(section, key, fallback) {
-    let value = object_or_empty(section)[key];
-    return value == null ? !!fallback : arg_bool(value);
 }
 
 function whitespace_items(value) {
@@ -242,7 +215,7 @@ function configure_service(config_path_override) {
     // Forkop's core must never autostart through both procd services.
     let legacy_init = "/etc/init.d/sing-box";
     if (!constants.FORKOP_LITE && file_exists("/etc/rc.d/S99sing-box") &&
-        module_success([ LIB_DIR + "/core/packages.uc", "installed", constants.XRUST_PACKAGE ]) &&
+        module_success([ LIB_DIR + "/core/packages.uc", "any-installed", ...constants.XRUST_PACKAGES ]) &&
         !command_success_from_args([ legacy_init, "disable" ])) {
         log_message("Failed to disable the Xrust package's legacy boot service", "fatal");
         exit(1);
@@ -252,46 +225,6 @@ function configure_service(config_path_override) {
         log_message("Failed to stage the Xrust service configuration path", "fatal");
         exit(1);
     }
-}
-
-function download_via_proxy_option_for_purpose(purpose) {
-    purpose = as_string(purpose || "lists");
-    if (purpose == "lists")
-        return "download_lists_via_proxy";
-    if (purpose == "components")
-        return "download_components_via_proxy";
-    return "";
-}
-
-function download_via_proxy_section_option_for_purpose(purpose) {
-    purpose = as_string(purpose || "lists");
-    if (purpose == "lists")
-        return "download_lists_via_proxy_section";
-    if (purpose == "components")
-        return "download_components_via_proxy_section";
-    return "";
-}
-
-function download_via_proxy_section(settings, purpose) {
-    let enabled_option = download_via_proxy_option_for_purpose(purpose);
-    if (enabled_option == "" || !bool_option(settings, enabled_option, false))
-        return "";
-
-    let section_option = download_via_proxy_section_option_for_purpose(purpose);
-    let configured = section_option != "" ? option(settings, section_option, "") : "";
-    if (configured != "")
-        return configured;
-
-    return option(settings, "download_lists_via_proxy_section", "");
-}
-
-function service_proxy_port_for_purpose(purpose) {
-    return int(SB_SERVICE_MIXED_INBOUND_PORT) + (as_string(purpose || "lists") == "components" ? 1 : 0);
-}
-
-function service_proxy_address(settings, purpose) {
-    return download_via_proxy_section(settings, purpose) != "" ?
-        SB_SERVICE_MIXED_INBOUND_ADDRESS + ":" + service_proxy_port_for_purpose(purpose) : "";
 }
 
 function ip_addr_first_inet4(data) {
@@ -954,7 +887,7 @@ else if (mode == "prepare-dns-config")
 else if (mode == "restore-dns-config")
     exit(restore_dns_config(ARGV[1] || "", ARGV[2] || "") ? 0 : 1);
 else if (mode == "service-proxy-address")
-    print(service_proxy_address(uci_settings(), ARGV[1] || "lists"), "\n");
+    print(connections.service_proxy_address(uci_settings(), ARGV[1] || "lists"), "\n");
 else if (mode == "service-listen-address") {
     let address = service_listen_address_value(uci_settings());
     if (address == "")

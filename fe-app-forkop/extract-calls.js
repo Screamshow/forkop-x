@@ -4,11 +4,6 @@ import glob from 'fast-glob';
 import { parse } from '@babel/parser';
 import traverse from '@babel/traverse';
 import * as t from '@babel/types';
-import { fileURLToPath } from 'url';
-import { dirname } from 'path';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = dirname(__filename);
 
 function stripIllegalReturn(code) {
     return code.replace(/^\s*return\s+[^;]+;\s*$/gm, (match, offset, input) => {

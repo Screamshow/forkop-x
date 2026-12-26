@@ -1,3 +1,5 @@
+import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -24,8 +26,9 @@ class TailscaleLiteBuildPathTests(unittest.TestCase):
             bin_dir = work / 'bin'
             bin_dir.mkdir()
             executable(bin_dir / 'git', '''#!/bin/sh
+if [ "$1" = status ]; then printf '%s' "$MOCK_CHANGES"; exit 0; fi
 [ "$#" = 2 ] && [ "$1" = rev-parse ] && [ "$2" = HEAD ] || exit 1
-printf '%s\\n' 8f2c8d6a14419e95fb9d02d6bf6113893daef5c3
+printf '%s\\n' d2641f8fb86254fe12d145ff57e6846603ef0257
 ''')
             executable(source / 'tool/go', '''#!/bin/sh
 [ "$PWD" = "$FIXTURE_SOURCE" ] || exit 1
@@ -52,3 +55,15 @@ exit 1
             for arch in ('amd64', 'arm64'):
                 self.assertEqual((work / output / f'tailscale-lite-linux-{arch}').read_text(), f'linux/{arch}\n')
             self.assertFalse((source / output).exists())
+            meta = json.loads((work / output / 'lite.json').read_text())
+            self.assertEqual(meta['version'], '1.106.7')
+            for name, arch in [('aarch64', 'arm64'), ('x86_64', 'amd64')]:
+                data = f'linux/{arch}\n'.encode()
+                asset = meta['assets'][name]
+                self.assertEqual(asset['size'], len(data))
+                self.assertEqual(asset['sha256'], hashlib.sha256(data).hexdigest())
+                self.assertTrue(asset['url'].endswith('/1.106.7/tailscale-lite-linux-' + arch))
+            dirty = subprocess.run(['bash', str(ROOT / 'scripts/build-tailscale-lite.sh'), source.name, str(output)],
+                                   cwd=work, env={**env, 'MOCK_CHANGES': '?? extra.go'}, capture_output=True, text=True)
+            self.assertNotEqual(dirty.returncode, 0)
+            self.assertIn('clean Tailscale checkout', dirty.stderr)

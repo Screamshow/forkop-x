@@ -8,6 +8,13 @@ trap 'if [ -n "$server" ]; then kill "$server" 2>/dev/null || :; wait "$server" 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
 export FORKOP_LIB="$ROOT/forkop/files/usr/lib" FORKOP_BIN="$ROOT/forkop/files/usr/bin/forkop"
+# The asynchronous worker execs the CLI directly. Host-side OpenWrt
+# toolchains can provide ucode on PATH without installing /usr/bin/ucode.
+if [ ! -x /usr/bin/ucode ]; then
+    sed '1c#!/usr/bin/env ucode' "$FORKOP_BIN" > "$WORK/forkop"
+    chmod 700 "$WORK/forkop"
+    FORKOP_BIN="$WORK/forkop"
+fi
 export FORKOP_UCI_CONFIG_DIR="$WORK/uci" FORKOP_UCI_SAVE_DIR="$WORK/uci-save"
 export FORKOP_RUNTIME_STATE_DIR="$WORK/state" FORKOP_RELOAD_LOCK_DIR="$WORK/reload.lock"
 export FORKOP_SUBSCRIPTION_UPDATE_JOB_DIR="$WORK/jobs" FORKOP_STATE_UC="$WORK/state.uc"

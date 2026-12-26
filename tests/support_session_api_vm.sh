@@ -1,14 +1,16 @@
 #!/bin/sh
 set -eu
 LIB=${LIB:-/usr/lib/forkop/support}
-DAEMON=${DAEMON:-$(command -v tailscaled)}
 TEST_ROOT=$(mktemp -d /tmp/forkop-support-api.XXXXXX)
 trap 'rm -rf "$TEST_ROOT"' EXIT
-export LIB TEST_ROOT
+export LIB TEST_ROOT FORKOP_SUPPORT_LIB_DIR="$LIB"
 mkdir "$TEST_ROOT/session" "$TEST_ROOT/lite" "$TEST_ROOT/bin"
-touch "$TEST_ROOT/lite/.forkop-lite"
-ln -s "$DAEMON" "$TEST_ROOT/lite/tailscale"
-ln -s "$DAEMON" "$TEST_ROOT/lite/tailscaled"
+ln -s /bin/sh "$TEST_ROOT/bin/dropbear"
+printf 'forkop-tailscale-lite\n' > "$TEST_ROOT/lite/.forkop-lite"
+printf '#!/bin/sh\necho fixture\n' > "$TEST_ROOT/lite/tailscale.combined"
+chmod 755 "$TEST_ROOT/lite/tailscale.combined"
+ln -s tailscale.combined "$TEST_ROOT/lite/tailscale"
+ln -s tailscale.combined "$TEST_ROOT/lite/tailscaled"
 cat > "$TEST_ROOT/bin/ubus" <<'EOF'
 #!/bin/sh
 [ ! -e "$TEST_ROOT/unknown" ] || exit 1

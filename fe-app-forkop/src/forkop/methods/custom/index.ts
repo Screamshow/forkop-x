@@ -1,7 +1,11 @@
 import { getConfigSections } from './getConfigSections';
-import { getDashboardSections } from './getDashboardSections';
+import {
+  getDashboardSections,
+  invalidateDashboardRuntimeMetadata,
+} from './getDashboardSections';
 
 export const CustomForkopMethods = {
   getConfigSections,
   getDashboardSections,
+  invalidateDashboardRuntimeMetadata,
 };

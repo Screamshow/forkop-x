@@ -1,4 +1,5 @@
-// Requires isolated cache, runtime and FORKOP_UCI_STATE_FILE paths.
+// Use isolated cache, runtime, UCI config and save directories with libuci.
+// The flat state-file mock joins list entries with spaces, losing aliases.
 let fs = require('fs');
 let common = require('core.common');
 let selection = require('subscription.filter_selection');
@@ -35,10 +36,12 @@ eq(selection.reconcile(['Same'],[],[{name:'Same',key:'one'},{name:'Same',key:'tw
 
 let runtime = getenv('TMP_SUBSCRIPTION_FOLDER');
 let cache = getenv('FORKOP_PERSISTENT_SUBSCRIPTION_CACHE_DIR');
-if (!runtime || !cache || !getenv('FORKOP_UCI_CONFIG_DIR')) die('Isolated paths required\n');
+if (!runtime || !cache || !getenv('FORKOP_UCI_CONFIG_DIR') || !getenv('FORKOP_UCI_SAVE_DIR')) die('Isolated paths required\n');
+if (getenv('FORKOP_UCI_STATE_FILE') || getenv('UCI_STATE')) die('Unset FORKOP_UCI_STATE_FILE and UCI_STATE for the libuci list test\n');
 fs.mkdir(runtime,0700); fs.mkdir(cache,0700);
 fs.mkdir(getenv('FORKOP_UCI_CONFIG_DIR'),0700);
 fs.mkdir(getenv('FORKOP_UCI_SAVE_DIR'),0700);
+if (!uci.available()) die('The ucode uci module is required for list values\n');
 fs.writefile(getenv('FORKOP_UCI_CONFIG_DIR')+'/forkop','');
 let source = 'https://example.invalid/fixture';
 let node = {type:'vless',tag:visible.name,server:'192.0.2.15',server_port:443,uuid:'synthetic-user'};
@@ -58,7 +61,10 @@ function setup(values) {
         priority_group:[{'.name':'pg',section:'test'}],
         priority_level:[{'.name':'level',group:'pg',include_outbounds:values,exclude_outbounds:values}]
     });
-    uci.commit('forkop');
+    eq(uci.commit('forkop',true),true,'fixture commit');
+    eq(uci.reload('forkop'),true,'fixture reload');
+    for (let owner in ['group','level']) for(let side in ['include','exclude'])
+        eq(uci.get_all('forkop',owner)[side+'_outbounds'],values,owner+' '+side+' fixture list');
 }
 setup([hidden.name,visible.name]);
 let section = {'.name':'test'};

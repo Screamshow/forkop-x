@@ -1,19 +1,17 @@
 #!/bin/sh
 # Run on an integration VM; all packet tests stay in temporary namespaces.
 set -eu
+[ "${FORKOP_TEST_VM:-}" = 1 ] || exit 1
+ubus call system board | grep -qi VMware || exit 1
 ROOT_DIR=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 LIB=${FORKOP_LIB:-$ROOT_DIR/forkop/files/usr/lib}
+. "$ROOT_DIR/tests/helpers/test_netns.sh"
 WORK=$(mktemp -d)
+cleanup_test_files() { rm -rf "$WORK"; }
 NS=fastpath-$$
 PEER=fastpeer-$$
-cleanup() {
-    ip netns del "$NS" 2>/dev/null || true
-    ip netns del "$PEER" 2>/dev/null || true
-    rm -rf "$WORK"
-}
-trap cleanup EXIT HUP INT TERM
-ip netns add "$NS"
-ip netns add "$PEER"
+add_test_netns "$NS"
+add_test_netns "$PEER"
 ip -n "$NS" link set lo up
 ip -n "$PEER" link set lo up
 for pair in 'br-lan lan 192.0.2.1 192.0.2.2' 'wan uplink 192.0.2.5 192.0.2.6'; do

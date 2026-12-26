@@ -2,12 +2,14 @@
 set -eu
 # Run on an existing OpenWrt VMware test VM, with this checkout's library.
 G=${1:-/usr/lib/forkop/service/proxy_transport.uc}
+[ "${FORKOP_TEST_VM:-}" = 1 ] || exit 1
 ubus call system board | grep -qi VMware
+. "$(dirname "$0")/helpers/test_netns.sh"
 W=$(mktemp -d /tmp/forkop-proxy-ownership.XXXXXX)
+cleanup_test_files() { rm -rf "$W"; }
 N=fpo-own-$$
-job=
-trap 'if [ -n "$job" ]; then kill "$job" 2>/dev/null || true; wait "$job" 2>/dev/null || true; fi; ip netns del "$N" 2>/dev/null || true; rm -rf "$W"' EXIT
-ip netns add "$N"
+add_test_netns "$N"
+owner_identity=$(netns_identity "/var/run/netns/$N")
 ROOT="$W/ownership"
 mkdir -p "$ROOT/zapret/common" "$ROOT/zapret/nfq" "$ROOT/zapret-manager-luci/state/transport-ownership"
 cat > "$ROOT/zapret/common/nft.sh" <<'EOF'
@@ -58,7 +60,7 @@ guard release "$$"
 guard release "$$"
 if hold_present; then echo 'Release did not clear the hold' >&2; exit 1; fi
 
-sleep 60 &
+ip netns exec "$N" sleep 60 &
 job=$!
 guard hold "$job"
 if guard hold "$$"; then echo 'Concurrent owner stole the hold' >&2; exit 1; fi
@@ -70,9 +72,8 @@ ip netns exec "$N" nft -f - <<'EOF'
 flush chain inet zapret postrouting
 add rule inet zapret postrouting tcp dport 443 queue num 200 bypass
 EOF
-kill "$job"
+signal_test_pid "$job" TERM "$owner_identity"
 wait "$job" || true
-job=
 if guard recover; then echo 'Unprotected live queue permitted recovery' >&2; exit 1; fi
 hold_present
 mv "$W/receipt" "$receipt"
@@ -85,16 +86,15 @@ echo CANCELLED_UPGRADE_RECOVERED_AFTER_LIVE_QUEUE_REPAIR
 
 # A cancelled package replacement may leave its new helper installed while
 # no runtime chain exists yet. The future producer still needs verification.
-sleep 60 &
+ip netns exec "$N" sleep 60 &
 job=$!
 guard hold "$job"
 ip netns exec "$N" nft delete table inet zapret
 mv "$receipt" "$W/receipt"
 cp "$W/original-helper" "$ROOT/zapret/common/nft.sh"
 if guard release "$job"; then echo 'Unverified producer permitted release' >&2; exit 1; fi
-kill "$job"
+signal_test_pid "$job" TERM "$owner_identity"
 wait "$job" || true
-job=
 if guard recover; then echo 'Absent live table concealed an unverified producer' >&2; exit 1; fi
 hold_present
 # Retry takeover must retain the original producer baseline.

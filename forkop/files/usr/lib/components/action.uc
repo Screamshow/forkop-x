@@ -1014,6 +1014,20 @@ function wait_for_forkop_restore(wait_for_explicit_start) {
     return false;
 }
 
+function start_rollback_service() {
+    // The failed candidate is stopped and the old package and UCI are back.
+    // procd may return before the new worker clears the candidate's marker.
+    if (!file_exists(SERVICE_INIT))
+        return false;
+    remove_file(START_FAILURE_FILE);
+    if (file_exists(START_FAILURE_FILE))
+        return false;
+    // A transient init error can schedule a retry. Only a fresh terminal
+    // marker or the readiness deadline means that recovery failed.
+    command_success_from_args([ SERVICE_INIT, "start" ]);
+    return wait_for_forkop_restore(true);
+}
+
 function capture_forkop_running_state() {
     // Readiness can fail temporarily (API timeout, respawn, young process).
     // Preserve an active managed lifecycle, rather than interpreting that as
@@ -1156,20 +1170,27 @@ function installed_xrust_build(legacy) {
 }
 
 function resolve_xrust_release(version, revision) {
-    let package_name = constants.XRUST_PACKAGE;
     if (FORKOP_MIRROR_BASE_URL == "") return null;
     version = as_string(version);
     if (match(version, /^[0-9]+[.][0-9]+[.][0-9]+$/) == null)
         return null;
     let base = FORKOP_MIRROR_BASE_URL + constants.XRUST_RELEASE_PATH + "/";
     let catalog = parse_json_object(http_get(base + "releases/" + version + "/manifest.json"));
-    if (catalog.schema != 1 || catalog.name != package_name || catalog.version != version ||
+    let package_name = catalog.name;
+    if (catalog.schema != 1 || index(constants.XRUST_PACKAGES, package_name) < 0 || catalog.version != version ||
         type(catalog.package_revision) != "int" || catalog.package_revision <= 0 ||
+        (revision != null && catalog.package_revision !== revision) ||
         type(catalog.assets) != "array")
         return null;
-    if (constants.FORKOP_LITE && (catalog.apk_signed !== true || catalog.minimum_forkop_major !== 3 ||
-        (revision != null && catalog.package_revision !== revision)))
+    if (constants.FORKOP_LITE && (catalog.apk_signed !== true || catalog.minimum_forkop_major !== 3))
         return null;
+    if (!constants.FORKOP_LITE) {
+        if (package_name == "xrust" && catalog.minimum_forkop_major !== 3)
+            return null;
+        for (let asset in catalog.assets)
+            if (asset.package !== package_name || (asset.file != null && asset.file !== asset.name))
+                return null;
+    }
     let arch = read_openwrt_release_value("DISTRIB_ARCH");
     let format = is_apk() ? "apk" : "ipk";
     for (let asset in catalog.assets || []) {
@@ -1305,18 +1326,32 @@ function forkop_release_version(package_version) {
     return as_string(package_version);
 }
 
+// A query failure or two installed providers is not an absent core.
+function read_xrust_package(reader_path) {
+    let installed = null;
+    for (let name in constants.XRUST_PACKAGES) {
+        let pkg = read_installed_package_version(name, reader_path);
+        if (pkg.state == "missing")
+            continue;
+        if (pkg.state != "found" || installed != null)
+            return null;
+        installed = { name, version: pkg.version };
+    }
+    return installed;
+}
+
 function check_forkop_xrust_requirement(latest_version) {
-    let installed = installed_package_version(constants.XRUST_PACKAGE);
+    let installed = read_xrust_package();
     // The package database alone does not detect a manually replaced binary.
     let build = installed_xrust_build();
-    if (build == "" || match(installed, /^[0-9]+[.][0-9]+[.][0-9]+-r?[1-9][0-9]*$/) == null ||
-        replace(installed, /-r?[0-9]+$/, "") != build)
+    if (installed == null || build == "" || match(installed.version, /^[0-9]+[.][0-9]+[.][0-9]+-r?[1-9][0-9]*$/) == null ||
+        replace(installed.version, /-r?[0-9]+$/, "") != build)
         action_fail("forkop", "install", "The installed Xrust package and binary must match before updating Forkop.",
             FORKOP_VERSION, latest_version);
     return installed;
 }
 
-function stage_forkop_xrust(release, current_version, latest_version) {
+function stage_forkop_xrust(release, current, latest_version) {
     let require_native = forkop_release_requires_xrust(latest_version);
     let pin = require_native ? release.xrust_version : LEGACY_XRUST_RELEASE;
     if (!valid_xrust_pin(pin))
@@ -1329,14 +1364,22 @@ function stage_forkop_xrust(release, current_version, latest_version) {
     if (pinned_release.native_xrust !== require_native)
         action_fail("forkop", "install", "The selected Xrust package is incompatible with Forkop " + latest_version,
             FORKOP_VERSION, latest_version);
-    if (pinned_release.version == current_version)
+    if (pinned_release.version == current.version && pinned_release.package == current.name)
         return null;
 
+    // Each version has a single immutable manifest. A rename must leave the
+    // installed version's exact archive available for offline recovery.
+    let previous = resolve_xrust_release(replace(current.version, /-r?[0-9]+$/, ""));
+    if (previous == null || previous.package !== current.name || previous.version !== current.version)
+        action_fail("forkop", "install", "Cannot resolve the exact Xrust package for rollback",
+            FORKOP_VERSION, latest_version);
     let target = stage_xrust_package(pinned_release, pinned_release.version);
-    let rollback = stage_xrust_package(resolve_xrust_release(replace(current_version, /-r?[0-9]+$/, "")), current_version);
-    if (target == null || rollback == null || rollback.version != current_version)
+    let rollback = stage_xrust_package(previous, current.version);
+    if (target == null || rollback == null || rollback.version != current.version)
         action_fail("forkop", "install", "Cannot stage the exact Xrust packages for update and rollback",
             FORKOP_VERSION, latest_version);
+    if (pinned_release.package != current.name)
+        rollback.replacement = target;
     return { target, rollback, pin, legacy: !require_native };
 }
 
@@ -1494,8 +1537,49 @@ function remove_new_forkop_ui_package(staged, name) {
     return false;
 }
 
+function xrust_matches_package(expected) {
+    let active = read_xrust_package(forkop_package_version_reader);
+    return active != null && active.name == expected.name && active.version == expected.version;
+}
+
+// apk del may purge orphaned dependencies as well. Accept only the known
+// single-package transaction, both before stopping and just before removal.
+function remove_xrust_package(expected, simulate) {
+    if (!xrust_matches_package(expected))
+        return false;
+    let args = is_apk() ? [ "apk", "del", "--no-network" ] : [ "opkg", "remove" ];
+    let check = [ ...args, is_apk() ? "--simulate" : "--noaction", expected.name ];
+    if (!run_logged("Checking removal of " + expected.name, command_from_args(check) + " </dev/null"))
+        return false;
+    let removal = is_apk() ? "(1/1) Purging " + expected.name + " (" + expected.version + ")" :
+        "Removing package " + expected.name + " from root...";
+    let found = false;
+    for (let line in split(last_logged_output, "\n")) {
+        line = trim(line);
+        if (line == "" || (is_apk() && index(line, "OK: ") == 0))
+            continue;
+        if (line != removal || found)
+            return false;
+        found = true;
+    }
+    if (!found || simulate)
+        return found;
+    push(args, expected.name);
+    return run_logged("Removing " + expected.name, command_from_args(args) + " </dev/null") &&
+        read_installed_package_version(expected.name, forkop_package_version_reader).state == "missing";
+}
+
 function restore_forkop_packages(staged) {
     let restored = true;
+    for (let archive in staged) {
+        if (archive.replacement == null)
+            continue;
+        let replacement = read_installed_package_version(archive.replacement.name, forkop_package_version_reader);
+        if (replacement.state != "missing" && !remove_xrust_package(archive.replacement, false)) {
+            updates_log("Cannot safely remove the replacement Xrust package", "error");
+            return false;
+        }
+    }
     for (let name in [ constants.FORKOP_I18N_PACKAGE, constants.FORKOP_LUCI_PACKAGE ])
         if (!remove_new_forkop_ui_package(staged, name))
             restored = false;
@@ -1533,9 +1617,9 @@ function restore_forkop_packages(staged) {
     if (!restored)
         return false;
     for (let archive in staged) {
-        if (archive.name != constants.XRUST_PACKAGE)
+        if (archive.name != constants.XRUST_PACKAGE && archive.name != "xrust")
             continue;
-        if (installed_xrust_build() != replace(archive.version, /-r?[0-9]+$/, "")) {
+        if (!xrust_matches_package(archive) || installed_xrust_build() != replace(archive.version, /-r?[0-9]+$/, "")) {
             updates_log("Cannot restore the previous Xrust binary", "error");
             return false;
         }
@@ -1548,13 +1632,9 @@ function restore_forkop_packages(staged) {
         updates_log("Cannot restore Forkop enabled state", "error");
         return false;
     }
-    if (forkop_was_running && !wait_for_forkop_restore()) {
-        if (file_exists(SERVICE_INIT))
-            command_success_from_args([ SERVICE_INIT, "start" ]);
-        if (!wait_for_forkop_restore(true)) {
-            updates_log("Forkop did not become ready after package rollback", "error");
-            restored = false;
-        }
+    if (forkop_was_running && !wait_for_forkop_restore() && !start_rollback_service()) {
+        updates_log("Forkop did not become ready after package rollback", "error");
+        restored = false;
     }
     return restored;
 }
@@ -1617,7 +1697,7 @@ function save_forkop_configuration_backup(config_dir, backup_dir) {
 // Packages the release files would newly pull from the feeds: dependencies
 // that are new to this release (flock in 2.4.1, for example). A dry run lists
 // them, nested ones included, without changing anything. Unlike legacy
-// migration, this updater does not remove conflicting packages later.
+// migration, this updater only removes the old core in a separate checked step.
 function release_dependencies_to_preinstall(files) {
     let args = is_apk() ? [ "apk", "add", "--simulate", "--allow-untrusted" ] :
         [ "opkg", "install", "--noaction", "--force-overwrite", "--force-downgrade" ];
@@ -1631,7 +1711,11 @@ function release_dependencies_to_preinstall(files) {
     let seen = {};
     let staged = [ constants.FORKOP_PACKAGE, constants.FORKOP_LUCI_PACKAGE,
         constants.FORKOP_I18N_PACKAGE, constants.XRUST_PACKAGE ];
+    if (!constants.FORKOP_LITE)
+        push(staged, "xrust");
     for (let line in split(last_logged_output, "\n")) {
+        if (match(line, /(^|[ \t])(Removing|Purging)[ \t]/))
+            return null;
         // apk: "(1/2) Installing flock (2.40-r1)"; opkg: "Installing flock (2.40-1) to root..."
         if (!match(line, /(^|[ \t])Installing([ \t]|$)/))
             continue;
@@ -1718,15 +1802,19 @@ function prepare_forkop_runtime_for_package_upgrade(latest_version) {
     }
 }
 
-function begin_forkop_upgrade_recovery(staged, core_version) {
+function begin_forkop_upgrade_recovery(staged, core_version, replacement) {
     let plan = tmp_dir + "/recovery-packages.tsv";
     let rows = map(staged, item => join("\t", [ item.name, item.version, item.path ]));
+    let args = [ UPGRADE_RECOVERY_SCRIPT, "prepare", is_apk() ? "apk" : "opkg",
+        forkop_was_enabled ? "1" : "0", core_version,
+        forkop_configuration_backup, forkop_package_init, plan, "native",
+        forkop_was_running ? "1" : "0" ];
+    if (replacement != null) {
+        push(args, replacement.name);
+        push(args, replacement.version);
+    }
     upgrade_recovery_owned = write_file(plan, join("\n", rows) + "\n") &&
-        run_logged("Preserving the exact rollback set across reboot", command_from_args([
-            UPGRADE_RECOVERY_SCRIPT, "prepare", is_apk() ? "apk" : "opkg",
-            forkop_was_enabled ? "1" : "0", core_version,
-            forkop_configuration_backup, forkop_package_init, plan
-        ]));
+        run_logged("Preserving the exact rollback set across reboot", command_from_args(args));
     return upgrade_recovery_owned;
 }
 
@@ -1742,10 +1830,9 @@ function install_forkop(requested_version) {
     if (fs.lstat(UPGRADE_RECOVERY_HOOK) != null)
         action_fail("forkop", "install", "An interrupted update has recovery packages ready for the next boot.",
             FORKOP_VERSION, latest_version);
-    let current_xrust = check_forkop_xrust_requirement(latest_version);
-
     if (requested_version == "") write_forkop_latest_version_cache(latest_version, now_seconds());
     init_tmp_dir() || action_fail("forkop", "install", "Failed to create temporary directory", FORKOP_VERSION, latest_version);
+    let current_xrust = check_forkop_xrust_requirement(latest_version);
     let package_init = forkop_package_init_adapter();
     if (package_init == "")
         action_fail("forkop", "install", "Failed to prepare package lifecycle adapter", FORKOP_VERSION, latest_version);
@@ -1803,6 +1890,9 @@ function install_forkop(requested_version) {
     let dependencies = release_dependencies_to_preinstall(dependency_files);
     if (dependencies == null)
         action_fail("forkop", "install", "Cannot determine new Forkop dependencies from package simulation", FORKOP_VERSION, latest_version);
+    let rename_core = xrust != null && xrust.target.name != current_xrust.name;
+    if (rename_core && !remove_xrust_package(current_xrust, true))
+        action_fail("forkop", "install", "Cannot safely replace the installed Xrust package", FORKOP_VERSION, latest_version);
     let dependency_kib = release_dependency_kib(dependencies);
     if (dependency_kib == null)
         action_fail("forkop", "install", "Cannot determine installed size of new Forkop dependencies", FORKOP_VERSION, latest_version);
@@ -1811,8 +1901,8 @@ function install_forkop(requested_version) {
         action_fail("forkop", "install", preflight_error, FORKOP_VERSION, latest_version);
     if (!preinstall_release_dependencies(dependencies))
         action_fail("forkop", "install", "Failed to install new dependencies of the Forkop release", FORKOP_VERSION, latest_version);
-    if (is_apk() && !run_logged("Checking offline installation of the Forkop release",
-        pkg_install_files_command(dependency_files, true)))
+    if (is_apk() && (!run_logged("Checking offline installation of the Forkop release",
+        pkg_install_files_command(dependency_files, true)) || match(last_logged_output, /(^|[ \t])(Removing|Purging)[ \t]/)))
         action_fail("forkop", "install", "Forkop release packages cannot be installed offline; check the component log",
             FORKOP_VERSION, latest_version);
 
@@ -1831,17 +1921,19 @@ function install_forkop(requested_version) {
     if (preflight_error != "")
         action_fail("forkop", "install", preflight_error, FORKOP_VERSION, latest_version);
     if (!write_file(tmp_dir + "/.forkop-recovery", "transition\n") ||
-        !begin_forkop_upgrade_recovery(rollback_packages, current_xrust))
+        !begin_forkop_upgrade_recovery(rollback_packages, current_xrust.version,
+            rename_core ? xrust.target : null))
         action_fail("forkop", "install", "Cannot protect packages needed for rollback after reboot", FORKOP_VERSION, latest_version);
     prepare_forkop_runtime_for_package_upgrade(latest_version);
 
     if (xrust != null) {
+        if (rename_core && !remove_xrust_package(current_xrust, false))
+            fail_forkop_package_install(rollback_packages, "Failed to remove the previous Xrust package", latest_version);
         if (!run_logged("Installing pinned Xrust " + xrust.target.version, pkg_restore_file_command(xrust.target.path)))
             fail_forkop_package_install(rollback_packages, "Failed to install pinned Xrust", latest_version);
-        let mismatch = forkop_installed_version_mismatch(xrust.target.version, [ constants.XRUST_PACKAGE ], forkop_package_version_reader);
-        if (mismatch != "" || installed_xrust_build(xrust.legacy) != xrust.pin)
+        if (!xrust_matches_package(xrust.target) || installed_xrust_build(xrust.legacy) != xrust.pin)
             fail_forkop_package_install(rollback_packages,
-                mismatch || "Installed Xrust does not match the Forkop release", latest_version);
+                "Installed Xrust does not match the Forkop release", latest_version);
     }
 
     // Dependencies were prepared and checked above, while Forkop could still
@@ -1866,6 +1958,10 @@ function install_forkop(requested_version) {
     let version_mismatch = forkop_installed_version_mismatch(expected_package_version, installed_names, forkop_package_version_reader);
     if (version_mismatch != "")
         fail_forkop_package_install(rollback_packages, version_mismatch, latest_version);
+    let expected_core = xrust != null ? xrust.target : current_xrust;
+    if (!xrust_matches_package(expected_core) ||
+        installed_xrust_build(xrust != null && xrust.legacy) != replace(expected_core.version, /-r?[0-9]+$/, ""))
+        fail_forkop_package_install(rollback_packages, "Unexpected Xrust package after upgrade", latest_version);
 
     remove_file("/var/luci-indexcache");
     command_success("rm -f /var/luci-indexcache* /tmp/luci-indexcache* 2>/dev/null");

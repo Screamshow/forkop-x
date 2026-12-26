@@ -22,23 +22,30 @@ fs.writefile(fixture, sprintf("%J", {
     section: [{ ".name": "probe", ".type": "section", enabled: "1", action: "connection",
         outbound_jsons: [ '{"type":"direct"}' ] }]
 }));
-let versions = ["1.14.2", "1.14.2-tiny", "1.14.2-x-1.0.4", "1.14.2-rust-x.0.0.8", "1.14.2-extended-2.7.2"];
-let expected = [base, base, base + ".forkop-x", base + ".forkop-rust-x", base + ".forkop-extended"];
-fs.writefile(base, "legacy upstream cache");
-for (let i = 0; i < length(versions); i++) {
+// Native Xrust always uses the same store as the legacy Rust X backend.
+// Stores from other core families must remain untouched.
+let expected = base + ".forkop-rust-x";
+let stores = [
+    { path: base, content: "legacy upstream cache" },
+    { path: base + ".forkop-x", content: "legacy Sing-Box X cache" },
+    { path: base + ".forkop-extended", content: "legacy Extended cache" },
+    { path: expected, content: "legacy Rust X mapping" }
+];
+for (let store in stores)
+    fs.writefile(store.path, store.content);
+expect(identity.path(base) == expected, "native Xrust keeps the historical cache suffix");
+
+for (let version in ["0.0.44", "0.0.73", "0.0.44"]) {
     let output = work + "/config.json";
     let args = ["ucode", "-L", lib, lib + "/xrust/generator.uc", "generate-config-fixture",
-        fixture, output, "127.0.0.1", "0", "1", "", versions[i]];
+        fixture, output, "127.0.0.1", "0", "1", "", version];
     let command = [];
     for (let arg in args) push(command, quote(arg));
-    expect(system(join(" ", command)) == 0, "generate " + versions[i]);
+    expect(system(join(" ", command)) == 0, "generate " + version);
     let cache = json(fs.readfile(output)).experimental.cache_file;
-    expect(cache.path == expected[i] && cache.store_fakeip, "generated cache identity " + versions[i]);
+    expect(cache.path == expected && cache.enabled && cache.store_fakeip,
+        "generated cache identity " + version);
+    for (let store in stores)
+        expect(fs.readfile(store.path) == store.content, "generator modified cache file " + store.path);
 }
-let x = identity.path(base, versions[2]);
-fs.writefile(x, "X cache mapping");
-fs.writefile(identity.path(base, versions[3]), "Rust cache mapping");
-expect(fs.readfile(identity.path(base, "1.14.2-x-1.0.5")) == "X cache mapping", "update and rollback preserve X store");
-expect(fs.readfile(base) == "legacy upstream cache", "legacy file preserved");
-expect(identity.path(base, "1.14.2-extended-2.7.2") == identity.path(base, "1.14.2-extended-2.7.2-compressed"), "packing does not change cache identity");
-print("PASS: generated cache paths, custom path, family isolation, update/rollback preservation\n");
+print("PASS: native Xrust custom cache path, family isolation and update/rollback compatibility\n");

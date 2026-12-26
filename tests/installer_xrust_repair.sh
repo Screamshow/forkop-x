@@ -15,7 +15,14 @@ cat > "$FORKOP_INSTALLER_INIT" <<'SH'
 SH
 chmod 700 "$FORKOP_INSTALLER_INIT"
 
-pkg_is_installed() { [ "$1" = forkop ]; }
+INSTALLED_CORE_PACKAGE=""
+pkg_is_installed() {
+    case "$1" in
+        forkop) return 0 ;;
+        rust-x|xrust) [ "$INSTALLED_CORE_PACKAGE" = "$1" ] ;;
+        *) return 1 ;;
+    esac
+}
 installed_forkop_package_version() { printf '%s\n' "$INSTALLED_FORKOP"; }
 pinned_xrust_installed_version() { printf '%s\n' "$INSTALLED_XRUST"; }
 pinned_xrust_binary_matches() { [ "$BINARY_BUILD" = "$FORKOP_XRUST_VERSION" ]; }
@@ -27,10 +34,10 @@ http_get() {
         "$MIRROR_BASE_URL/forkop/updates/canary/releases/3.0.3-canary.1/release.json")
             printf '%s\n' '{"tag_name":"3.0.3-canary.1","xrust_version":"0.0.45"}' ;;
         "$MIRROR_BASE_URL/forkop/rust-x/releases/0.0.45/manifest.json")
-            printf '{"schema":1,"name":"rust-x","version":"0.0.45","minimum_forkop_major":3,"package_revision":1,"assets":['
-            name="rust-x_0.0.45-$revision"'_x86_64.'"$format_fixture"
-            printf '{"package":"rust-x","version":"0.0.45-%s","architecture":"x86_64","format":"%s","name":"%s","url":"%s/%s","size":1,"installed_size":1,"sha256":"%064d"}]}\n' \
-                "$revision" "$format_fixture" "$name" "${1%/*}" "$name" 0 ;;
+            printf '{"schema":1,"name":"%s","version":"0.0.45","minimum_forkop_major":3,"package_revision":1,"assets":[' "$INSTALLED_CORE_PACKAGE"
+            name="${INSTALLED_CORE_PACKAGE}_0.0.45-$revision"'_x86_64.'"$format_fixture"
+            printf '{"package":"%s","version":"0.0.45-%s","architecture":"x86_64","format":"%s","name":"%s","url":"%s/%s","size":1,"installed_size":1,"sha256":"%064d"}]}\n' \
+                "$INSTALLED_CORE_PACKAGE" "$revision" "$format_fixture" "$name" "${1%/*}" "$name" 0 ;;
         *) return 1 ;;
     esac
 }
@@ -38,17 +45,24 @@ http_get() {
 for PKG_IS_APK in 0 1; do
     revision=1 format_fixture=ipk INSTALLED_FORKOP=3.0.3
     [ "$PKG_IS_APK" -eq 0 ] || { revision=r1 format_fixture=apk INSTALLED_FORKOP=3.0.3_rc1; }
-    INSTALLED_XRUST="0.0.45-$revision" BINARY_BUILD=0.0.45
-    if forkop_needs_xrust_repair; then exit 1; fi
-    INSTALLED_XRUST="0.0.45-${revision%1}2"
-    forkop_needs_xrust_repair
-    INSTALLED_XRUST="0.0.46-$revision" BINARY_BUILD=0.0.46
-    forkop_needs_xrust_repair
-    if RUNNING=1 forkop_needs_xrust_repair; then exit 1; fi
-    INSTALLED_XRUST="0.0.45-$revision" BINARY_BUILD=''
-    forkop_needs_xrust_repair
-    INSTALLED_XRUST='' BINARY_BUILD=''
-    forkop_needs_xrust_repair
+    INSTALLED_CORE_PACKAGE=""
+    INSTALLED_XRUST="" BINARY_BUILD=""
+    if ! forkop_needs_xrust_repair; then
+        echo 'A missing core on Forkop 3 did not select repair' >&2; exit 1
+    fi
+    for INSTALLED_CORE_PACKAGE in xrust rust-x; do
+        INSTALLED_XRUST="0.0.45-$revision" BINARY_BUILD=0.0.45
+        if forkop_needs_xrust_repair; then exit 1; fi
+        INSTALLED_XRUST="0.0.45-${revision%1}2"
+        forkop_needs_xrust_repair
+        INSTALLED_XRUST="0.0.46-$revision" BINARY_BUILD=0.0.46
+        forkop_needs_xrust_repair
+        if RUNNING=1 forkop_needs_xrust_repair; then exit 1; fi
+        INSTALLED_XRUST="0.0.45-$revision" BINARY_BUILD=''
+        forkop_needs_xrust_repair
+        INSTALLED_XRUST='' BINARY_BUILD=''
+        forkop_needs_xrust_repair
+    done
 done
 
 lock="$work/runtime/component-action.lock"

@@ -132,6 +132,13 @@ printf '%s\n' "$*" >>"$LOGGER_LOG"
 exit 0
 EOF_LOGGER
 chmod +x "$WORK_DIR/bin/nft" "$WORK_DIR/bin/ip" "$WORK_DIR/bin/ubus" "$WORK_DIR/bin/logger"
+# lifecycle launches nft/apply.uc by its library path, including on hosts
+# where ip-full is installed outside PATH.
+. "$(dirname "${BASH_SOURCE[0]}")/helpers/mock_routing_ip.sh"
+mock_routing_ip "$FORKOP_LIB/nft/apply.uc" "$WORK_DIR"
+cp -RL "$FORKOP_LIB" "$WORK_DIR/lib"
+FORKOP_LIB="$WORK_DIR/lib"
+cp "$NFT_UC" "$FORKOP_LIB/nft/apply.uc"
 
 export RULES_FILE="$WORK_DIR/rules" IP_STATE_DIR="$WORK_DIR/ip-state"
 cat >"$RULES_FILE" <<'EOF_RULES'

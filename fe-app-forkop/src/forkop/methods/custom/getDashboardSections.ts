@@ -209,6 +209,22 @@ function canFetchClashApiDirectly() {
   return canUseDirectClashApi() && typeof fetch === 'function';
 }
 
+function hasClashProxyMap(data: unknown): data is ClashAPI.Proxies {
+  const proxies = (data as Partial<ClashAPI.Proxies> | null)?.proxies;
+  return Boolean(
+    proxies &&
+    typeof proxies === 'object' &&
+    !Array.isArray(proxies) &&
+    Object.values(proxies).every(
+      (proxy) =>
+        typeof proxy?.type === 'string' &&
+        (proxy.all == null ||
+          (Array.isArray(proxy.all) &&
+            proxy.all.every((tag) => typeof tag === 'string'))),
+    ),
+  );
+}
+
 async function getClashApiProxies(): Promise<
   Forkop.MethodResponse<ClashAPI.Proxies>
 > {
@@ -225,10 +241,8 @@ async function getClashApiProxies(): Promise<
       });
 
       if (response.ok) {
-        return {
-          success: true,
-          data: (await response.json()) as ClashAPI.Proxies,
-        };
+        const data: unknown = await response.json();
+        if (hasClashProxyMap(data)) return { success: true, data };
       }
     } catch (_error) {
       // Fall back to rpcd below for controllers unavailable from the browser.
@@ -924,10 +938,14 @@ function sameRuntimeConfig(
   );
 }
 
+export function invalidateDashboardRuntimeMetadata() {
+  cachedRuntimeMetadata = undefined;
+}
+
 async function readRuntimeMetadata(): Promise<XrustRuntimeMetadata> {
   const reference = getCachedRuntimeUiState()?.runtime_config;
   if (!reference) {
-    cachedRuntimeMetadata = undefined;
+    invalidateDashboardRuntimeMetadata();
     return EMPTY_RUNTIME_METADATA;
   }
 
@@ -943,8 +961,10 @@ async function readRuntimeMetadata(): Promise<XrustRuntimeMetadata> {
     cachedRuntimeMetadata = { reference, result };
   }
 
-  const metadata = await cachedRuntimeMetadata.result;
-  return sameRuntimeConfig(getCachedRuntimeUiState()?.runtime_config, reference)
+  const entry = cachedRuntimeMetadata;
+  const metadata = await entry.result;
+  return cachedRuntimeMetadata === entry &&
+    sameRuntimeConfig(getCachedRuntimeUiState()?.runtime_config, reference)
     ? metadata
     : EMPTY_RUNTIME_METADATA;
 }

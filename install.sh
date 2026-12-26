@@ -3,7 +3,6 @@
 
 MIRROR_BASE_URL="${FORKOP_MIRROR_BASE_URL:-https://mirror.51343.ru}"
 
-APK_WORLD_FILE="${FORKOP_APK_WORLD_FILE:-/etc/apk/world}"
 OPKG_DISTFEEDS_FILE="${FORKOP_OPKG_DISTFEEDS_FILE:-/etc/opkg/distfeeds.conf}"
 APK_REPOSITORIES_FILE="${FORKOP_APK_REPOSITORIES_FILE:-/etc/apk/repositories}"
 APK_DISTFEEDS_FILE="${FORKOP_APK_DISTFEEDS_FILE:-/etc/apk/repositories.d/distfeeds.list}"
@@ -62,6 +61,7 @@ FORKOP_I18N_PACKAGE=luci-i18n-forkop-ru
 FORKOP_CORE_PACKAGE=rust-x
 FORKOP_RELEASE_PATH=/forkop/updates
 FORKOP_CORE_PATH=/forkop/rust-x
+INSTALLED_XRUST_PACKAGE=""
 LEGACY_BRAND="$(printf '\160\157\144\153\157\160')"
 LEGACY_BACKEND_PACKAGE="${LEGACY_BRAND}-plus"
 LEGACY_CONFIG_PACKAGE_ALT="${LEGACY_BRAND}_plus"
@@ -1720,11 +1720,21 @@ function asset_matches(name, kind, ext, version) {
     return false;
 }
 
-// Mirror catalog of a core package (rust-x or sing-box-x) -> download plan.
-function core_package_plan(name, arch, format, base, version, revision) {
-    if (name != "rust-x" && name != "sing-box-x" && name != "rust-x-lite")
+function core_package_name(edition) {
+    let catalog = read_stdin_json();
+    let name = as_string(catalog?.name);
+    let supported = edition == "lite" ? name == "rust-x-lite" : (name == "rust-x" || name == "xrust");
+    if (catalog?.schema != 1 || !supported)
         exit(1);
-    let path = name == "rust-x-lite" ? "/forkop/lite/rust-x" : "/forkop/" + name;
+    print(name, "\n");
+}
+
+// Mirror catalog of a core package (rust-x/xrust, sing-box-x or rust-x-lite) -> download plan.
+function core_package_plan(name, arch, format, base, version, revision) {
+    if (name != "rust-x" && name != "xrust" && name != "sing-box-x" && name != "rust-x-lite")
+        exit(1);
+    let path = name == "rust-x-lite" ? "/forkop/lite/rust-x" :
+        (name == "rust-x" || name == "xrust" ? "/forkop/rust-x" : "/forkop/" + name);
     let catalog = read_stdin_json();
     if (catalog?.schema != 1 || catalog?.name != name ||
         match(as_string(catalog.version), /^[0-9]+[.][0-9]+[.][0-9]+$/) == null ||
@@ -1732,10 +1742,19 @@ function core_package_plan(name, arch, format, base, version, revision) {
         exit(1);
     if (version != null && version != "" && catalog.minimum_forkop_major !== 3)
         exit(1);
+    if (name == "rust-x" || name == "xrust") {
+        if (type(catalog.package_revision) != "int" || catalog.package_revision <= 0 ||
+            type(catalog.assets) != "array" || (name == "xrust" && catalog.minimum_forkop_major !== 3))
+            exit(1);
+    }
     if (name == "rust-x-lite" && (catalog.apk_signed !== true || catalog.minimum_forkop_major !== 3 ||
         type(catalog.package_revision) != "int" || catalog.package_revision <= 0 ||
         (as_string(revision) != "" && as_string(catalog.package_revision) != as_string(revision))))
         exit(1);
+    if (name == "rust-x" || name == "xrust")
+        for (let asset in catalog.assets || [])
+            if (asset.package !== name || (asset.file != null && asset.file !== asset.name))
+                exit(1);
     for (let asset in catalog.assets || []) {
         let compatible = asset.architecture == arch || (format == "apk" &&
             (arch == "aarch64" || (name != "rust-x-lite" && arch == "aarch64_cortex-a73")) &&
@@ -1889,6 +1908,8 @@ else if (mode == "managed-upgrade-sing-box-marker")
     managed_upgrade_sing_box_marker(ARGV[1]);
 else if (mode == "core-package-plan")
     core_package_plan(ARGV[1], ARGV[2], ARGV[3], ARGV[4], ARGV[5], ARGV[6]);
+else if (mode == "core-package-name")
+    core_package_name(ARGV[1]);
 else if (mode == "xrust-update-unsupported") {
     let result = read_stdin_json();
     exit(result?.success === false && result.kind == "component" &&
@@ -2878,12 +2899,32 @@ sing_box_is_present() {
         pkg_is_installed "sing-box-tiny" ||
         pkg_is_installed "sing-box-extended" ||
         pkg_is_installed "sing-box-x" ||
-        pkg_is_installed "rust-x"
+        pkg_is_installed "rust-x" ||
+        pkg_is_installed "xrust"
+}
+
+detect_installed_xrust_package() {
+    local has_rust_x=0 has_xrust=0
+    pkg_is_installed rust-x && has_rust_x=1
+    pkg_is_installed xrust && has_xrust=1
+    if [ "$has_rust_x" -eq 1 ] && [ "$has_xrust" -eq 1 ]; then
+        fail "Both rust-x and xrust are installed; refusing an ambiguous Xrust installation"
+        return 1
+    fi
+    INSTALLED_XRUST_PACKAGE=""
+    if [ "$has_rust_x" -eq 1 ]; then
+        INSTALLED_XRUST_PACKAGE=rust-x
+    elif [ "$has_xrust" -eq 1 ]; then
+        INSTALLED_XRUST_PACKAGE=xrust
+    fi
+    return 0
 }
 
 select_sing_box_installation() {
     UPDATE_EXISTING_XRUST=0
-    if pkg_is_installed "rust-x"; then
+    detect_installed_xrust_package || return 1
+    if [ -n "$INSTALLED_XRUST_PACKAGE" ]; then
+        FORKOP_CORE_PACKAGE="$INSTALLED_XRUST_PACKAGE"
         UPDATE_EXISTING_XRUST=1
     fi
     # Any installed core is kept. This includes a sing-box-extended binary
@@ -3057,6 +3098,10 @@ upgrade_forkop_with_pinned_xrust() {
 }
 
 prepare_legacy_upgrade_recovery() (
+    detect_installed_xrust_package || return 1
+    [ -n "$INSTALLED_XRUST_PACKAGE" ] || fail "Cannot identify the installed Xrust package for rollback"
+    legacy_core_package="$INSTALLED_XRUST_PACKAGE"
+    FORKOP_CORE_PACKAGE="$legacy_core_package"
     core_package_version="$(pinned_xrust_installed_version)" || return 1
     legacy_build="${core_package_version%-*}"
     printf '%s\n' "$core_package_version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+-r?[1-9][0-9]*$' &&
@@ -3067,14 +3112,14 @@ prepare_legacy_upgrade_recovery() (
     current_catalog="$TMP_DIR/legacy-xrust.json"
     http_get "$MIRROR_BASE_URL/forkop/rust-x/releases/$legacy_build/manifest.json" > "$current_catalog" ||
         fail "Cannot find the exact installed Xrust archive for rollback"
-    install_json_ucode core-package-plan rust-x "$(read_openwrt_release_value DISTRIB_ARCH)" \
+    install_json_ucode core-package-plan "$legacy_core_package" "$(read_openwrt_release_value DISTRIB_ARCH)" \
         "$legacy_format" "$MIRROR_BASE_URL" < "$current_catalog" > "$TMP_DIR/legacy-core.tsv" ||
         fail "Cannot resolve the exact installed Xrust archive"
     IFS="$(printf '\t')" read -r core_url core_hash core_bytes _ < "$TMP_DIR/legacy-core.tsv"
     legacy_core_name="${core_url##*/}"
     # The catalog plan already checked architecture and format. Match the
     # installed revision without splitting architecture names like x86_64.
-    legacy_core_prefix="rust-x_${core_package_version}_"
+    legacy_core_prefix="${legacy_core_package}_${core_package_version}_"
     case "$legacy_core_name" in
         "$legacy_core_prefix"*".$legacy_format") ;;
         *) fail "The rollback Xrust revision differs from the installed package" ;;
@@ -3092,7 +3137,7 @@ prepare_legacy_upgrade_recovery() (
     verify_download_sha256 "$legacy_core" "$core_hash" "$legacy_core_name"
     verify_pinned_xrust_package "$legacy_core" || fail "The Xrust rollback archive has invalid package metadata"
     {
-        printf 'rust-x\t%s\t%s\n' "$core_package_version" "$legacy_core"
+        printf '%s\t%s\t%s\n' "$legacy_core_package" "$core_package_version" "$legacy_core"
         cat "$UPDATE_ROLLBACK_MANIFEST"
     } > "$TMP_DIR/rollback/pinned.tsv"
 
@@ -3139,6 +3184,16 @@ prepare_core_package_plan() {
     fi
     http_get "$MIRROR_BASE_URL$core_catalog_path/$core_catalog" > "$TMP_DIR/core-catalog.json" ||
         fail "Cannot read the $core_label mirror catalog"
+    if [ "$SING_BOX_INSTALL_VARIANT" = rust-x ] && [ "$FORKOP_EDITION" != lite ]; then
+        manifest_package="$(install_json_ucode core-package-name full < "$TMP_DIR/core-catalog.json")" ||
+            fail "$core_label mirror catalog has an unsupported package name"
+        detect_installed_xrust_package || fail "Installed Xrust package identity is ambiguous"
+        if [ -n "$INSTALLED_XRUST_PACKAGE" ] && [ "$INSTALLED_XRUST_PACKAGE" != "$manifest_package" ]; then
+            fail "Installed $INSTALLED_XRUST_PACKAGE conflicts with mirror package $manifest_package; refusing an implicit package replacement"
+        fi
+        FORKOP_CORE_PACKAGE="$manifest_package"
+        core_package="$manifest_package"
+    fi
     install_json_ucode core-package-plan "$core_package" "$(read_openwrt_release_value DISTRIB_ARCH)" "$format" "$MIRROR_BASE_URL" \
         "$FORKOP_XRUST_VERSION" "$FORKOP_XRUST_REVISION" \
         < "$TMP_DIR/core-catalog.json" > "$TMP_DIR/core-plan.tsv" ||
@@ -3239,14 +3294,28 @@ download_xrust_archive() {
     verify_pinned_xrust_package "$archive" || fail "$label package identity is invalid"
 }
 
-check_fresh_xrust_conflicts() {
+check_fresh_xrust_files() {
     local core_path
-    pkg_is_installed "$FORKOP_CORE_PACKAGE" && return 0
     for core_path in /usr/bin/xrust /usr/lib/rust-x/sing-box; do
         if [ -e "$core_path" ] || [ -L "$core_path" ]; then
+            # Before the catalog is available either Full package ID may be
+            # valid. The final check below still requires the exact package.
+            if [ "${1:-}" = before-catalog ]; then
+                detect_installed_xrust_package || fail "Installed Xrust package identity is ambiguous"
+                [ -z "$INSTALLED_XRUST_PACKAGE" ] || return 0
+            fi
             fail "Forkop $FORKOP_RELEASE_TAG found an existing Xrust file at $core_path without the $FORKOP_CORE_PACKAGE package. Check and move the file before retrying."
         fi
     done
+}
+
+check_fresh_xrust_conflicts() {
+    pkg_is_installed "$FORKOP_CORE_PACKAGE" && return 0
+    detect_installed_xrust_package || fail "Installed Xrust package identity is ambiguous"
+    if [ -n "$INSTALLED_XRUST_PACKAGE" ]; then
+        fail "Installed $INSTALLED_XRUST_PACKAGE conflicts with expected $FORKOP_CORE_PACKAGE; refusing an implicit package replacement"
+    fi
+    check_fresh_xrust_files
     if sing_box_is_present; then
         fail "Forkop $FORKOP_RELEASE_TAG requires its Xrust package. Remove the existing standalone core first."
     fi
@@ -3292,7 +3361,7 @@ rollback_xrust_repair() {
     if [ -n "$REPAIR_XRUST_ROLLBACK" ]; then
         if install_repair_xrust_archive "$REPAIR_XRUST_ROLLBACK" "$REPAIR_XRUST_PREVIOUS" &&
             [ "$(pinned_xrust_installed_version)" = "$REPAIR_XRUST_PREVIOUS" ]; then
-            warn "Restored the previous rust-x package $REPAIR_XRUST_PREVIOUS"
+            warn "Restored the previous $FORKOP_CORE_PACKAGE package $REPAIR_XRUST_PREVIOUS"
             return 0
         fi
     elif ! pkg_is_installed "$FORKOP_CORE_PACKAGE" || pkg_remove_name "$FORKOP_CORE_PACKAGE"; then
@@ -3306,7 +3375,7 @@ stage_xrust_repair_rollback() {
     local core_url core_hash core_archive_bytes core_package_version core_package_arch
     [ -n "$REPAIR_XRUST_PREVIOUS" ] || return 0
     printf '%s\n' "$REPAIR_XRUST_PREVIOUS" | grep -Eq '^[0-9]+[.][0-9]+[.][0-9]+-r?[1-9][0-9]*$' ||
-        fail "Cannot identify the previously installed rust-x package"
+        fail "Cannot identify the previously installed $FORKOP_CORE_PACKAGE package"
     rollback_release="${REPAIR_XRUST_PREVIOUS%-*}"
     http_get "$MIRROR_BASE_URL$FORKOP_CORE_PATH/releases/$rollback_release/manifest.json" > "$TMP_DIR/repair-rollback.json" &&
         install_json_ucode core-package-plan "$FORKOP_CORE_PACKAGE" "$repair_arch" "$repair_format" "$MIRROR_BASE_URL" \
@@ -3348,6 +3417,8 @@ forkop_needs_xrust_repair() {
     local tag installed_core plan format=ipk FORKOP_XRUST_VERSION FORKOP_XRUST_REVISION=""
     local core_url core_package_version core_package_arch MIRROR_BASE_URL="${MIRROR_BASE_URL%/}"
     pkg_is_installed "$FORKOP_BACKEND_PACKAGE" || return 1
+    detect_installed_xrust_package || return 1
+    [ -z "$INSTALLED_XRUST_PACKAGE" ] || FORKOP_CORE_PACKAGE="$INSTALLED_XRUST_PACKAGE"
     tag="$(installed_native_forkop_tag)" || return 1
     installed_core="$(pinned_xrust_installed_version)" || return 1
     FORKOP_XRUST_VERSION="${installed_core%-*}"
@@ -3464,7 +3535,7 @@ repair_xrust() {
     SING_BOX_INSTALL_VARIANT=rust-x
     prepare_core_package_plan
     set_xrust_package_identity
-    REPAIR_XRUST_PREVIOUS="$(pinned_xrust_installed_version)" || fail "Cannot query the installed rust-x package"
+    REPAIR_XRUST_PREVIOUS="$(pinned_xrust_installed_version)" || fail "Cannot query the installed $FORKOP_CORE_PACKAGE package"
     if [ "$REPAIR_XRUST_PREVIOUS" = "$core_package_version" ] && pinned_xrust_binary_matches; then
         msg "Forkop $repair_tag already has Xrust $FORKOP_XRUST_VERSION"
     else
@@ -4009,7 +4080,7 @@ check_edition() {
             aarch64|aarch64_generic|aarch64_cortex-a53|aarch64_cortex-a73|x86_64|mipsel_24kc|mips_24kc|arm_cortex-a9_vfpv3-d16) ;;
             *) fail "Forkop X Lite supports ARM64, x86_64, mipsel_24kc, mips_24kc and arm_cortex-a9_vfpv3-d16 on OpenWrt" ;;
         esac
-        for package in forkop luci-app-forkop luci-i18n-forkop-ru rust-x "$LEGACY_BACKEND_PACKAGE"; do
+        for package in forkop luci-app-forkop luci-i18n-forkop-ru rust-x xrust "$LEGACY_BACKEND_PACKAGE"; do
             if pkg_is_installed "$package"; then
                 fail "Remove the existing $package installation before installing Forkop X Lite"
             fi
@@ -4053,10 +4124,13 @@ install_forkop_upgrade_bridge() (
 
 install_resolved_forkop_release() {
     select_sing_box_for_release
-    [ -z "$FORKOP_XRUST_VERSION" ] || check_fresh_xrust_conflicts
+    if [ "$FORKOP_EDITION" = full ] && [ -n "$FORKOP_XRUST_VERSION" ]; then
+        check_fresh_xrust_files before-catalog
+    fi
     msg "Downloading Forkop X packages before making system changes"
     download_forkop_packages
     prepare_core_package_plan
+    [ -z "$FORKOP_XRUST_VERSION" ] || check_fresh_xrust_conflicts
     [ -z "$FORKOP_XRUST_VERSION" ] || stage_fresh_pinned_xrust
 
     confirm_legacy_migration

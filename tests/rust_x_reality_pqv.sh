@@ -2,7 +2,7 @@
 # REALITY ML-DSA-65 server verification (pqv / mldsa65Verify) must not be
 # dropped silently. Xrust has no ML-DSA verification: subscription nodes with
 # it are skipped with a warning, a section left without nodes fails, and a
-# manual link fails. Other cores get the same configuration as before.
+# manual link or imported JSON fails without overwriting a working config.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 LIB=${FORKOP_LIB:-$ROOT/forkop/files/usr/lib}
@@ -43,7 +43,9 @@ function generate(fixture,version){
 }
 function vless_remarks(){let r={};for(let o in json(fs.readfile(output)).outbounds)if(o.type=="vless")r[o.tag]=o;return r;}
 let fixture={settings,section:[section]};
-let rust=["0.0.26"];
+let current=split(trim(fs.readfile(ARGV[2])), " ")[0];
+expect(match(current,/^[0-9]+\.[0-9]+\.[0-9]+$/)!=null,"invalid Full Xrust pin");
+let rust=["0.0.26",current];
 let plain=normalize(link("Plain",false)+"\n")[0], with_pqv=normalize(link("PQV",true)+"\n")[0];
 
 // Mixed subscription on Xrust: the pqv node is skipped with a warning.
@@ -67,10 +69,19 @@ for(let version in rust){
 
 // Manual link: explicit error without applying a weaker connection.
 let manual={settings,section:[{".name":"manual",".type":"section",enabled:"1",action:"connection",selector_proxy_links:[link("Manual%20PQV",true)]}]};
-expect(generate(manual,"0.0.26")!=0,"manual pqv link was applied on Xrust");
-expect(has_log("manual outbound 'Manual PQV' requires REALITY ML-DSA-65 verification (pqv), which Xrust does not support"),"manual link error missing: "+log_text());
 let plain_manual={settings,section:[{".name":"manual",".type":"section",enabled:"1",action:"connection",selector_proxy_links:[link("Manual%20Plain",false)]}]};
-expect(generate(plain_manual,"0.0.26")==0,"manual link without pqv failed on Xrust: "+log_text());
+let manual_json={settings,section:[{".name":"manual",".type":"section",enabled:"1",action:"connection",outbound_jsons:[sprintf("%J",xray[0])]}]};
+for(let version in rust){
+ expect(generate(plain_manual,version)==0,"manual link without pqv failed on Xrust: "+log_text());
+ let available=fs.readfile(output);
+ expect(length(keys(vless_remarks()))==1,"plain manual link not generated");
+ expect(generate(manual,version)!=0,"manual pqv link was applied on Xrust");
+ expect(has_log("manual outbound 'Manual PQV' requires REALITY ML-DSA-65 verification (pqv), which Xrust does not support"),"manual link error missing: "+log_text());
+ expect(fs.readfile(output)==available,"manual pqv rejection replaced working config");
+ expect(generate(manual_json,version)!=0,"manual imported JSON with pqv was applied");
+ expect(has_log("JSON outbound") && has_log("requires REALITY ML-DSA-65 verification (pqv)"),"JSON error missing: "+log_text());
+ expect(fs.readfile(output)==available,"manual JSON rejection replaced working config");
+}
 print("REALITY pqv: kept on import and export, refused on Xrust (subscription skip with warning, empty section fails, manual link error)\n");
 UC
-ucode -L "$LIB" "$WORK/check.uc" "$WORK" "$LIB"
+ucode -L "$LIB" "$WORK/check.uc" "$WORK" "$LIB" "$ROOT/forkop/xrust-pin"

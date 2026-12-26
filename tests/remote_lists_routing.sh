@@ -79,7 +79,7 @@ generate() {
   local output="$2"
   write_materialized_rulesets "$output"
   ucode -L "$FORKOP_LIB" "$GENERATOR" generate-config-fixture \
-    "$fixture" "$output" "127.0.0.1" "0" "1" "" "1.14.0"
+    "$fixture" "$output" "127.0.0.1" "0" "1" "" "0.0.74"
 }
 
 OUTPUT="$WORK_DIR/generated.json"
@@ -179,7 +179,7 @@ MISSING_OUTPUT="$WORK_DIR/missing-materialized.json"
 write_materialized_rulesets "$MISSING_OUTPUT"
 rm -f "$MISSING_OUTPUT.rulesets/vpn-remote-subnets-ruleset.json"
 if ucode -L "$FORKOP_LIB" "$GENERATOR" generate-config-fixture \
-  "$WORK_DIR/fixture.json" "$MISSING_OUTPUT" "127.0.0.1" "0" "1" "" "1.14.0" \
+  "$WORK_DIR/fixture.json" "$MISSING_OUTPUT" "127.0.0.1" "0" "1" "" "0.0.74" \
   >"$WORK_DIR/missing-materialized.stdout" 2>"$WORK_DIR/missing-materialized.stderr"; then
   fail "missing materialized remote subnet ruleset must fail closed"
 fi

@@ -42,6 +42,7 @@ let fs = require("fs"), common = require("core.common");
 let work = getenv("FORKOP_CACHE_TEST_DIR");
 let TMP_RULESET_FOLDER = work + "/fs/active";
 let list_ruleset_snapshot_dir = work + "/fs/backup";
+let list_ruleset_publication_started = true;
 let list_change_rollback_dir = work + "/cross-backup";
 let as_string = common.as_string;
 function command_success_from_args(args) { return system(args) == 0; }
@@ -49,7 +50,7 @@ function log_message(message, level) { warn(message, "\n"); }
 UC
     sed -n '/^function begin_list_ruleset_snapshot(/,/^}/p' "$LIB/components/updates.uc"
     sed -n '/^function finish_list_ruleset_snapshot(/,/^}/p' "$LIB/components/updates.uc"
-    sed -n '/^function finish_list_change_files(/,/^}/p' "$LIB/service/lifecycle.uc"
+    sed -n '/^function remove_file(/,/^}/p; /^function finish_list_change_files(/,/^}/p' "$LIB/service/lifecycle.uc"
     cat <<'UC'
 if (ARGV[0] == "cross") {
     assert(!finish_list_change_files(true), "cross-device copy accepted ENOSPC");
@@ -104,7 +105,7 @@ function chmod_path(path, mode) { fs.chmod(path, mode == "700" ? 0700 : 0600); }
 function generate_hwid() { return "device-A"; }
 function subscription_parser() { return parser; }
 UC
-    for fn in source_json_path cache_section_is_safe user_agent_supported user_agent_matches_config hwid_matches_config source_cache_profile_matches source_cache_matches_profile restore_persistent_subscription_cache persist_subscription_cache; do
+    for fn in source_json_path cache_section_is_safe user_agent_supported user_agent_matches_config hwid_matches_config source_cache_profile_matches source_cache_matches_profile find_matching_source_cache restore_persistent_subscription_cache persist_subscription_cache; do
         sed -n "/^function $fn(/,/^}/p" "$LIB/subscription/cache.uc"
     done
     cat <<'UC'

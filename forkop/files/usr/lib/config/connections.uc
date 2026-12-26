@@ -665,6 +665,33 @@ function subscription_hwid(section, value) {
     return item_option(section, "subscription_url_settings", value, "hwid", "");
 }
 
+function download_via_proxy_enabled(settings, purpose, runtime) {
+    purpose = as_string(purpose || "lists");
+    if (purpose != "lists" && purpose != "components")
+        return false;
+    let key = "download_" + purpose + "_via_proxy";
+    // The CLI has historically accepted mixed-case flags. Keep the stricter
+    // UCI interpretation for validation and config generation.
+    return runtime ? bool_value(lc(as_string(raw_option(settings, key))), false) :
+        common.bool_option(settings, key, false);
+}
+
+function download_via_proxy_section(settings, purpose, runtime) {
+    if (!download_via_proxy_enabled(settings, purpose, runtime))
+        return "";
+    let configured = option(settings, "download_" + (purpose || "lists") + "_via_proxy_section", "");
+    // Older configurations shared a single download section.
+    return configured != "" ? configured : option(settings, "download_lists_via_proxy_section", "");
+}
+
+function service_proxy_address(settings, purpose) {
+    if (download_via_proxy_section(settings, purpose, true) == "")
+        return "";
+    let host = getenv("SB_SERVICE_MIXED_INBOUND_ADDRESS") || "127.0.0.1";
+    let port = int(getenv("SB_SERVICE_MIXED_INBOUND_PORT") || "4534");
+    return host + ":" + (purpose == "components" ? port + 1 : port);
+}
+
 function subscription_download_section(section, value) {
     let child = child_item_by_value(section, "subscription_url", "url", value);
     if (child != null) {
@@ -1027,6 +1054,9 @@ function subscription_download_target_port(sections, target, base_port) {
 }
 
 return {
+    download_via_proxy_enabled,
+    download_via_proxy_section,
+    service_proxy_address,
     option,
     bool_option,
     list_value,

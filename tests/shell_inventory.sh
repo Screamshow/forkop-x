@@ -51,6 +51,7 @@ shell_scripts="$(
 expected_shell_scripts="$(
   printf '%s\n' \
     'luci-app-forkop/root/etc/uci-defaults/50_luci-forkop' \
+    'luci-app-forkop/root/usr/libexec/forkop-backup-ui' \
     'forkop/files/etc/init.d/forkop' \
     'forkop/files/etc/init.d/forkop-support' \
     'forkop/files/etc/init.d/forkop-tailscale' \

@@ -10,4 +10,14 @@ for (let warning in status.Health || []) {
     if (type(warning) == 'string' && match(lc(warning), /coordination server|network map|control server|control plane/))
         exit(1);
 }
-exit(0);
+// Only advertise a connection once the operator has a usable tailnet IPv4.
+if (type(status.Self?.TailscaleIPs) != 'array') exit(1);
+for (let ip in status.Self.TailscaleIPs) {
+    if (type(ip) != 'string') continue;
+    let parts = match(ip, /^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$/);
+    if (parts && int(parts[2]) <= 255 && int(parts[3]) <= 255) {
+        print(ip);
+        exit(0);
+    }
+}
+exit(1);

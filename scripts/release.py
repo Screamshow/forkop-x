@@ -7,6 +7,7 @@ Private signing and SSH keys never enter GitHub Actions.
 import argparse
 import base64
 import hashlib
+from html.parser import HTMLParser
 import importlib.util
 import json
 import os
@@ -76,23 +77,150 @@ def verify_mirror_asset(url, size, sha256):
         raise ValueError(f'Mirror package size or checksum mismatch: {url.rsplit("/", 1)[-1]}')
 
 
+OPENWRT_SOURCE_73 = 'xrust-openwrt-0.0.73-source-r2.tar.gz'
+# The selector offers the README supplement while the original stays immutable.
+OPENWRT_SOURCE_73_HASHES = {
+    'xrust-openwrt-0.0.73.tar.gz': 'a6c621a547daaefe9b664112d9dfeb21655c80c756032d40f39ecf6ce6091a1a',
+    OPENWRT_SOURCE_73: '814c9f256abccac7059de5ff3eb413d0077c65ed0de203bc7fb538353410ce66',
+}
+OPENWRT_SOURCE_VERSION = re.compile(r'(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}')
+
+
+def openwrt_source_name(version):
+    return OPENWRT_SOURCE_73 if version == '0.0.73' else f'xrust-openwrt-{version}.tar.gz'
+
+
+class OpenWrtSourceIndex(HTMLParser):
+    """Read the archive selector and its default download link."""
+
+    VOID_TAGS = {'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input',
+                 'link', 'meta', 'param', 'source', 'track', 'wbr'}
+
+    def __init__(self):
+        super().__init__()
+        self.stack = []
+        self.controls = set()
+        self.versions = {}
+        self.download = None
+        self.option = None
+
+    def handle_starttag(self, tag, raw_attrs):
+        attrs = dict(raw_attrs)
+        control = attrs.get('id')
+        suppressed = (
+            (bool(self.stack) and self.stack[-1][2])
+            or tag in {'head', 'template', 'noscript', 'script', 'style', 'iframe', 'textarea', 'title'}
+            or (tag in {'details', 'dialog'} and 'open' not in attrs)
+            or (tag == 'fieldset' and 'disabled' in attrs)
+            or 'hidden' in attrs or 'inert' in attrs
+            or (attrs.get('aria-hidden') or '').lower() == 'true'
+            or re.search(r'(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\b',
+                         attrs.get('style') or '', re.IGNORECASE)
+        )
+        if tag == 'base' and 'href' in attrs:
+            raise ValueError('OpenWrt source index changes the archive URL base')
+        if any(name == 'id' and value in {'version', 'download'} for name, value in raw_attrs):
+            expected_tag = 'select' if control == 'version' else 'a'
+            if (len(raw_attrs) != len(attrs) or control in self.controls or
+                    tag != expected_tag or suppressed or 'disabled' in attrs):
+                raise ValueError('Invalid OpenWrt source index control')
+            self.controls.add(control)
+            if control == 'download':
+                self.download = attrs.get('href')
+        if tag == 'option' and self.stack and self.stack[-1][:2] == ('select', 'version'):
+            if len(raw_attrs) != len(attrs) or suppressed or 'disabled' in attrs:
+                raise ValueError('Invalid OpenWrt source index option')
+            self.option = (attrs.get('value'), attrs.get('label'), 'selected' in attrs, [])
+        elif self.option is not None:
+            raise ValueError('Invalid markup in OpenWrt source index option')
+        if tag not in self.VOID_TAGS:
+            self.stack.append((tag, control, suppressed))
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+        if tag not in self.VOID_TAGS:
+            self.handle_endtag(tag)
+
+    def handle_data(self, data):
+        if self.option is not None:
+            self.option[3].append(data)
+
+    def handle_endtag(self, tag):
+        if not self.stack or self.stack.pop()[0] != tag:
+            raise ValueError('Invalid OpenWrt source index markup')
+        if tag == 'option' and self.option is not None:
+            name, label, selected, text = self.option
+            self.option = None
+            version = ''.join(text).strip()
+            if (not OPENWRT_SOURCE_VERSION.fullmatch(version) or version in self.versions or
+                    name != openwrt_source_name(version) or (label is not None and label.strip() != version) or
+                    (selected and self.versions)):
+                raise ValueError('Invalid OpenWrt source index version')
+            self.versions[version] = name
+
+    def verify(self, version):
+        if self.stack or not self.versions or version not in self.versions:
+            raise ValueError('OpenWrt source index version missing or malformed')
+        top = next(iter(self.versions))
+        if version_key(top) != max(map(version_key, self.versions)) or self.download != self.versions[top]:
+            raise ValueError('OpenWrt source index default download does not match the newest version')
+
+
+def openwrt_source_checksums(data):
+    checksums = {}
+    for line in data.splitlines():
+        match = re.fullmatch(rb'([0-9a-f]{64})  ([A-Za-z0-9_.-]+)', line)
+        if not match:
+            raise ValueError('Malformed OpenWrt source checksum')
+        checksum, name = (part.decode('ascii') for part in match.groups())
+        if name in checksums:
+            raise ValueError(f'Duplicate OpenWrt source checksum: {name}')
+        checksums[name] = checksum
+    return checksums
+
+
+def openwrt_source_catalog(html, sums, version='0.0.73'):
+    """Apply the same history checks to local staging and the public mirror."""
+    index = OpenWrtSourceIndex()
+    index.feed(html)
+    index.close()
+    index.verify(version)
+    checksums = openwrt_source_checksums(sums)
+    if not {f'0.0.{i}' for i in range(1, 74)} <= index.versions.keys():
+        raise ValueError('OpenWrt source index missing historical versions')
+    if (set(checksums) != set(index.versions.values()) | set(OPENWRT_SOURCE_73_HASHES)
+            or not OPENWRT_SOURCE_73_HASHES.items() <= checksums.items()):
+        raise ValueError('OpenWrt source checksum missing or incorrect for catalog history')
+    return index, checksums
+
+
 def verify_openwrt_source(version, commit):
     """Require the reviewed Full archive on the public mirror before signing."""
+    if not OPENWRT_SOURCE_VERSION.fullmatch(version):
+        raise ValueError("Invalid OpenWrt source version")
     exporter = XRUST_FINALIZE.with_name("export_openwrt_full.py")
     review = exporter.parent / "openwrt-sources" / (version + ".txt")
-    if review.read_text(encoding="utf-8").splitlines()[0] != commit:
+    lines = review.read_text(encoding="utf-8").splitlines()
+    if lines[:1] != [commit]:
         raise ValueError("Full source review does not match the binary commit")
+    if version_key(version) > version_key('0.0.73') and (
+            len(lines) < 2 or lines[1] != 'README.md sha256=' + digest(review.with_suffix('.README.md'))):
+        raise ValueError('Missing or changed reviewed OpenWrt source README')
     name = f"xrust-openwrt-{version}.tar.gz"
     base = BASE + "/forkop/rust-x/sources/"
+    _, checksums = openwrt_source_catalog(fetch(base).decode("utf-8"), fetch(base + "SHA256SUMS"), version)
     with tempfile.TemporaryDirectory() as work:
         archive = Path(work) / name
         subprocess.run([sys.executable, "-B", str(exporter), version, str(archive)], check=True)
+        expected = OPENWRT_SOURCE_73_HASHES if version == '0.0.73' else {name: digest(archive)}
+        if any(checksums.get(filename) != sha256 for filename, sha256 in expected.items()):
+            raise ValueError("OpenWrt source checksum missing or incorrect")
         if fetch(base + name) != archive.read_bytes():
             raise ValueError("OpenWrt source archive mismatch")
-        if (digest(archive) + "  " + name).encode() not in fetch(base + "SHA256SUMS").splitlines():
-            raise ValueError("OpenWrt source checksum missing")
-        if f'href="{name}"'.encode() not in fetch(base):
-            raise ValueError("OpenWrt source link missing")
+        if version == '0.0.73':
+            if (digest(archive) != expected[name] or
+                    hashlib.sha256(fetch(base + OPENWRT_SOURCE_73)).hexdigest() != expected[OPENWRT_SOURCE_73]):
+                raise ValueError("OpenWrt 0.0.73 source archive mismatch")
 
 
 def verify_xrust_pin(version, expected_revision=None):
@@ -112,21 +240,21 @@ def verify_xrust_pin(version, expected_revision=None):
 
     github_packages = {asset['name']: asset for asset in release['assets']
                        if re.fullmatch(r'rust-x_[A-Za-z0-9_.+-]+\.(apk|ipk)', asset['name'])}
+    if not load(ROOT / 'mirror/publish-rust-x.py').complete_package_pairs(manifest['assets']):
+        raise ValueError(f'Incomplete mirror archive for pinned Xrust {version}')
     seen = set()
-    formats = set()
     for asset in manifest['assets']:
         name, fmt, arch = asset['name'], asset['format'], asset['architecture']
         package_version = version + (f'-r{revision}' if fmt == 'apk' else f'-{revision}')
         upstream = github_packages.get(name, {})
-        if (fmt not in {'apk', 'ipk'} or name in seen or asset['package'] != 'rust-x' or
+        if (name in seen or asset['package'] != 'rust-x' or asset.get('file', name) != name or
                 name != f'rust-x_{package_version}_{arch}.{fmt}' or asset['version'] != package_version or
                 asset['url'] != base + name or type(asset['size']) is not int or asset['size'] <= 0 or
                 not re.fullmatch(r'[a-f0-9]{64}', asset['sha256']) or
                 upstream.get('size') != asset['size'] or upstream.get('digest') != 'sha256:' + asset['sha256']):
             raise ValueError(f'Pinned Xrust GitHub/mirror asset mismatch: {name}')
         seen.add(name)
-        formats.add(fmt)
-    if seen != set(github_packages) or formats != {'apk', 'ipk'}:
+    if seen != set(github_packages):
         raise ValueError(f'Incomplete mirror archive for pinned Xrust {version}')
     for asset in manifest['assets']:
         verify_mirror_asset(asset['url'], asset['size'], asset['sha256'])
@@ -469,6 +597,7 @@ class Release:
                 manifest = load(XRUST_FINALIZE).validate(self.directory, self.version, signed=True)
                 if manifest['binary_source_commit'] != self.source:
                     raise ValueError('Public source mismatch')
+                verify_openwrt_source(self.version, self.source)
                 self.archive_only |= manifest.get('minimum_forkop_major') == 3
             names = [a['file'] for a in manifest['assets']] + [filename, 'forkop-apk.pem', 'SHA256SUMS']
             verify_uploaded(self.current(), self.directory, names)
@@ -915,12 +1044,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--forkop', metavar='VERSION')
     parser.add_argument('--rust', metavar='VERSION')
+    parser.add_argument('--draft-only', action='store_true',
+                        help='Create the remote Xrust tag/build and stop before signing and publishing')
     parser.add_argument('--xrust-version', metavar='VERSION', help='Exact Xrust release for Forkop 3.x')
     parser.add_argument('--ssh-key', type=Path, default=DEFAULT_SSH)
     parser.add_argument('--output', type=Path, default=ROOT / 'artifacts/signed-releases')
     parser.add_argument('--timeout', type=int, default=1800)
     parser.add_argument('--resume', action='store_true', help='Continue a draft, or verify and sync an already signed public release')
     args = parser.parse_args()
+    if args.draft_only and (not args.rust or args.forkop):
+        parser.error('--draft-only requires --rust alone')
     if not args.forkop and not args.rust:
         parser.error('Specify --forkop and/or --rust')
     if args.timeout <= 0:
@@ -946,6 +1079,9 @@ def main():
         release.preflight()
     for release in releases:
         release.build()
+        if args.draft_only:
+            print('Stopped before signing and sync. Verify Full sources before --resume.')
+            return
         release.finalize()
         release.sync()
 

@@ -231,6 +231,7 @@ function new_probe_scan(group, kind, first_level, last_level, skip_tag, active_t
         skip_tag: as_string(skip_tag),
         active_tag: as_string(active_tag),
         active_delay: null,
+        active_check_preempted: false,
         best: null
     };
 }
@@ -340,10 +341,13 @@ function finish_group_scan(state, group) {
 }
 
 function tick_group(state, group, probe) {
-    // Preempt long background scans between probes. A successful active
-    // check leaves the cursor intact, failure replaces it with failover.
-    let check_active = state.active != "" && now_seconds() >= state.nextActiveCheck &&
+    // A busy worker may miss the active deadline on every visit. Allow a
+    // single preemption per scan step. Failure still starts failover at once.
+    let check_active = !state.scan?.active_check_preempted &&
+        state.active != "" && now_seconds() >= state.nextActiveCheck &&
         (state.scan?.kind == "recovery" || state.scan?.kind == "fastest");
+    if (state.scan != null)
+        state.scan.active_check_preempted = check_active;
     if (state.scan != null && !check_active) {
         if (advance_probe_scan(group, state.scan, probe))
             finish_group_scan(state, group);

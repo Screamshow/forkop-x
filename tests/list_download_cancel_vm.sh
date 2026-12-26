@@ -1,39 +1,32 @@
 #!/bin/sh
+# Run with FORKOP_TEST_VM=1 on a dedicated OpenWrt VMware guest with Forkop X.
 set -eu
-lib=/usr/lib/forkop
-dir=/root/forkop1161-test/cancel-fixture
-mkdir -p "$dir/bin"
-fail() { echo "FAIL: $*" >&2; exit 1; }
-clean() {
-    for name in sleep.pid curl.pid; do
-        [ ! -s "$dir/$name" ] || kill "$(cat "$dir/$name")" 2>/dev/null || true
-    done
-    [ -z "${updater:-}" ] || kill "$updater" 2>/dev/null || true
-}
-trap clean EXIT
-/etc/init.d/forkop stop
-cat > "$dir/bin/curl" <<'CURL'
-#!/bin/sh
-echo "$$" > /root/forkop1161-test/cancel-fixture/curl.pid
-sleep 300 &
-echo "$!" > /root/forkop1161-test/cancel-fixture/sleep.pid
-wait
-CURL
-chmod +x "$dir/bin/curl"
-rm -f "$dir/curl.pid" "$dir/sleep.pid"
-rm -rf /etc/forkop/list-cache /tmp/sing-box/list-generation /tmp/sing-box/rulesets
-echo 'CASE: cancel an actual list updater while it uses the managed preparation runtime'
-PATH="$dir/bin:$PATH" ucode -L "$lib" "$lib/service/initd.uc" start-service test "$$" >/dev/null 2>&1 &
-updater=$!
-remaining=30
-while [ ! -s "$dir/curl.pid" ] && [ "$remaining" -gt 0 ]; do sleep 1; remaining=$((remaining - 1)); done
-test -s "$dir/curl.pid" || fail 'updater did not reach a download'
-ucode -L "$lib" "$lib/service/state.uc" sing-box-current-owned-service-runtime || fail 'managed preparation runtime was not started'
-test ! -e /var/run/forkop/watchdog.ready || fail 'partial runtime was declared ready'
-ucode -L "$lib" "$lib/components/updates.uc" stop-list-update
-wait "$updater" 2>/dev/null || true
-ucode -L "$lib" "$lib/service/initd.uc" cancel-scheduled-start-retry
-test ! -e /var/run/forkop_list_update.pid || fail 'updater PID left behind'
-test ! -e /var/run/forkop/watchdog.ready || fail 'cancelled startup became ready'
-pidof sing-box >/dev/null && fail 'cancelled updater left sing-box alive'
-echo 'PASS: actual updater cancelled and its managed preparation runtime removed'
+# shellcheck source=tests/helpers/list_lifecycle_vm.sh
+. "$(dirname "$0")/helpers/list_lifecycle_vm.sh"
+
+list_fixture_begin
+select_lists_proxy
+add_plain_lists
+uci commit forkop
+printf 'domains.lst\n' > "$work/hold"
+
+stage 'cancel the list updater while its managed preparation runtime is live'
+start_forkop > "$work/start.log" 2>&1 &
+update_pid=$!
+wait_for 30 test -s "$work/reached" || fail 'updater did not begin its fixture download'
+test -s "$FORKOP_LIST_UPDATE_PID_FILE"
+state sing-box-current-owned-service-runtime || fail 'managed preparation Xrust did not start'
+test ! -e "$runtime_state/watchdog.ready"
+updates stop-list-update
+test ! -e "$FORKOP_LIST_UPDATE_PID_FILE" || fail 'cancellation did not clear the list updater identity'
+startup_exited() { ! kill -0 "$update_pid" 2>/dev/null; }
+wait_for 20 startup_exited || fail 'startup was still waiting for the held download after cancellation'
+if wait "$update_pid"; then fail 'cancelled startup returned success'; fi
+update_pid=
+rm -f "$work/hold"
+initd cancel-scheduled-start-retry
+test ! -e "$runtime_state/watchdog.ready"
+test ! -s "$FORKOP_PERSISTENT_LIST_CACHE_DIR/manifest.json"
+core_absent || fail 'cancelled updater left its preparation Xrust running'
+assert_list_clean
+echo 'PASS: list cancellation stops the managed preparation runtime without publishing a generation'

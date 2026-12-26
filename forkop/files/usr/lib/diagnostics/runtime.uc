@@ -1064,7 +1064,7 @@ function check_xrust() {
     let version = installed ? trim(module_output(XRUST_RUNTIME_UC, [ "build-version" ])) : "";
     let service_exists = file_executable(xrust.INIT);
     let legacy_autostart_enabled = file_exists("/etc/rc.d/S99sing-box") &&
-        module_success([ LIB_DIR + "/core/packages.uc", "installed", constants.XRUST_PACKAGE ]);
+        module_success(LIB_DIR + "/core/packages.uc", [ "any-installed", ...constants.XRUST_PACKAGES ]);
     let autostart_disabled = service_exists && !legacy_autostart_enabled &&
         !command_success_from_args([ xrust.INIT, "enabled" ]);
     write_json({
@@ -1637,7 +1637,9 @@ function clash_api(action, arg1, arg2, arg3) {
     if (action == "close_connection") {
         if (as_string(arg1) == "")
             return clash_json_error("connection_id required");
-        let args = [ "curl", "-X", "DELETE", "-s", "-w", "\n%{http_code}", base_url + "/connections/" + core_url.encode(arg1) ];
+        let args = [ "curl", "--max-time", CLASH_PROXY_LIST_TIMEOUT_SECONDS,
+            "-X", "DELETE", "-s", "-w", "\n%{http_code}",
+            base_url + "/connections/" + core_url.encode(arg1) ];
         let result = status_capture([ "clash-close-connection-result", arg1 ], command_output(command_from_args(args)));
         if (result.output != "")
             print(result.output);
@@ -1645,7 +1647,8 @@ function clash_api(action, arg1, arg2, arg3) {
     }
 
     if (action == "close_all_connections") {
-        let args = [ "curl", "-X", "DELETE", "-s", "-w", "\n%{http_code}", base_url + "/connections" ];
+        let args = [ "curl", "--max-time", CLASH_PROXY_LIST_TIMEOUT_SECONDS,
+            "-X", "DELETE", "-s", "-w", "\n%{http_code}", base_url + "/connections" ];
         let result = status_capture([ "clash-close-all-connections-result" ], command_output(command_from_args(args)));
         if (result.output != "")
             print(result.output);

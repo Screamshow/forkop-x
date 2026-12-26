@@ -45,10 +45,6 @@ function read_json_file(path) {
     }
 }
 
-function write_json_file(path, value) {
-    return fs.writefile(path, sprintf("%J", value) + "\n");
-}
-
 function parse_json_or_null(value) {
     try {
         return json(as_string(value));

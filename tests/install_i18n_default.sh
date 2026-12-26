@@ -6,12 +6,15 @@ installer="${1:-install.sh}"
 fail() { printf 'FAIL: %s\n' "$1" >&2; exit 1; }
 
 # Load the actual installer functions without executing its main workflow.
+eval "$(sed -n '/^FORKOP_EDITION=full$/p; /^FORKOP_\(BACKEND\|APP\|I18N\)_PACKAGE=/p' "$installer")"
+[ "$FORKOP_EDITION:$FORKOP_BACKEND_PACKAGE:$FORKOP_APP_PACKAGE:$FORKOP_I18N_PACKAGE" = \
+  "full:forkop:luci-app-forkop:luci-i18n-forkop-ru" ] || fail "unexpected Full package names"
 functions="$(sed -n '/^decide_i18n_installation() {/,/^}/p; /^resolve_release_asset() {/,/^}/p; /^resolve_forkop_release() {/,/^}/p; /^download_forkop_packages() {/,/^}/p; /^install_ui_packages() {/,/^}/p' "$installer")"
 [ -n "$functions" ] || fail 'installer functions not found'
 eval "$functions"
 
 detect_installer_language() { INSTALLER_LANG="$MOCK_LUCI_LANG"; }
-pkg_is_installed() { [ "$MOCK_I18N_INSTALLED" = 1 ]; }
+pkg_is_installed() { [ "$1" = "$FORKOP_I18N_PACKAGE" ] && [ "$MOCK_I18N_INSTALLED" = 1 ]; }
 installer_text() { printf '%s' "$1"; }
 msg() { MESSAGE="$1"; }
 pkg_install_files() { INSTALLED="${INSTALLED}${INSTALLED:+ }$1"; }

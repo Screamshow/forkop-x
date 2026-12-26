@@ -148,7 +148,7 @@ grep -Fq 'SING_BOX_INSTALL_VARIANT="rust-x"' "$INSTALLER" ||
 grep -Fq 'msg "No proxy core is installed; Xrust will be installed from the Forkop mirror"' "$INSTALLER" ||
   fail "fresh installation must announce the automatic Xrust plan"
 select_sing_box_block="$WORK_DIR/select-sing-box.sh"
-sed -n '/^select_sing_box_installation()/,/^}/p' "$INSTALLER" > "$select_sing_box_block"
+sed -n '/^detect_installed_xrust_package()/,/^}/p; /^select_sing_box_installation()/,/^}/p' "$INSTALLER" > "$select_sing_box_block"
 [ -s "$select_sing_box_block" ] || fail "failed to extract sing-box selection helper"
 
 # A: an absent core must select Xrust without an interactive build chooser.
@@ -195,6 +195,25 @@ existing_variant="$(
   printf '%s' "$SING_BOX_INSTALL_VARIANT"
 )"
 [ -z "$existing_variant" ] || fail "existing sing-box must not be replaced during normal installation"
+for installed in rust-x xrust; do
+  (
+    . "$select_sing_box_block"
+    sing_box_is_present() { return 0; }
+    pkg_is_installed() { [ "$1" = "$installed" ]; }
+    select_sing_box_installation
+    [ "$FORKOP_CORE_PACKAGE" = "$installed" ] && [ "$UPDATE_EXISTING_XRUST" = 1 ] &&
+      [ -z "$SING_BOX_INSTALL_VARIANT" ]
+  ) || fail "installed $installed must use its own package identity"
+done
+if (
+  . "$select_sing_box_block"
+  sing_box_is_present() { return 0; }
+  pkg_is_installed() { return 0; }
+  select_sing_box_installation
+) >"$WORK_DIR/conflict.log" 2>&1; then
+  fail "ambiguous Xrust installation accepted"
+fi
+grep -Fq 'Both rust-x and xrust are installed' "$WORK_DIR/conflict.log" || fail "wrong package conflict failure"
 grep -Fq '"$(installer_text sing_box_skip_msg)"' "$INSTALLER" ||
   fail "empty sing-box selection must skip component installation"
 

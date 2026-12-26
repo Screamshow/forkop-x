@@ -2,10 +2,17 @@
 # Run on a dedicated OpenWrt VM with an active Forkop X service. A staged dev
 # CLI and library may be selected with FORKOP_TEST_FORKOP_BIN and FORKOP_LIB.
 set -eu
+[ "${FORKOP_TEST_VM:-}" = 1 ] && ubus call system board | grep -qi VMware || exit 1
 umask 077
 
 bin=${FORKOP_TEST_FORKOP_BIN:-/usr/bin/forkop}
 lib=${FORKOP_LIB:-/usr/lib/forkop}
+# The package build substitutes the version. An unpacked dev tree still has
+# the template token, which is deliberately not a valid archive version.
+if [ "$lib" != /usr/lib/forkop ] && grep -q '__COMPILED_VERSION_VARIABLE__' "$lib/core/constants.uc"; then
+    export FORKOP_VERSION=${FORKOP_VERSION:-dev}
+fi
+. "$(dirname "$0")/helpers/runtime_idle.sh"
 config=/etc/config/forkop
 asset_base=/etc/forkop/backup-assets
 lists_base=/etc/forkop/lists
@@ -172,6 +179,7 @@ trap 'exit 1' HUP INT TERM
 [ -x "$bin" ] && [ -r "$lib/service/lifecycle.uc" ] && [ -f "$config" ] || fail 'Forkop X CLI, library and config required'
 uci changes forkop > "$work/uci.pending"
 [ ! -s "$work/uci.pending" ] || fail 'commit or discard pre-existing pending Forkop UCI changes before the test'
+wait_for_idle_runtime "$lib"
 health > "$work/baseline-health.log" 2>&1 || fail 'VM baseline must have active Forkop, routing and working DNS'
 baseline_level=$(runtime_log_level)
 [ -n "$baseline_level" ] || fail 'could not read baseline Xrust log level'

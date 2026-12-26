@@ -6,7 +6,9 @@ trap 'rm -rf "$WORK_DIR"' EXIT
 fail_test() { echo "FAIL: $*" >&2; exit 1; }
 mkdir -p "$WORK_DIR/root/etc/apk/repositories.d" "$WORK_DIR/bin"
 sed '/^main "\$@"$/d' "$ROOT_DIR/install.sh" |
-    sed "s#/etc/openwrt_release#$WORK_DIR/root/etc/openwrt_release#g" > "$WORK_DIR/library.sh"
+    sed -e "s#/etc/openwrt_release#$WORK_DIR/root/etc/openwrt_release#g" \
+        -e "s#/etc/apk/#$WORK_DIR/root/etc/apk/#g" \
+        -e "s#/tmp/sysinfo/model#$WORK_DIR/root/model#g" > "$WORK_DIR/library.sh"
 . "$WORK_DIR/library.sh"
 TMP_DIR="$WORK_DIR/tmp"
 mkdir -p "$TMP_DIR"
@@ -47,11 +49,28 @@ EOF
     [ ! -e "$WORK_DIR/root/etc/apk/repositories.d/forkop.list" ] || fail_test 'migration added a system feed'
 done
 
-# Previously redirected branch snapshots recover only their owned backups.
+# A generic /snapshots/ backup cannot have been rewritten into a versioned
+# /releases/ feed. Even a mirror URL is not sufficient proof of ownership.
 cp "$APK_DISTFEEDS_FILE" "$APK_DISTFEEDS_FILE.pre-forkop-mirror"
 printf '%s\n' 'https://mirror.51343.ru/openwrt/releases/25.12-SNAPSHOT/targets/mediatek/filogic/packages/packages.adb' > "$APK_DISTFEEDS_FILE"
+cp "$APK_DISTFEEDS_FILE" "$WORK_DIR/unrelated"
+configure_package_mirror
+cmp "$APK_DISTFEEDS_FILE" "$WORK_DIR/unrelated"
+cmp "$APK_DISTFEEDS_FILE.pre-forkop-mirror" "$WORK_DIR/distfeeds.before"
+env FORKOP_MIGRATION_ROOT="$WORK_DIR/root" \
+    FORKOP_MIGRATION_APK_BIN="$WORK_DIR/bin/apk" \
+    FORKOP_MIGRATION_UCI_BIN="$WORK_DIR/bin/uci" \
+    FORKOP_MIGRATION_CURL_BIN="$WORK_DIR/bin/curl" \
+    sh "$ROOT_DIR/forkop/files/usr/share/forkop/mirror-migration.sh"
+cmp "$APK_DISTFEEDS_FILE" "$WORK_DIR/unrelated"
+cmp "$APK_DISTFEEDS_FILE.pre-forkop-mirror" "$WORK_DIR/distfeeds.before"
+
+# Previously redirected branch snapshots recover only their exact backups.
+printf '%s\n' 'https://downloads.openwrt.org/releases/25.12-SNAPSHOT/targets/mediatek/filogic/packages/packages.adb' > "$WORK_DIR/distfeeds.before"
+cp "$WORK_DIR/distfeeds.before" "$APK_DISTFEEDS_FILE.pre-forkop-mirror"
 configure_package_mirror
 cmp "$APK_DISTFEEDS_FILE" "$WORK_DIR/distfeeds.before"
+[ ! -e "$APK_DISTFEEDS_FILE.pre-forkop-mirror" ] || fail_test 'installer left a consumed backup'
 
 cp "$APK_DISTFEEDS_FILE" "$APK_DISTFEEDS_FILE.pre-forkop-mirror"
 printf '%s\n' 'https://mirror.51343.ru/openwrt/releases/25.12-SNAPSHOT/targets/mediatek/filogic/packages/packages.adb' > "$APK_DISTFEEDS_FILE"
@@ -61,6 +80,7 @@ env FORKOP_MIGRATION_ROOT="$WORK_DIR/root" \
     FORKOP_MIGRATION_CURL_BIN="$WORK_DIR/bin/curl" \
     sh "$ROOT_DIR/forkop/files/usr/share/forkop/mirror-migration.sh"
 cmp "$APK_DISTFEEDS_FILE" "$WORK_DIR/distfeeds.before"
+[ ! -e "$APK_DISTFEEDS_FILE.pre-forkop-mirror" ] || fail_test 'migration left a consumed backup'
 
 # A user's subsequent feed edit remains authoritative over an old backup.
 cp "$APK_DISTFEEDS_FILE" "$APK_DISTFEEDS_FILE.pre-forkop-mirror"

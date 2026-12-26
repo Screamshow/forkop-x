@@ -2,7 +2,8 @@
 # Run on an OpenWrt integration VM with the candidate Rust X binary.
 set -eu
 LIB=${FORKOP_LIB:-/usr/lib/forkop}
-CORE=${FORKOP_SING_BOX_BIN:-/usr/bin/sing-box}
+CORE=${FORKOP_XRUST_BIN:-${FORKOP_SING_BOX_BIN:-/usr/bin/xrust}}
+"$CORE" version | grep -q "^xrust version "
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT HUP INT TERM
 for case in good stale-generation wrong-pid reused-pid wrong-hash; do

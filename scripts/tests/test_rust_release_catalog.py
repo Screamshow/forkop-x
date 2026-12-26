@@ -2,6 +2,8 @@ import importlib.util
 import hashlib
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -105,8 +107,30 @@ class RustCatalogTests(unittest.TestCase):
         package = destination / 'releases' / '0.0.29' / assets[0]['file']
         package.write_bytes(b'changed')
         with patch('sys.argv', ['publish-rust-x.py', str(source), str(destination), '--latest']):
-            with self.assertRaises(AssertionError):
+            with self.assertRaisesRegex(ValueError, 'Refusing to replace existing package'):
                 publisher.main()
+
+    def test_optimized_python_still_checks_native_archives(self):
+        source, assets = self.release('0.0.74')
+        for asset in assets:
+            asset['signed'] = asset['format'] == 'apk'
+        public_key = b'test key'
+        (source / 'forkop-apk.pem').write_bytes(public_key)
+        (source / 'SHA256SUMS').write_bytes(b'')
+        manifest = dict(version='0.0.74', minimum_forkop_major=3, assets=assets, apk_signed=True,
+                        signing_public_key_sha256=hashlib.sha256(public_key).hexdigest())
+        destination = self.root / 'local-output'
+        for change, message in ((dict(apk_signed=False), 'Unsigned APK'),
+                                (dict(assets=assets[:-1]), 'package pairs'),
+                                (dict(assets=[dict(assets[0], signed=False), *assets[1:]]), 'Unsigned APK:'),
+                                (dict(assets=[dict(assets[0], sha256='0' * 64), *assets[1:]]), 'checksum mismatch')):
+            with self.subTest(message=message):
+                (source / 'openwrt-manifest.json').write_text(json.dumps({**manifest, **change}))
+                result = subprocess.run([sys.executable, '-B', '-O', publisher.__file__, source, destination],
+                                        capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+                self.assertFalse(destination.exists())
 
     def test_missing_size_and_hash_failures_excluded(self):
         self.release('0.0.26')

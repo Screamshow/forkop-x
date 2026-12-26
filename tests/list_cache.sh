@@ -238,8 +238,9 @@ cat >"$WORK_DIR/quota-runtime/alpha-lists-ruleset.json" <<'EOF_QUOTA_RULESET'
 {"version":3,"rules":[{"domain_suffix":["first.example"]}]}
 EOF_QUOTA_RULESET
 head -c 1048576 /dev/zero | tr '\000' ' ' >> "$WORK_DIR/quota-runtime/alpha-lists-ruleset.json"
+cp "$WORK_DIR/uci.state" "$WORK_DIR/quota.state"
 quota_cmd() {
-  FORKOP_UCI_STATE_FILE="$WORK_DIR/uci.state" \
+  FORKOP_UCI_STATE_FILE="$WORK_DIR/quota.state" \
   FORKOP_PERSISTENT_LIST_CACHE_DIR="$WORK_DIR/quota-cache" \
   FORKOP_RULESET_CACHE_DIR="$WORK_DIR/quota-ruleset-cache" \
   FORKOP_PERSISTENT_LIST_CACHE_MANIFEST="$WORK_DIR/quota-cache/manifest.json" \
@@ -249,6 +250,13 @@ quota_cmd() {
   FORKOP_LIB="$FORKOP_LIB" \
     ucode -L "$FORKOP_LIB" "$UPDATES_UC" "$@"
 }
+# A local ruleset alone cannot reconstruct a configured remote list. Check
+# that rejection first, then isolate the local-only quota and rollback tests.
+if quota_cmd commit-runtime-list-generation; then
+  fail "a generation missing the configured remote source was accepted"
+fi
+[ ! -e "$WORK_DIR/quota-generation" ] || fail "incomplete generation was published"
+sed -i '/^forkop\.alpha\.remote_domain_lists=/d' "$WORK_DIR/quota.state"
 quota_cmd commit-runtime-list-generation || fail "a runtime generation was not committed"
 unchanged_generation_manifest="$(md5sum "$WORK_DIR/quota-generation/manifest.json" | cut -d' ' -f1)"
 quota_cmd commit-runtime-list-generation || fail "an identical runtime generation was rejected"

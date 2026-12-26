@@ -99,7 +99,7 @@ run(["ucode", "-L", lib, lib + "/xrust/generator.uc", "generate-config-fixture",
 mode(work + "/generated.json", 0600);
 mode(work + "/generated.json.section-cache", 0700);
 mode(work + "/generated.json.section-cache/probe.json", 0600);
-run(["sing-box", "check", "-c", work + "/generated.json"]);
+run([getenv("FORKOP_XRUST_BIN") || "xrust", "check", "-c", work + "/generated.json"]);
 mode(work, 0755);
 runtime(["publish-section-cache-fixture", work + "/generated.json"]);
 mode(work + "/run/section-cache/probe.json", 0600);
@@ -130,7 +130,7 @@ runtime(["save-config-file-fixture", work + "/same.json", work + "/live.json"]);
 mode(work + "/live.json", 0600);
 expect(fs.stat(work + "/same.json") == null, "unchanged stage removed");
 
-// Native sing-box must still be able to read a private config as root.
+// The native core must still be able to read a private config as root.
 private_json(work + "/native.json", { outbounds: [{ type: "direct", tag: "direct" }] });
-run(["sing-box", "check", "-c", work + "/native.json"]);
+run([getenv("FORKOP_XRUST_BIN") || "xrust", "check", "-c", work + "/native.json"]);
 print("Private-file regression checks passed: ", checks, " assertions\n");

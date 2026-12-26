@@ -506,7 +506,7 @@ function write_json(value) {
     print(sprintf("%J", value), "\n");
 }
 
-function canonical_runtime_value(value) {
+function canonical_runtime_value(value, outbound_root) {
     if (type(value) == "array") {
         let result = [];
         for (let item in value)
@@ -522,7 +522,9 @@ function canonical_runtime_value(value) {
         });
 
         for (let name in names) {
-            if (name == "share_link" || name == "__forkop_filter_names" || name == "__forkop_repaired_transport")
+            // These are annotations only at the outbound root. A transport
+            // header with the same name is part of the actual request.
+            if (outbound_root && (name == "share_link" || name == "__forkop_filter_names" || name == "__forkop_repaired_transport"))
                 continue;
             result[name] = canonical_runtime_value(value[name]);
         }
@@ -545,11 +547,11 @@ function runtime_outbounds_values_equal(left_value, right_value) {
     // an individual outbound's runtime configuration.
     let counts = {};
     for (let outbound in left_value.outbounds) {
-        let key = sprintf("%J", canonical_runtime_value(outbound));
+        let key = sprintf("%J", canonical_runtime_value(outbound, true));
         counts[key] = (counts[key] || 0) + 1;
     }
     for (let outbound in right_value.outbounds) {
-        let key = sprintf("%J", canonical_runtime_value(outbound));
+        let key = sprintf("%J", canonical_runtime_value(outbound, true));
         if (!counts[key])
             return false;
         if (counts[key] == 1)
@@ -2744,22 +2746,6 @@ function xray_source_tag(outbound, fallback) {
     return tag != "" ? tag : fallback;
 }
 
-function xray_unique_tag(base, taken) {
-    base = as_string(base);
-    if (base == "")
-        base = "server";
-    if (!taken[base])
-        return base;
-
-    for (let suffix = 1; suffix < 100000; suffix++) {
-        let candidate = base + "-" + suffix;
-        if (!taken[candidate])
-            return candidate;
-    }
-
-    return base + "-overflow";
-}
-
 function xray_tag_base(original_tag, config_index, config_count) {
     original_tag = as_string(original_tag);
     if (original_tag == "")
@@ -2767,12 +2753,36 @@ function xray_tag_base(original_tag, config_index, config_count) {
     return original_tag;
 }
 
-function convert_xray_vless(outbound, tag, stream) {
-    let settings = xray_config_fields(outbound.settings, ["vnext"]);
-    let vnext = xray_config_fields(xray_first_array_object(settings.vnext), ["address", "port", "users"]);
-    let user = xray_config_fields(xray_first_array_object(vnext.users), ["id", "flow", "encryption"]);
-    let server = as_string(vnext.address || "");
-    let port = xray_valid_port_value(vnext.port);
+function convert_xray_vless(outbound, tag, stream, index) {
+    let flat_fields = ["address", "port", "id", "flow", "encryption"];
+    let settings = xray_config_fields(outbound.settings, ["vnext", ...flat_fields, "multiplex", "reverse"]);
+    let endpoint = settings;
+    let user = settings;
+    if (exists(settings, "vnext")) {
+        // A mixed object must not silently select a different endpoint or account.
+        for (let field in flat_fields)
+            if (exists(settings, field))
+                return null;
+        if (settings.multiplex != null)
+            warn("Xray outbound #", index, ": settings.multiplex ignored for legacy vnext\n");
+        endpoint = xray_config_fields(xray_first_array_object(settings.vnext), ["address", "port", "users"]);
+        user = xray_config_fields(xray_first_array_object(endpoint.users), ["id", "flow", "encryption"]);
+    } else {
+        // Forkop has no mapping for the per-outbound Xray Multiplex or reverse settings.
+        if (settings.multiplex != null) {
+            warn("Skipping Xray outbound #", index, ": unsupported VLESS settings.multiplex\n");
+            return null;
+        }
+        if (settings.reverse != null ||
+            type(settings.address) != "string" || trim(settings.address) == "" ||
+            type(settings.id) != "string" || trim(settings.id) == "" ||
+            (settings.flow != null && type(settings.flow) != "string") ||
+            (settings.encryption != null && type(settings.encryption) != "string"))
+            return null;
+    }
+
+    let server = as_string(endpoint.address || "");
+    let port = xray_valid_port_value(endpoint.port);
     let uuid = as_string(user.id || "");
     if (server == "" || port == null || uuid == "")
         return null;
@@ -2927,9 +2937,14 @@ function convert_xray_outbound(outbound, tag, index) {
             "invalid stream settings" : xray_stream_error(stream);
         if (error == "") {
             try {
-                let result = convert_xray_vless(outbound, tag, stream);
-                if (!result || subscription_reality_valid(result, true))
+                let result = convert_xray_vless(outbound, tag, stream, index);
+                if (!result)
+                    return null;
+                if (subscription_reality_valid(result, true)) {
+                    if (xray_config_fields(outbound.mux, ["enabled"]).enabled === true)
+                        warn("Xray outbound #", index, ": legacy mux ignored for VLESS\n");
                     return result;
+                }
                 error = "invalid REALITY settings";
             } catch (e) {
                 error = as_string(e) == INVALID_CERTIFICATE_PIN ? INVALID_CERTIFICATE_PIN : "invalid stream transport settings";
@@ -3216,8 +3231,7 @@ function xray_plan_config_outbounds(source_outbounds, config_index, config_count
             item.converted = { type: "block" };
             item.detour = "";
         }
-        let tag = xray_unique_tag(xray_tag_base(item.original_tag, config_index, config_count), taken);
-        taken[tag] = true;
+        let tag = common.allocate_tag(xray_tag_base(item.original_tag, config_index, config_count), taken);
         item.tag = tag;
         if (item.source_tag != "")
             tagged_outbounds[item.source_tag] = tag;
@@ -3240,13 +3254,12 @@ function xray_retag_planned_outbound(planned, tagged_outbounds, source_tag, new_
             continue;
 
         let old_tag = as_string(item.tag || "");
-        let new_tag = xray_unique_tag(new_base, taken);
+        let new_tag = common.allocate_tag(new_base, taken);
         if (new_tag == old_tag)
             return;
 
         if (old_tag != "")
-            delete taken[old_tag];
-        taken[new_tag] = true;
+            common.release_tag(old_tag, taken);
         item.tag = new_tag;
         if (item.source_tag != "")
             tagged_outbounds[item.source_tag] = new_tag;
@@ -3317,8 +3330,7 @@ function xray_config_outbounds(config, config_index, config_count, taken) {
         let fallback = plan.tagged_outbounds[balancer.fallback] || "";
         let default_tag = balancer.fallback == "" ? plan.default_outbound?.tag : null;
         let group_base = length(balancers) == 1 && display_name != "" ? display_name : balancer.tag;
-        let group_tag = xray_unique_tag(group_base, taken);
-        taken[group_tag] = true;
+        let group_tag = common.allocate_tag(group_base || "server", taken);
         let native = { strategy: balancer.strategy, source_names: {} };
         for (let source_tag in balancer.source_tags) {
             visible_source_tags[source_tag] = false;

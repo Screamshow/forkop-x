@@ -498,7 +498,11 @@ function nft_priority_rule_args(plan, family, local_set, match_args, mark, actio
         append_array(args, [ ip, "saddr", "@" + (family == 6 ? sets.sources6 : sets.sources) ]);
     if (plan.excluded != "")
         append_array(args, [ ip, "saddr", "!=", "@" + (family == 6 ? sets.excluded_sources6 : sets.excluded_sources) ]);
-    append_array(args, [ ip, "daddr", "!=", "@" + local_set ]);
+    // Both runtime callers already returned for local IPv4 destinations.
+    // Keep the family selector for port-only rules, the IPv6 FakeIP exception
+    // and the independent forward guard used while lists are loading.
+    if (cold_list_scopes || family == 6 || match_args[0] != "ip")
+        append_array(args, [ ip, "daddr", "!=", "@" + local_set ]);
     append_array(args, match_args);
     return append_array(args, nft_priority_verdict_args(action || plan.action, mark));
 }
@@ -713,10 +717,10 @@ function nft_create_runtime_base(table, localv4_set, common_set, port_set, ip_po
         // packet the FakeIP mark; both reach the same inbound.
         // Direct packets need no protocol/family-specific interception checks.
         !nft_add_rule(table, "proxy", [ "meta", "mark", "&", capture_mask, "==", "0", "return" ]) ||
-        !nft_add_rule(table, "proxy", [ "meta", "mark", "&", capture_mask, "!=", "0", "meta", "l4proto", "tcp", "tproxy", "ip", "to", ":" + as_string(tproxy_port), "counter" ]) ||
-        !nft_add_rule(table, "proxy", [ "meta", "mark", "&", capture_mask, "!=", "0", "meta", "l4proto", "udp", "tproxy", "ip", "to", ":" + as_string(tproxy_port), "counter" ]) ||
-        !nft_add_rule(table, "proxy", [ "meta", "mark", "&", capture_mask, "!=", "0", "meta", "l4proto", "tcp", "tproxy", "ip6", "to", core_ip.format_ipv6_tproxy_target(tproxy6_address, tproxy_port), "counter" ]) ||
-        !nft_add_rule(table, "proxy", [ "meta", "mark", "&", capture_mask, "!=", "0", "meta", "l4proto", "udp", "tproxy", "ip6", "to", core_ip.format_ipv6_tproxy_target(tproxy6_address, tproxy_port), "counter" ]) ||
+        !nft_add_rule(table, "proxy", [ "meta", "l4proto", "tcp", "tproxy", "ip", "to", ":" + as_string(tproxy_port), "counter" ]) ||
+        !nft_add_rule(table, "proxy", [ "meta", "l4proto", "udp", "tproxy", "ip", "to", ":" + as_string(tproxy_port), "counter" ]) ||
+        !nft_add_rule(table, "proxy", [ "meta", "l4proto", "tcp", "tproxy", "ip6", "to", core_ip.format_ipv6_tproxy_target(tproxy6_address, tproxy_port), "counter" ]) ||
+        !nft_add_rule(table, "proxy", [ "meta", "l4proto", "udp", "tproxy", "ip6", "to", core_ip.format_ipv6_tproxy_target(tproxy6_address, tproxy_port), "counter" ]) ||
         // A server on the router answering over WAN, and the core's own replies
         // to a client it captured, leave through this chain in the reply
         // direction; only what the router itself opens may be classified.

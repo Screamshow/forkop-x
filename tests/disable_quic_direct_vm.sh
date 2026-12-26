@@ -8,18 +8,12 @@ lib="${FORKOP_LIB:-/usr/lib/forkop}"
 work="$(mktemp -d /tmp/forkop-quic.XXXXXX)"
 prefix="fq$$"
 client="$prefix-c"; router="$prefix-r"; server="$prefix-s"
-cleanup() {
-    for ns in "$client" "$router" "$server"; do
-        ip netns pids "$ns" 2>/dev/null | xargs -r kill 2>/dev/null || true
-        ip netns del "$ns" 2>/dev/null || true
-    done
-}
-trap cleanup EXIT INT TERM
+. "$(dirname "$0")/helpers/test_netns.sh"
 r() { ip netns exec "$router" "$@"; }
 c() { ip netns exec "$client" "$@"; }
 s() { ip netns exec "$server" "$@"; }
 fail() { echo "FAIL: $*; evidence: $work" >&2; exit 1; }
-for ns in "$client" "$router" "$server"; do ip netns add "$ns"; ip -n "$ns" link set lo up; done
+for ns in "$client" "$router" "$server"; do add_test_netns "$ns"; ip -n "$ns" link set lo up; done
 ip link add fqc type veth peer name fqi
 ip link set fqc netns "$client"; ip link set fqi netns "$router"
 ip link add fqo type veth peer name fqs

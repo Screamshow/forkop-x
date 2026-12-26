@@ -30,11 +30,16 @@ const mocks = vi.hoisted(() => ({
   ack: vi.fn(),
   serviceStart: vi.fn(),
   save: vi.fn(),
+  invalidateRuntimeMetadata: vi.fn(),
+  refreshRuntimeUiState: vi.fn(),
 }));
 vi.hoisted(() => vi.stubGlobal('__FORKOP_RUSSIAN__', '{}'));
 
 vi.mock('../../../methods', () => ({
-  CustomForkopMethods: { getDashboardSections: mocks.sections },
+  CustomForkopMethods: {
+    getDashboardSections: mocks.sections,
+    invalidateDashboardRuntimeMetadata: mocks.invalidateRuntimeMetadata,
+  },
   ForkopShellMethods: {
     setClashApiGroupProxy: mocks.choose,
     waitSubscriptionUpdateJob: mocks.waitJob,
@@ -58,7 +63,7 @@ vi.mock('../../../services/systemInfo.service', () => ({
 vi.mock('../../../services/tab.service', () => ({ TabServiceInstance: {} }));
 vi.mock('../../../services/runtimeUiState.service', () => ({
   getCachedRuntimeUiState: () => ({}),
-  refreshRuntimeUiState: vi.fn(),
+  refreshRuntimeUiState: mocks.refreshRuntimeUiState,
   subscribeRuntimeUiState: () => () => {},
 }));
 
@@ -186,10 +191,51 @@ it.each(['Save', 'Use source values'])(
     } as Forkop.Outbound);
     await buttons.get(label)!({ currentTarget: { textContent: label } });
     expect(hideModal).not.toHaveBeenCalled();
+    expect(mocks.invalidateRuntimeMetadata).not.toHaveBeenCalled();
     expect(mocks.showToast).toHaveBeenCalledExactlyOnceWith(
       'Failed to apply configuration',
       'error',
     );
+  },
+);
+
+it.each(['Save', 'Use source values'])(
+  'refreshes URLTest metadata after the reload started by %s',
+  async (label) => {
+    const buttons = new Map<string, (event: unknown) => Promise<void>>();
+    vi.stubGlobal(
+      'E',
+      (tag: string, attrs: Record<string, unknown>, text: string) => {
+        if (tag === 'button')
+          buttons.set(text, attrs.click as (event: unknown) => Promise<void>);
+        return { value: attrs.value || '', style: {} };
+      },
+    );
+    const hideModal = vi.fn();
+    vi.stubGlobal('ui', { showModal: vi.fn(), hideModal });
+    mocks.save.mockResolvedValue({ code: 0 });
+    mocks.serviceStart.mockResolvedValue({
+      success: true,
+      data: { job_id: 'reload' },
+    });
+    mocks.waitJob.mockResolvedValue({ success: true, data: { success: true } });
+    mocks.sections.mockResolvedValue({ success: true, data: [] });
+    renderUrlTestEditorModal({
+      urlTestInfo: { code: 'group', sectionName: 'main' },
+    } as Forkop.Outbound);
+    await buttons.get(label)!({ currentTarget: { textContent: label } });
+    expect(mocks.refreshRuntimeUiState).toHaveBeenCalledExactlyOnceWith({
+      force: true,
+    });
+    expect(mocks.waitJob).toHaveBeenCalledBefore(
+      mocks.invalidateRuntimeMetadata,
+    );
+    expect(mocks.invalidateRuntimeMetadata).toHaveBeenCalledBefore(
+      mocks.refreshRuntimeUiState,
+    );
+    expect(mocks.refreshRuntimeUiState).toHaveBeenCalledBefore(mocks.sections);
+    expect(mocks.sections).toHaveBeenCalledOnce();
+    expect(hideModal).toHaveBeenCalledOnce();
   },
 );
 

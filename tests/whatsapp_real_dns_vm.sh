@@ -5,24 +5,30 @@ set -eu
 [ "${FORKOP_TEST_VM:-}" = 1 ] || exit 1
 ubus call system board | grep -qi VMware || exit 1
 LIB=${FORKOP_LIB:-/usr/lib/forkop}
-CORE=${FORKOP_TEST_CORE:-/usr/bin/sing-box}
+CORE=${FORKOP_TEST_CORE:-/usr/bin/xrust}
 WORK=${FORKOP_TEST_WORK:-/tmp/forkop-whatsapp-test}
 NS=wa-dns-$$
 CLIENT=wa-client-$$
 SERVER=wa-server-$$
 mkdir -p "$WORK"
-cleanup() {
-    ip netns pids "$SERVER" 2>/dev/null | xargs -r kill 2>/dev/null || true
-    ip netns del "$SERVER" 2>/dev/null || true
-    ip netns pids "$CLIENT" 2>/dev/null | xargs -r kill 2>/dev/null || true
-    ip netns del "$CLIENT" 2>/dev/null || true
-    ip netns pids "$NS" 2>/dev/null | xargs -r kill 2>/dev/null || true
-    ip netns del "$NS" 2>/dev/null || true
-}
-trap cleanup EXIT INT TERM
-ip netns add "$NS"
+. "$(dirname "$0")/helpers/test_netns.sh"
+add_test_netns "$NS"
+router_identity=$(netns_identity "/var/run/netns/$NS")
 ip -n "$NS" link set lo up
 r() { ip netns exec "$NS" "$@"; }
+stop_test_core() {
+    local pid="$1" attempt
+    signal_test_pid "$pid" TERM "$router_identity"
+    for attempt in 1 2 3 4 5; do
+        if ! kill -0 "$pid" 2>/dev/null; then
+            wait "$pid" 2>/dev/null || true
+            return 0
+        fi
+        sleep 1
+    done
+    echo "FAIL: Xrust process $pid did not stop in $NS" >&2
+    return 1
+}
 export WORK
 ucode -e '
 let fs = require("fs");
@@ -108,16 +114,15 @@ sleep 1
 r dnsmasq --keep-in-foreground --conf-file=/dev/null --no-resolv --no-hosts --local-ttl=60 --port=5301 \
     --address=/whatsapp.net/11.0.0.3 >"$WORK/custom-resolver.log" 2>&1 &
 sleep 1
-r "$CORE" run -c "$WORK/custom.config" >"$WORK/custom.log" 2>&1 &
+ip netns exec "$NS" "$CORE" run -c "$WORK/custom.config" >"$WORK/custom.log" 2>&1 &
+core_pid=$!
 sleep 2
 r dig @127.0.0.42 api.whatsapp.net A +short +time=2 +tries=1 | grep -qx 11.0.0.3
 echo 'PASS explicit DNS section takes precedence'
-ip netns pids "$NS" | while read -r pid; do
-    [ "$(cat /proc/$pid/comm)" = dnsmasq ] || kill "$pid" 2>/dev/null || true
-done
-sleep 1
+stop_test_core "$core_pid"
 for mode in off on off; do
-    r "$CORE" run -c "$WORK/$mode.config" >"$WORK/$mode.log" 2>&1 &
+    ip netns exec "$NS" "$CORE" run -c "$WORK/$mode.config" >"$WORK/$mode.log" 2>&1 &
+    core_pid=$!
     sleep 2
     for name in api.whatsapp.net web.whatsapp.com whatsapp.biz wa.me; do
         a=$(r dig @127.0.0.42 "$name" A +short +time=2 +tries=1)
@@ -134,15 +139,12 @@ for mode in off on off; do
     r dig @127.0.0.42 unrelated.example A +short +time=2 +tries=1 | grep -Eq '^198\.(18|19)\.'
     r dig @127.0.0.42 fakeip.podkop.fyi A +short +time=2 +tries=1 | grep -Eq '^198\.(18|19)\.'
     echo "PASS $mode WhatsApp A/AAAA; other domains and FakeIP control preserved"
-    ip netns pids "$NS" | while read -r pid; do
-        [ "$(cat /proc/$pid/comm)" = dnsmasq ] || kill "$pid" 2>/dev/null || true
-    done
-    sleep 1
+    stop_test_core "$core_pid"
 done
 echo "PASS $version DNS enable/disable/recovery"
 
 # Real client packets through Forkop-generated nftables and TPROXY rules.
-ip netns add "$CLIENT"
+add_test_netns "$CLIENT"
 ip -n "$CLIENT" link set lo up
 ip -n "$NS" link add br-lan type veth peer name wa-client
 ip -n "$NS" link set wa-client netns "$CLIENT"
@@ -150,7 +152,7 @@ ip -n "$NS" addr add 172.30.0.1/24 dev br-lan
 ip -n "$CLIENT" addr add 172.30.0.2/24 dev wa-client
 ip -n "$NS" link set br-lan up
 ip -n "$CLIENT" link set wa-client up
-ip netns add "$SERVER"
+add_test_netns "$SERVER"
 ip -n "$SERVER" link set lo up
 ip -n "$NS" link add wan type veth peer name wa-server
 ip -n "$NS" link set wa-server netns "$SERVER"
@@ -170,14 +172,20 @@ r ip rule add fwmark 0x04000000/0x04000000 table 100
 r ip route add local 0.0.0.0/0 dev lo table 100
 r ip -6 rule add fwmark 0x04000000/0x04000000 table 100
 r ip -6 route add local ::/0 dev lo table 100
+: > "$WORK/base.nft"
 FORKOP_NFT_BATCH_FILE="$WORK/base.nft" ucode -L "$LIB" "$LIB/nft/apply.uc" nft-create-runtime-base \
     WhatsAppTest localv4 subnets ports ip_ports interfaces br-lan 0x04000000 0x08000000 198.18.0.0/15 1602 0 localv6 subnets6 ip_ports6 2001:2::/112 ::1
+cat >"$WORK/priority.json" <<'EOF'
+{"section":[{".name":"vpn","action":"connection","ip_cidr":["11.0.0.0/24","2001:db8:2::/64"]}]}
+EOF
+FORKOP_NFT_BATCH_FILE="$WORK/base.nft" ucode -L "$LIB" "$LIB/nft/apply.uc" nft-add-section-priority-rules-fixture \
+    "$WORK/priority.json" WhatsAppTest interfaces localv4 localv6 0x04000000 198.18.0.0/15 2001:2::/112
 r nft -f "$WORK/base.nft"
 # Documentation prefixes are local-bypassed in production; remove that prefix
 # only inside this isolated test namespace to exercise the IPv6 capture path.
 r nft 'delete element inet WhatsAppTest localv6 { 2001:db8::/32 }'
-r nft 'add element inet WhatsAppTest subnets { 11.0.0.0/24 }'
-r nft 'add element inet WhatsAppTest subnets6 { 2001:db8:2::/64 }'
+r nft 'add element inet WhatsAppTest forkop_rule_vpn_subnets { 11.0.0.0/24 }'
+r nft 'add element inet WhatsAppTest forkop_rule_vpn_subnets6 { 2001:db8:2::/64 }'
 r "$CORE" run -c "$WORK/on.config" >"$WORK/traffic.log" 2>&1 &
 ip netns exec "$SERVER" socat TCP4-LISTEN:18080,bind=11.0.0.2,reuseaddr,fork EXEC:/bin/cat >"$WORK/echo4.log" 2>&1 &
 ip netns exec "$SERVER" socat UDP4-RECVFROM:18081,bind=11.0.0.2,fork EXEC:/bin/cat >>"$WORK/echo4.log" 2>&1 &
@@ -187,12 +195,17 @@ sleep 2
 r dig @127.0.0.42 api.whatsapp.net A +short | grep -qx 11.0.0.2
 r dig @127.0.0.42 api.whatsapp.net AAAA +short | grep -qx 2001:db8:2::2
 for destination in TCP4:11.0.0.2:18080 UDP4:11.0.0.2:18081 'TCP6:[2001:db8:2::2]:18080' 'UDP6:[2001:db8:2::2]:18081'; do
+    case "$destination" in TCP*) destination="$destination,connect-timeout=5";; esac
     result=$(printf 'whatsapp-probe\n' | ip netns exec "$CLIENT" socat -T 3 - "$destination")
     [ "$result" = whatsapp-probe ] || { echo "FAIL traffic $destination"; exit 1; }
     echo "PASS TPROXY $destination"
 done
 r nft list table inet WhatsAppTest >"$WORK/traffic.nft"
-grep -Eq 'tproxy.*counter packets [1-9]' "$WORK/traffic.nft"
+for proto in tcp udp; do
+    for family in ip ip6; do
+        grep -Eq "l4proto $proto tproxy $family to .*counter packets [1-9]" "$WORK/traffic.nft"
+    done
+done
 if ! grep -q 'outbound/direct\[test-direct\]' "$WORK/traffic.log"; then
     # Rust X logs the matching rule index instead of the outbound tag.
     indices=$(ucode -e 'let fs=require("fs"); let c=json(fs.readfile(getenv("WORK")+"/on.config")); let result=[]; for(let i=0;i<length(c.route.rules);i++) if(c.route.rules[i].outbound=="vpn-out") push(result,""+i); print(join("|",result));')

@@ -14,6 +14,7 @@ const BIN_PATH = getenv("FORKOP_BIN") || "/usr/bin/forkop";
 const CONFIG_NAME = getenv("FORKOP_CONFIG_NAME") || "forkop";
 const STATE_UC = getenv("FORKOP_SERVICE_STATE_UC") || LIB_DIR + "/service/state.uc";
 const UI_UC = LIB_DIR + "/service/ui.uc";
+const PACKAGE_UPGRADE_QUIESCE_FILE = getenv("FORKOP_PACKAGE_UPGRADE_QUIESCE_FILE") || "/var/run/forkop/package-upgrade.quiesce";
 const DIAGNOSTICS_UC = LIB_DIR + "/diagnostics/runtime.uc";
 const LIFECYCLE_UC = LIB_DIR + "/service/lifecycle.uc";
 const NFT_UC = LIB_DIR + "/nft/apply.uc";
@@ -47,8 +48,8 @@ function active() {
 
 function transitioning() {
     return locks.held(RELOAD_LOCK_DIR) ||
-        system("ucode -L " + quote(LIB_DIR) + " " + quote(UI_UC) +
-            " package-upgrade-transition-active >/dev/null 2>&1") == 0;
+        (fs.stat(PACKAGE_UPGRADE_QUIESCE_FILE) != null &&
+            system([ "ucode", "-L", LIB_DIR, UI_UC, "package-upgrade-transition-active" ]) == 0);
 }
 
 function xrust_runtime_kind() {
@@ -147,8 +148,7 @@ function main() {
             if (!replacement_attempted) {
                 replacement_attempted = true;
                 log("replacing the verified procd-owned deleted Xrust runtime", "warn");
-                if (system(quote(BIN_PATH) + " restart >/dev/null 2>&1") == 0 && xrust_runtime_kind() == "current")
-                    replacement_attempted = false;
+                system([ "ucode", "-L", LIB_DIR, LIB_DIR + "/service/initd.uc", "restart-deleted-service" ]);
             }
         }
         else if (kind == "current") {

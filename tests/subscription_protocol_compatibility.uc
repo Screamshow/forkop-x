@@ -524,4 +524,77 @@ expect(generate(manual,"0.0.27",work+"/kept.json","0")!=0,"manual Trojan link ac
 expect(index(last_log_line(),"manual outbound 'Trojan Manual' uses protocol trojan, which is not included in Xrust; remove it or use a VLESS or Hysteria2 connection")>=0,"old-core manual link error changed: "+last_log_line());
 expect(fs.readfile(work+"/kept.json")=="LAST_KNOWN_GOOD\n","manual failure replaced config");
 
+// Xray 26.12.22 exports one endpoint and user directly in settings.
+let flat_settings = {Address: "127.0.0.2", Port: 9443, ID: uuid, Encryption: "none"};
+let flat_outbound = {
+    protocol: "vless", tag: "flat",
+    settings: flat_settings,
+    streamSettings: {network: "xhttp", security: "tls",
+        tlsSettings: {serverName: "localhost", alpn: ["h2"]},
+        xhttpSettings: {path: "/flat", mode: "stream-one"}}
+};
+let legacy_settings = {vnext: [{
+    address: "127.0.0.1", port: 8443, users: [{id: uuid, flow: "xtls-rprx-vision"}]
+}]};
+let legacy_outbound = {protocol: "vless", tag: "legacy", settings: legacy_settings,
+    streamSettings: {security: "tls", tlsSettings: {serverName: "localhost"}}};
+for (let item in [
+    {...legacy_outbound, mux: {enabled: true, concurrency: 2}},
+    {...legacy_outbound, settings: {...legacy_settings, multiplex: {maxInnerConns: 2}}},
+    {...flat_outbound, mux: {enabled: true, concurrency: 2}},
+]) {
+    let nodes = normalize(sprintf("%J", {outbounds: [item]}));
+    expect(length(nodes) == 1 && nodes[0].type == "vless" && nodes[0].uuid == uuid &&
+        nodes[0].mux == null && nodes[0].multiplex == null,
+        "legacy Xray mux options must not enable sing-mux or lose VLESS");
+}
+let malformed_settings = [
+    {...flat_settings, VNEXT: legacy_settings.vnext},
+    {...flat_settings, vnext: null},
+    {...legacy_settings, id: ""},
+    {Address: flat_settings.Address, Port: 9443},
+    {...flat_settings, Address: " \t"},
+    {...flat_settings, Port: 0},
+    {...flat_settings, ID: {}},
+    {...flat_settings, Flow: "unknown"},
+    {...flat_settings, multiplex: {maxInnerConns: 4}},
+    {...flat_settings, reverse: {tag: "reverse"}},
+];
+let malformed = [];
+for (let i = 0; i < length(malformed_settings); i++)
+    push(malformed, {protocol: "vless", tag: "invalid-" + i, settings: malformed_settings[i]});
+let vless_shapes = normalize(sprintf("%J", [
+    {outbounds: [...malformed, legacy_outbound]},
+    {outbounds: [...malformed, flat_outbound]},
+]));
+function expect_vless_shapes(nodes, stage) {
+    expect(length(nodes) == 2, stage + ": valid VLESS lost or malformed settings accepted");
+    let legacy = filter(nodes, node => node.server == "127.0.0.1")[0];
+    let flat = filter(nodes, node => node.server == "127.0.0.2")[0];
+    expect(legacy?.server_port == 8443 && legacy.uuid == uuid &&
+        legacy.flow == "xtls-rprx-vision", stage + ": legacy VLESS account or endpoint changed");
+    expect(flat?.server_port == 9443 && flat.uuid == uuid && flat.encryption == null &&
+        flat.transport?.type == "xhttp" && flat.transport.mode == "stream-one" &&
+        flat.transport.path == "/flat" && flat.tls?.server_name == "localhost" &&
+        flat.tls.alpn[0] == "h2", stage + ": flat VLESS endpoint, TLS or transport changed");
+}
+expect_vless_shapes(vless_shapes, "normalization");
+let balanced_shapes = normalize(sprintf("%J", {
+    outbounds: [...malformed, legacy_outbound, flat_outbound],
+    routing: {
+        balancers: [{tag: "mixed", selector: ["invalid-", "legacy", "flat"]}],
+        rules: [{type: "field", network: "tcp", balancerTag: "mixed"}]
+    },
+}));
+expect_vless_shapes(filter(balanced_shapes, node => node.type == "vless"), "balancer normalization");
+let mixed_balancer = filter(balanced_shapes, node => node.__forkop_xray_balancer)[0];
+expect(length(mixed_balancer?.outbounds || []) == 2, "mixed balancer lost a member or kept malformed settings");
+write(work+"/cache/probe-subscription-1.json", {outbounds: vless_shapes});
+expect(generate(fixture, "0.0.73", work+"/generated.json", "1", xray_features) == 0,
+    "mixed flat and legacy VLESS generation failed: " + log_text());
+expect_vless_shapes(outbounds_of_type(json(fs.readfile(work+"/generated.json")), ["vless"]), "generation");
+if (xray_binary)
+    expect(run([xray_binary, "check", "-c", work+"/generated.json"]) == 0,
+        "Xrust rejected generated flat and legacy VLESS");
+
 print("Xrust protocol compatibility: legacy core rejected; unsupported nodes and references skipped; advertised Trojan and Xray features retained; last-good config and cache kept\n");

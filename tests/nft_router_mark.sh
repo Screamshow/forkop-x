@@ -43,6 +43,8 @@ esac
 exit 0
 EOF_IP
 chmod +x "$WORK_DIR/bin/ip"
+. "$(dirname "${BASH_SOURCE[0]}")/helpers/mock_routing_ip.sh"
+mock_routing_ip "$NFT_UC" "$WORK_DIR"
 
 : >"$IP_LOG"
 printf '105 vendor\n10000 third_party\n' >"$WORK_DIR/rt_tables"
@@ -161,11 +163,22 @@ let fakeip = $FAKEIP_MARK;
 let router = $ROUTER_MARK;
 print(sprintf('0x%08x', fakeip | router));")"
 for proto in tcp udp; do
-  grep -Fq "proxy meta mark & $capture_mask != 0 meta l4proto $proto tproxy ip to :1602" "$BATCH" ||
+  grep -Fq "proxy meta l4proto $proto tproxy ip to :1602" "$BATCH" ||
     fail "the router's own $proto traffic is not intercepted"
 done
-grep -Fq "proxy meta mark & $capture_mask == 0 return" "$BATCH" ||
+[ "$(grep -F 'add rule inet ForkopRouterTest proxy ' "$BATCH" | head -n 1)" = "add rule inet ForkopRouterTest proxy meta mark & $capture_mask == 0 return" ] ||
   fail 'unmarked traffic no longer leaves the interception chain early'
+for chain in priority_rules priority_output_rules; do
+  caller=mangle
+  [ "$chain" != priority_output_rules ] || caller=mangle_output
+  awk -v caller="$caller" -v target="$chain" '
+    $5 == caller && $6 == "ip" && $7 == "daddr" && $8 == "@localv4" && $9 == "return" { guarded=1 }
+    $5 == caller && $6 == "jump" && $7 == target { found=1; if (!guarded) exit 1 }
+    END { if (!found) exit 1 }
+  ' "$BATCH" || fail "$caller must skip local IPv4 before entering $chain"
+  grep -Fq "$chain ip daddr @forkop_rule_capture_" "$BATCH" ||
+    fail "$chain lost the IPv4 match or repeated its caller's local lookup"
+done
 
 grep -q "^add rule inet ForkopRouterTest mangle .*meta mark set $FAKEIP_MARK" "$BATCH" ||
   fail 'LAN traffic lost the FakeIP mark'

@@ -740,6 +740,20 @@ function migrate_legacy_outbound_json_detour(ctx, section, legacy_connection_kin
     delete_option(ctx, section, "outbound_detour_section");
 }
 
+function existing_json_tags(values) {
+    let taken = {};
+    for (let value in values) {
+        try {
+            let item = json(value);
+            let tag_name = type(item) == "object" ? trim(as_string(item.tag || "")) : "";
+            if (tag_name != "")
+                taken[tag_name] = true;
+        }
+        catch (e) {}
+    }
+    return taken;
+}
+
 function migrate_outbound_json_list(ctx, section, legacy_connection_kind) {
     migrate_legacy_outbound_json_detour(ctx, section, legacy_connection_kind);
 
@@ -755,25 +769,10 @@ function migrate_outbound_json_list(ctx, section, legacy_connection_kind) {
 
         if (type(outbound) == "object" && trim(as_string(outbound.tag || "")) == "") {
             let existing = option_list_values(section, "outbound_jsons");
-            let taken = {};
-            for (let value in existing) {
-                try {
-                    let item = json(value);
-                    let tag_name = type(item) == "object" ? trim(as_string(item.tag || "")) : "";
-                    if (tag_name != "")
-                        taken[tag_name] = true;
-                }
-                catch (e) {
-                }
-            }
-
             let base = xrust_constants.outbound_tag(
                 section_name(section) + "-json-" + (length(existing) + 1)
             );
-            let tag_name = base;
-            for (let suffix = 1; taken[tag_name]; suffix++)
-                tag_name = base + "-" + suffix;
-            outbound.tag = tag_name;
+            outbound.tag = common.allocate_tag(base, existing_json_tags(existing));
             set_option(ctx, section, "outbound_json", sprintf("%J", outbound));
         }
     }
@@ -1149,22 +1148,8 @@ function migration_port(value) {
     return value >= 1 && value <= 65535 ? value : null;
 }
 
-function unique_migration_tag(base, taken) {
-    base = trim(as_string(base));
-    if (base == "")
-        base = "http";
-    if (!taken[base])
-        return base;
-
-    for (let suffix = 1; suffix < 100000; suffix++) {
-        let candidate = base + "-" + suffix;
-        if (!taken[candidate])
-            return candidate;
-    }
-    return base + "-overflow";
-}
-
-function migrated_http_outbound(link, tag_name) {
+function migrated_http_outbound(link, taken) {
+    let original = link;
     link = core_url.strip_fragment(core_url.decode(link));
     let scheme = core_url.scheme(link);
     if (scheme != "http" && scheme != "https")
@@ -1178,7 +1163,7 @@ function migrated_http_outbound(link, tag_name) {
 
     let outbound = {
         type: "http",
-        tag: tag_name,
+        tag: common.allocate_tag(trim(as_string(core_url.fragment(original))) || "http", taken),
         server: host,
         server_port: port
     };
@@ -1200,29 +1185,17 @@ function migrate_http_connection_urls(ctx) {
 
     for (let section in ctx.model.sections) {
         let existing_jsons = option_list_values(section, "outbound_jsons");
-        let taken = {};
-        for (let value in existing_jsons) {
-            try {
-                let outbound = json(value);
-                let tag_name = type(outbound) == "object" ? trim(as_string(outbound.tag || "")) : "";
-                if (tag_name != "")
-                    taken[tag_name] = true;
-            }
-            catch (e) {
-            }
-        }
+        let taken = existing_json_tags(existing_jsons);
 
         let remaining_links = [];
         let migrated_jsons = [];
         for (let link in option_list_values(section, "selector_proxy_links")) {
-            let tag_name = unique_migration_tag(core_url.fragment(link), taken);
-            let outbound = migrated_http_outbound(link, tag_name);
+            let outbound = migrated_http_outbound(link, taken);
             if (outbound == null) {
                 push(remaining_links, link);
                 continue;
             }
 
-            taken[tag_name] = true;
             push(migrated_jsons, sprintf("%J", outbound));
         }
 

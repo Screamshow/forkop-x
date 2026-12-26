@@ -2,14 +2,22 @@
 let fs = require('fs');
 let dir = getenv('FORKOP_SUPPORT_DIR') || '/var/run/forkop/support';
 let action = ARGV[0] || '';
-if (action == '') {
-    // Some opkg versions omit the action. Require evidence of replacement.
+if (action == '' || action == 'remove') {
     let pid = ARGV[1] || '';
     let args = match(pid, /^[0-9]+$/) ? split(fs.readfile('/proc/' + pid + '/cmdline') || '', chr(0)) : [];
-    if (getenv('PKG_UPGRADE') != '1' &&
-        (!match(args[0] || '', /(^|\/)opkg(-cl)?$/) ||
-         (index(args, 'install') == -1 && index(args, 'upgrade') == -1)))
+    let opkg = match(args[0] || '', /(^|\/)opkg(-cl)?$/) != null;
+    let opkg_install = opkg && index(args, 'install') >= 0 && index(args, 'remove') < 0;
+    if (action == 'remove') {
+        // A forced downgrade can invoke prerm remove. The rollback flag
+        // alone is insufficient because recovery also removes extra packages.
+        if (getenv('FORKOP_OPKG_ROLLBACK') != '1' || !opkg_install ||
+            index(args, '--force-reinstall') < 0 || index(args, '--force-downgrade') < 0)
+            exit(1);
+    } else if ((opkg && index(args, 'remove') >= 0) ||
+        (getenv('PKG_UPGRADE') != '1' && !opkg_install && !(opkg && index(args, 'upgrade') >= 0))) {
+        // Some opkg versions omit the action. Require evidence of replacement.
         exit(1);
+    }
 } else if (action != 'upgrade') exit(1);
 
 if (trim(fs.readfile(dir + '/operation') || '') != 'start' ||

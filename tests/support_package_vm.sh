@@ -35,15 +35,16 @@ EOF
     lite=$FORKOP_SUPPORT_LITE_DIR
     mkdir "$lite"
     printf 'forkop-tailscale-lite\n' > "$lite/.forkop-lite"
-    : > "$lite/tailscale"
-    : > "$lite/tailscaled"
+    printf 'fixture\n' > "$lite/tailscale.combined"
+    /bin/ln -s tailscale.combined "$lite/tailscale"
+    /bin/ln -s tailscale.combined "$lite/tailscaled"
     for action in remove-lite remove-package; do
         handoff "$action"
         if /bin/sh "$worker"; then exit 1; fi
         test ! -f "$FORKOP_SUPPORT_PACKAGE_LOG"
         test -f "$lite/.forkop-lite"
     done
-    /bin/chmod 755 "$lite/tailscale" "$lite/tailscaled"
+    /bin/chmod 755 "$lite/tailscale.combined"
     handoff remove-lite
     /bin/sh "$worker"
     test ! -e "$lite"

@@ -606,34 +606,45 @@ function find_matching_source_cache(dir, source_section, expected_url, expected_
         if (name == source_section || !cache_section_is_safe(name))
             continue;
         record = source_cache.read(dir, name);
-        if (source_cache_matches_profile(record, expected_url, expected_user_agent, expected_hwid, default_user_agent))
+        if (source_cache_matches_profile(record, expected_url, expected_user_agent, expected_hwid, default_user_agent)) {
+            record.original_slot = name;
             return record;
+        }
     }
     return null;
 }
 
-function restore_persistent_subscription_cache(source_section, tmp_dir, persistent_dir, expected_url, expected_user_agent, expected_hwid, default_user_agent, runtime_snapshot) {
+function restore_persistent_subscription_cache(source_section, tmp_dir, persistent_dir, expected_url, expected_user_agent, expected_hwid, default_user_agent, runtime_snapshot, restored) {
     if (!cache_section_is_safe(source_section))
         return false;
 
     let runtime = source_cache.read(tmp_dir, source_section, true);
     let runtime_current = source_cache_matches_profile(runtime,
         expected_url, expected_user_agent, expected_hwid, default_user_agent);
-    let backup = !runtime_current && runtime_snapshot
-        ? find_matching_source_cache(runtime_snapshot, source_section, expected_url,
-            expected_user_agent, expected_hwid, default_user_agent)
-        : null;
-    if (backup == null && (!runtime_current || runtime.profile.metadata == null))
-        backup = find_matching_source_cache(persistent_dir, source_section, expected_url,
+    let record = runtime_current ? runtime : null;
+    if (record == null && runtime_snapshot)
+        record = find_matching_source_cache(runtime_snapshot, source_section, expected_url,
             expected_user_agent, expected_hwid, default_user_agent);
-    let record = runtime_current ? runtime : backup;
+    if (record == null)
+        record = find_matching_source_cache(persistent_dir, source_section, expected_url,
+            expected_user_agent, expected_hwid, default_user_agent);
+    else if (record.profile.metadata == null && persistent_dir) {
+        // Identical subscriptions can have different revisions. Recover only
+        // the metadata of the RAM record's own slot, even after reordering.
+        let backup = source_cache.read(persistent_dir, record.original_slot || source_section);
+        if (source_cache.same_profile(record.profile, backup.profile))
+            record.profile.metadata = backup.profile.metadata;
+    }
     if (record == null)
         return false;
-    if (backup != null && record.profile.metadata == null && source_cache.same_profile(record.profile, backup.profile))
-        record.profile.metadata = backup.profile.metadata;
 
     subscription_parser().repair_cached_outbounds(record.payload.outbounds, record.payload.format);
-    return source_cache.publish(source_json_path(tmp_dir, source_section), record.payload, record.profile, runtime.text);
+    let path = source_json_path(tmp_dir, source_section);
+    if (!source_cache.publish(path, record.payload, record.profile, runtime.text))
+        return false;
+    if (restored != null)
+        restored[source_section] = { stat: fs.stat(path), relocated: record.original_slot != null };
+    return true;
 }
 
 function subscription_source_profile(section, entry) {
@@ -1171,23 +1182,17 @@ function persist_subscription_cache(source_section, record) {
     return source_cache.publish(persistent_json, record.payload, record.profile);
 }
 
-function append_persistent_source_metadata(array_path, source_index, source_section) {
-    let metadata = cached_source_metadata(source_section);
-    if (!valid_metadata_object(metadata))
-        return false;
-
-    append_source_metadata(array_path, metadata, source_index, source_section);
-    return true;
-}
-
-function append_available_cached_metadata(array_path, section, source_index, source_section) {
+function append_available_cached_metadata(array_path, section, source_index, source_section, runtime) {
     if (array_path == null || array_path == "")
-        return false;
+        return;
 
-    let before = length(array_or_empty(read_json(array_path)));
-    append_persistent_source_metadata(array_path, source_index, source_section) ||
+    // prepare already resolved metadata using the original slot. Looking
+    // up the destination again could mix two revisions of the same URL.
+    let metadata = runtime != null ? runtime.profile.metadata : cached_source_metadata(source_section);
+    if (valid_metadata_object(metadata))
+        append_source_metadata(array_path, metadata, source_index, source_section);
+    else
         append_cached_metadata(array_path, FORKOP_SECTION_CACHE_DIR, section, FORKOP_SUBSCRIPTION_METADATA_DIR + "/" + section + ".json", source_index, source_section);
-    return length(array_or_empty(read_json(array_path))) > before;
 }
 
 function get_kernel_version() {
@@ -2123,8 +2128,26 @@ function ensure_subscription_source_for_prepare(state, section, source_index, en
     }
 
     let source_section = source_id(section_name_value, source_index);
-    if (ensure_current_subscription_cache(source_section, parsed)) {
-        append_available_cached_metadata(metadata_tmpfile, section_name_value, source_index, source_section);
+    // Reuse the read needed for metadata to validate the restored slot. A
+    // concurrent atomic replacement must go through normal repair again.
+    let slot = state.restored[source_section];
+    let restored = slot?.stat;
+    let runtime = null;
+    if (restored != null) {
+        let record = source_cache.read(TMP_SUBSCRIPTION_FOLDER, source_section);
+        let current = fs.stat(source_json_path(TMP_SUBSCRIPTION_FOLDER, source_section));
+        if (current?.type == "file" && current.mode == 0600 && current.inode == restored.inode &&
+            current.dev.major == restored.dev.major && current.dev.minor == restored.dev.minor &&
+            current.size == restored.size && current.mtime == restored.mtime &&
+            source_cache_matches_profile(record, parsed.url, parsed.user_agent, parsed.hwid, SUBSCRIPTION_USER_AGENT))
+            runtime = record;
+    }
+    if (runtime != null || ensure_current_subscription_cache(source_section, parsed)) {
+        // A section cache identifies only the destination index. After a
+        // move it cannot supply a missing label for the newly arrived feed.
+        if (runtime != null && slot.relocated && !valid_metadata_object(runtime.profile.metadata))
+            return true;
+        append_available_cached_metadata(metadata_tmpfile, section_name_value, source_index, source_section, runtime);
         return true;
     }
 
@@ -2217,7 +2240,7 @@ function prepared_runtime_cache_should_skip(sections, section_cache_dir, phase, 
             !runtime_cache_missing(sections, section_cache_dir));
 }
 
-function recover_subscription_sources_for_sections(sections) {
+function recover_subscription_sources_for_sections(sections, restored) {
     // Restore every source before downloads or persistence can overwrite old
     // indices. A RAM-only slot must survive a swap even if writing the
     // corresponding flash copy failed. Hard links keep the original bytes
@@ -2243,10 +2266,11 @@ function recover_subscription_sources_for_sections(sections) {
         for (let entry in connections.subscription_urls(section)) {
             index_value++;
             let parsed = subscription_source_profile(section, entry);
+            let source = source_id(section_name(section), index_value);
             if (type(parsed) == "object" && parsed.valid === true)
-                restore_persistent_subscription_cache(source_id(section_name(section), index_value),
+                restore_persistent_subscription_cache(source,
                     TMP_SUBSCRIPTION_FOLDER, FORKOP_PERSISTENT_SUBSCRIPTION_CACHE_DIR,
-                    parsed.url, parsed.user_agent, parsed.hwid, SUBSCRIPTION_USER_AGENT, snapshot);
+                    parsed.url, parsed.user_agent, parsed.hwid, SUBSCRIPTION_USER_AGENT, snapshot, restored);
         }
     }
     if (snapshot != "")
@@ -2295,6 +2319,7 @@ function prepare_subscription_caches(phase, already_prepared, no_refresh) {
     let state = {
         phase,
         sections,
+        restored: {},
         settings: uci_named_section("settings"),
         startup_blocked: false,
         startup_blocked_sections: "",
@@ -2302,7 +2327,7 @@ function prepare_subscription_caches(phase, already_prepared, no_refresh) {
         no_refresh: as_string(no_refresh) == "1"
     };
 
-    if (!recover_subscription_sources_for_sections(sections)) {
+    if (!recover_subscription_sources_for_sections(sections, state.restored)) {
         log_message("Cannot preserve current subscription sources for cache relocation", "error");
         return 1;
     }

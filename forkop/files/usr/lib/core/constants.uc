@@ -38,6 +38,7 @@ function constants_map() {
     c.FORKOP_LUCI_PACKAGE = c.FORKOP_LITE ? "luci-app-forkop-lite" : "luci-app-forkop";
     c.FORKOP_I18N_PACKAGE = c.FORKOP_LITE ? "luci-i18n-forkop-lite-ru" : "luci-i18n-forkop-ru";
     c.XRUST_PACKAGE = c.FORKOP_LITE ? "rust-x-lite" : "rust-x";
+    c.XRUST_PACKAGES = c.FORKOP_LITE ? [ c.XRUST_PACKAGE ] : [ c.XRUST_PACKAGE, "xrust" ];
     c.FORKOP_RELEASE_PATH = c.FORKOP_LITE ? "/forkop/lite/updates" : "/forkop/updates";
     c.XRUST_RELEASE_PATH = c.FORKOP_LITE ? "/forkop/lite/rust-x" : "/forkop/rust-x";
     c.FORKOP_CONFIG_NAME = env("FORKOP_CONFIG_NAME", "forkop");
@@ -130,7 +131,8 @@ function constants_map() {
 
 function print_shell_env(constants) {
     for (let name in sort(keys(constants)))
-        print(name, "=", shell_quote(constants[name]), "\n");
+        if (type(constants[name]) != "array")
+            print(name, "=", shell_quote(constants[name]), "\n");
 }
 
 function module_exports() {

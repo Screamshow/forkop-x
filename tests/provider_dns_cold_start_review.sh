@@ -15,7 +15,7 @@ printf '%s\n' '{"settings":{"dns_use_provider":"1","config_path":"/tmp/sing-box/
 LIB="$ROOT/forkop/files/usr/lib"
 generate() {
     ucode -L "$LIB" "$LIB/xrust/generator.uc" generate-config-fixture \
-        "$WORK/fixture.json" "$WORK/generated.json" 127.0.0.1 0 1 "" 1.14.2
+        "$WORK/fixture.json" "$WORK/generated.json" 127.0.0.1 0 1 "" 0.0.74
 }
 status=0
 generate > "$WORK/generator.log" 2>&1 || status=$?
@@ -39,6 +39,7 @@ function external_config_fingerprint(){return 'config';}
 function module_status(){return 0;}
 function module_success(mod,args){return args[0]!='has-list-update-sources' && args[0]!='has-nft-list-update-sources';}
 function acquire_start_subscription_update_lock(){return true;}
+function guard_cold_lists(){return 0;}
 function prepare_subscription_caches(){return 0;}
 function nft_candidate_begin(){return true;}
 function nft_rebuild_runtime(){return 0;}

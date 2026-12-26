@@ -2,6 +2,7 @@
 
 let fs = require("fs");
 let locks = require("core.locks");
+let process_identity = require("core.process_identity");
 let bytecode = require("core.bytecode");
 let constants = require("core.constants");
 let uci_core = require("core.uci");
@@ -202,11 +203,6 @@ function config_file_hash(path) {
     return length(fields) > 0 ? as_string(fields[0]) : "";
 }
 
-function pid_alive(pid) {
-    pid = as_string(pid);
-    return match(pid, /^[0-9]+$/) != null && command_success_from_args([ "kill", "-0", pid ]);
-}
-
 function acquire_runtime_dir_lock(lock_dir, owner_pid) {
     return locks.acquire(lock_dir, owner_pid);
 }
@@ -263,13 +259,28 @@ function start_failure_blocks_retry(path) {
     return file_exists(as_string(path || START_FAILURE_FILE));
 }
 
+function scheduled_start_worker(path) {
+    let record = match(first_line_value(path), /^([1-9][0-9]*) ([0-9]+)$/);
+    if (!record || process_identity.start_ticks(record[1]) !== record[2])
+        return null;
+    let args = split(as_string(fs.readfile("/proc/" + record[1] + "/cmdline")), "\0");
+    if (args[1] != "-c" || args[3] != "forkop-start-retry" || args[4] != path)
+        return null;
+    return process_identity.start_ticks(record[1]) === record[2] ? record[1] : null;
+}
+
 function cancel_scheduled_start_retry(path) {
     path = as_string(path || START_RETRY_PID_FILE);
-    let pid = first_line_value(path);
-    if (pid_alive(pid))
+    let pid = scheduled_start_worker(path);
+    if (pid != null)
         command_success_from_args([ "kill", pid ]);
     if (file_exists(path))
         unlink_file(path);
+}
+
+function reset_start_retry() {
+    clear_start_retry(START_RETRY_FILE);
+    cancel_scheduled_start_retry(START_RETRY_PID_FILE);
 }
 
 function schedule_start_retry(path, delay_seconds) {
@@ -278,23 +289,27 @@ function schedule_start_retry(path, delay_seconds) {
     if (!numeric_text(delay_seconds))
         delay_seconds = "30";
 
-    let scheduled_pid = first_line_value(path);
-    if (pid_alive(scheduled_pid))
+    if (scheduled_start_worker(path) != null)
         return true;
     if (file_exists(path))
         unlink_file(path);
     if (!ensure_parent_dir(path))
         return false;
 
+    // Revoking or replacing the marker also cancels a sleeping retry when
+    // its original shell could not be signalled (e.g. during an upgrade).
     let worker = command_from_args([ "sleep", delay_seconds ]) +
-        "; " + command_from_args([ "rm", "-f", path ]) +
+        '; read -r owner ticks < "$1" && [ "$owner" = "$$" ] || exit 0' +
+        '; rm -f "$1"' +
         "; exec " + command_from_args([ SERVICE_INIT, "retry_start_on_wan_up" ]);
-    let result = command_capture(command_from_args([ "sh", "-c", worker ]) + " >/dev/null 2>&1 & echo $!");
+    let result = command_capture(command_from_args([ "sh", "-c", worker, "forkop-start-retry", path ]) +
+        " </dev/null >/dev/null 2>&1 & echo $!");
     let pid = trim(result.output);
-    if (result.status != 0 || !numeric_text(pid))
+    let ticks = process_identity.start_ticks(pid);
+    if (result.status != 0 || ticks == null)
         return false;
 
-    return write_text_file(path, pid + "\n");
+    return write_text_file(path, pid + " " + ticks + "\n");
 }
 
 function run_pending_reload_if_requested(path, init_script) {
@@ -577,15 +592,13 @@ function handle_wan_up(owner_pid, interface_name) {
     );
 
     if (action == "reload") {
-        clear_start_retry(START_RETRY_FILE);
-        cancel_scheduled_start_retry(START_RETRY_PID_FILE);
+        reset_start_retry();
         command_success_from_args([ "logger", "-t", SERVICE_NAME, "[info] Reloading Forkop after monitored WAN came up" ]);
         return command_status_from_args([ SERVICE_INIT, "reload", "badwan_interface_up" ]);
     }
 
     if (action == "skip_running") {
-        clear_start_retry(START_RETRY_FILE);
-        cancel_scheduled_start_retry(START_RETRY_PID_FILE);
+        reset_start_retry();
         return 0;
     }
 
@@ -692,13 +705,10 @@ function start_service(reason, owner_pid) {
     // startup without re-entering the public CLI dispatcher.
     let status = module_status(LIFECYCLE_UC, [ "start" ]);
     release_runtime_dir_lock(RELOAD_LOCK_DIR);
-    if (status == 0) {
-        clear_start_retry(START_RETRY_FILE);
-        cancel_scheduled_start_retry(START_RETRY_PID_FILE);
-    }
+    if (status == 0)
+        reset_start_retry();
     else if (start_failure_blocks_retry(START_FAILURE_FILE)) {
-        clear_start_retry(START_RETRY_FILE);
-        cancel_scheduled_start_retry(START_RETRY_PID_FILE);
+        reset_start_retry();
         command_success_from_args([ "logger", "-t", SERVICE_NAME, "[error] Forkop startup retry suppressed because the failure requires configuration or operator action; see the fatal startup error in LuCI logs" ]);
     }
     else {
@@ -726,11 +736,16 @@ function main_service() {
     return status;
 }
 
-function restart_service(owner_pid) {
+function restart_service(owner_pid, deleted_only) {
     if (!acquire_start_lock())
         return 1;
-    clear_start_retry(START_RETRY_FILE);
-    cancel_scheduled_start_retry(START_RETRY_PID_FILE);
+    // A concurrent stop, update or procd respawn may have won the lock
+    // since the watchdog observed the old executable.
+    if (deleted_only && module_status(LIB_DIR + "/service/state.uc", [ "sing-box-deleted-owned-service-runtime" ]) != 0) {
+        release_runtime_dir_lock(RELOAD_LOCK_DIR);
+        return 1;
+    }
+    reset_start_retry();
     let job_id = begin_external_service_action("restart", "initd", owner_pid);
     // Public CLI restart shares this lock with UCI/subscription reloads.
     // Invoke the lifecycle directly to avoid re-entering this dispatcher.
@@ -758,8 +773,7 @@ function stop_finish(job_id, status) {
 function stop_service(owner_pid) {
     if (!acquire_runtime_dir_lock_wait(RELOAD_LOCK_DIR, owner_pid_value(), START_RUNTIME_LOCK_WAIT_SECONDS))
         return 1;
-    clear_start_retry(START_RETRY_FILE);
-    cancel_scheduled_start_retry(START_RETRY_PID_FILE);
+    reset_start_retry();
     let job_id = begin_external_service_action("stop", "initd", owner_pid);
     if (!file_executable(BIN_PATH)) {
         restore_dnsmasq_failsafe();
@@ -1011,6 +1025,8 @@ else if (mode == "stop-service")
     exit(stop_service(ARGV[1]));
 else if (mode == "restart-service")
     exit(restart_service(ARGV[1]));
+else if (mode == "restart-deleted-service")
+    exit(restart_service(owner_pid_value(), true));
 else if (mode == "reload-begin-fixture") {
     let plan = reload_begin_value(ARGV[1], ARGV[2] || "0", ARGV[3], ARGV[4], ARGV[5]);
     shell_assignment("INITD_RELOAD_ACTION", plan.action);
