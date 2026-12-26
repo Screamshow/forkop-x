@@ -209,52 +209,58 @@ it.each([
     suspend: () => showTab('monitoring'),
     resume: () => showTab('dashboard'),
   },
-])('discards an old sections response after $after', async ({ suspend, resume }) => {
-  const sections = (name: string) => [
-    {
-      code: name,
-      sectionName: name,
-      displayName: name,
-      outbounds: [],
-      withTagSelect: false,
-    },
-  ];
-  const initial = sections('initial');
-  const readResult = (name: string) => ({ success: true, data: sections(name) });
-  type ResolveRead = (result: ReturnType<typeof readResult>) => void;
-  let resolveFirst!: ResolveRead;
-  let resolveNext!: ResolveRead;
-  mocks.sections
-    .mockReturnValueOnce(
-      new Promise((resolve) => {
-        resolveFirst = resolve;
-      }),
-    )
-    .mockReturnValueOnce(
-      new Promise((resolve) => {
-        resolveNext = resolve;
-      }),
-    );
-  store.set({
-    sectionsWidget: { ...store.get().sectionsWidget, data: initial },
-  });
+])(
+  'discards an old sections response after $after',
+  async ({ suspend, resume }) => {
+    const sections = (name: string) => [
+      {
+        code: name,
+        sectionName: name,
+        displayName: name,
+        outbounds: [],
+        withTagSelect: false,
+      },
+    ];
+    const initial = sections('initial');
+    const readResult = (name: string) => ({
+      success: true,
+      data: sections(name),
+    });
+    type ResolveRead = (result: ReturnType<typeof readResult>) => void;
+    let resolveFirst!: ResolveRead;
+    let resolveNext!: ResolveRead;
+    mocks.sections
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveFirst = resolve;
+        }),
+      )
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveNext = resolve;
+        }),
+      );
+    store.set({
+      sectionsWidget: { ...store.get().sectionsWidget, data: initial },
+    });
 
-  showTab('dashboard');
-  expect(mocks.sections).toHaveBeenCalledOnce();
-  suspend();
-  resume();
-  suspend();
-  resume();
-  await vi.advanceTimersByTimeAsync(0);
-  expect(mocks.sections).toHaveBeenCalledOnce();
+    showTab('dashboard');
+    expect(mocks.sections).toHaveBeenCalledOnce();
+    suspend();
+    resume();
+    suspend();
+    resume();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.sections).toHaveBeenCalledOnce();
 
-  resolveFirst(readResult('old'));
-  await vi.advanceTimersByTimeAsync(0);
-  expect(store.get().sectionsWidget.data).toEqual(initial);
-  expect(mocks.sections).toHaveBeenCalledTimes(2);
+    resolveFirst(readResult('old'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.get().sectionsWidget.data).toEqual(initial);
+    expect(mocks.sections).toHaveBeenCalledTimes(2);
 
-  resolveNext(readResult('current'));
-  await vi.advanceTimersByTimeAsync(0);
-  expect(store.get().sectionsWidget.data).toEqual(sections('current'));
-  expect(mocks.sections).toHaveBeenCalledTimes(2);
-});
+    resolveNext(readResult('current'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.get().sectionsWidget.data).toEqual(sections('current'));
+    expect(mocks.sections).toHaveBeenCalledTimes(2);
+  },
+);

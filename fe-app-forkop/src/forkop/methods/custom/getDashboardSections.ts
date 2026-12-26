@@ -213,15 +213,15 @@ function hasClashProxyMap(data: unknown): data is ClashAPI.Proxies {
   const proxies = (data as Partial<ClashAPI.Proxies> | null)?.proxies;
   return Boolean(
     proxies &&
-    typeof proxies === 'object' &&
-    !Array.isArray(proxies) &&
-    Object.values(proxies).every(
-      (proxy) =>
-        typeof proxy?.type === 'string' &&
-        (proxy.all == null ||
-          (Array.isArray(proxy.all) &&
-            proxy.all.every((tag) => typeof tag === 'string'))),
-    ),
+      typeof proxies === 'object' &&
+      !Array.isArray(proxies) &&
+      Object.values(proxies).every(
+        (proxy) =>
+          typeof proxy?.type === 'string' &&
+          (proxy.all == null ||
+            (Array.isArray(proxy.all) &&
+              proxy.all.every((tag) => typeof tag === 'string'))),
+      ),
   );
 }
 

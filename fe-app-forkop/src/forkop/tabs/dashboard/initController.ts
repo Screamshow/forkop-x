@@ -552,8 +552,7 @@ function connectToClashSockets(dataUpdatesId: number) {
   }
 
   const session = ++dashboardSocketSession;
-  const isCurrent = () =>
-    session === dashboardSocketSession && canUpdate();
+  const isCurrent = () => session === dashboardSocketSession && canUpdate();
   const onFallback = () => startMetricsPolling(isCurrent);
   const subscribe = (path: string, onData: (message: string) => void) =>
     startDirectConnections({

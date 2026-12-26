@@ -1581,22 +1581,25 @@ describe('getDashboardSections', () => {
     { proxies: { 'main-out': null } },
     { proxies: { 'main-out': { type: 'Selector', all: 'proxy-1' } } },
     { proxies: { 'main-out': { type: 'Selector', all: ['proxy-1', 42] } } },
-  ])('uses rpcd fallback for a malformed HTTP 200 response %#', async (data) => {
-    mocks.getConfigSections.mockResolvedValue([proxySection()]);
-    mocks.canUseDirectClashApi.mockReturnValue(true);
-    const request = vi.fn().mockResolvedValue({
-      ok: true,
-      json: async () => data,
-    });
-    vi.stubGlobal('fetch', request);
+  ])(
+    'uses rpcd fallback for a malformed HTTP 200 response %#',
+    async (data) => {
+      mocks.getConfigSections.mockResolvedValue([proxySection()]);
+      mocks.canUseDirectClashApi.mockReturnValue(true);
+      const request = vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => data,
+      });
+      vi.stubGlobal('fetch', request);
 
-    const result = await getDashboardSections();
+      const result = await getDashboardSections();
 
-    expect(request).toHaveBeenCalledOnce();
-    expect(mocks.getClashApiProxies).toHaveBeenCalledOnce();
-    expect(result.success).toBe(true);
-    expect(result.data[0].outbounds.length).toBeGreaterThan(0);
-  });
+      expect(request).toHaveBeenCalledOnce();
+      expect(mocks.getClashApiProxies).toHaveBeenCalledOnce();
+      expect(result.success).toBe(true);
+      expect(result.data[0].outbounds.length).toBeGreaterThan(0);
+    },
+  );
 
   it('accepts a valid empty proxy map without repeating the request over rpcd', async () => {
     mocks.getConfigSections.mockResolvedValue([]);
