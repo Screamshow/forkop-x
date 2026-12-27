@@ -666,7 +666,10 @@ export const ForkopShellMethods = {
     if ((response.code ?? 0) !== 0 || !parsedResponse) {
       return {
         success: false,
-        error: response.stderr || _('Subscription update failed'),
+        error:
+          parsedResponse?.message ||
+          response.stderr ||
+          _('Subscription update failed'),
       } as Forkop.MethodFailureResponse;
     }
 

@@ -1,5 +1,43 @@
+import { subscriptionApplyAlert } from './subscriptionApplyAlert.service';
+
 // Translate known Forkop messages; preserve the original log for diagnostics.
 export function getLogErrorMessage(line: string): string | null {
+  const emptyGroup = line.match(
+    /(URLTest|Priority) group '(.+)' in rule '(.+)' has no usable proxy outbounds after filtering/,
+  );
+  if (emptyGroup) {
+    const labels = emptyGroup.slice(1);
+    return _(
+      'No servers match the filters in %s group “%s” in rule “%s”. Check the filters and update the subscription again.',
+    ).replace(/%s/g, () => labels.shift() ?? '%s');
+  }
+  if (
+    line.includes(
+      'Cannot compare the updated subscription configuration; preserving the running runtime',
+    )
+  ) {
+    return _(
+      'Could not compare the updated subscription configuration. The previous working configuration is still active.',
+    );
+  }
+  const applyFailure = line.match(
+    /\[subscription-apply-failed\]\s+(previous|recovery_failed|applied|unknown):\s+([\w-]+)/,
+  );
+  if (applyFailure) {
+    const [, state, reason] = applyFailure;
+    return (
+      subscriptionApplyAlert({
+        state:
+          state === 'previous' ||
+          state === 'recovery_failed' ||
+          state === 'applied'
+            ? state
+            : 'unknown',
+        reason,
+        section: '',
+      })?.message ?? null
+    );
+  }
   if (
     line ===
     'The generated Xrust configuration is invalid. Previous configuration recovery was requested. Correct the settings and apply them again; see the system log for details.'

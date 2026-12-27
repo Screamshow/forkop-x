@@ -2,14 +2,23 @@
 
 let fs = require("fs");
 let xhttp_quic = require("subscription.xhttp_quic");
+let xhttp_h2 = require("subscription.xhttp_h2");
+let vless_flow = require("subscription.vless_flow");
+let xray_options = require("subscription.xray_options");
 let common = require("core.common");
 let core_url = require("core.url");
+let core_ip = require("core.ip");
 
 const DECODED_SUBSCRIPTION_MAX_BYTES = 16 * 1024 * 1024;
 const SOCKS_TRANSPORT_CHECK_VERSION = 2;
+const INCOMPATIBLE_XRAY_OPTION = "Incompatible Xray subscription option: ";
 
 function as_string(value) {
     return value == null ? "" : "" + value;
+}
+
+function shell_quote(value) {
+    return "'" + replace(as_string(value), /'/g, "'\\''") + "'";
 }
 
 function trim(value) {
@@ -140,7 +149,7 @@ const XHTTP_OPTION_KEYS = [
         "xPaddingMethod", "x_padding_method",
         "sessionIDTable", "SessionIDTable", "session_id_table",
         "sessionIDLength", "SessionIDLength", "session_id_length",
-        "xmux"
+        "xmux", "h2Params"
 ];
 
 function xhttp_copy_known_settings(target, source) {
@@ -398,8 +407,19 @@ function xhttp_apply_quic_params(transport, security, alpn, finalmask) {
         transport.quic_params = quic;
 }
 
-function xhttp_apply_query_settings(result, query, xray_json) {
+function xhttp_apply_query_settings(result, query, xray_json, penetrated_sockopt) {
     let extra = xhttp_extra_settings(query);
+    let h2_value = xray_json
+        ? (query.extra == null ? query.h2Params : query.extra.h2Params)
+        : (query.h2Params ?? extra.h2Params);
+    if (h2_value != null) {
+        let h2 = xhttp_h2.normalize(h2_value);
+        if (h2.error)
+            die(INCOMPATIBLE_XRAY_OPTION + h2.error);
+        if (length(keys(h2.params)))
+            result.h2_params = h2.params;
+    }
+
     xhttp_apply_quic_params(result, query.security, query.alpn, query.fm);
     let headers = xhttp_setting_value(query, extra, "headers", "headers");
     if (type(headers) == "object")
@@ -424,9 +444,23 @@ function xhttp_apply_query_settings(result, query, xray_json) {
     }
     if (download == null)
         return;
-    if (type(download) == "object" && length(keys(download)) == 1 && type(download.xhttpSettings) == "object")
+    if (type(download) == "object" && length(keys(download)) == 1 && type(download.xhttpSettings) == "object") {
+        let legacy = download.xhttpSettings;
+        let h2 = xhttp_h2.normalize(legacy.extra == null ? legacy.h2Params : xhttp_object_arg(legacy.extra).h2Params);
+        if (h2.error)
+            die(INCOMPATIBLE_XRAY_OPTION + h2.error + " in downloadSettings");
+        if (length(keys(h2.params)))
+            die(INCOMPATIBLE_XRAY_OPTION + "downloadSettings.h2Params requires a separate download endpoint");
         return;
-    result.download_settings = xray_xhttp_download(download, !xray_json);
+    }
+    try {
+        result.download_settings = xray_xhttp_download(download, !xray_json, penetrated_sockopt);
+    } catch (e) {
+        let message = as_string(e);
+        if (starts_with(message, INCOMPATIBLE_XRAY_OPTION))
+            die(message + " on the download connection");
+        die(e);
+    }
 }
 
 function json_decode_text(text) {
@@ -1018,16 +1052,12 @@ function normalize_vless_encryption(value) {
     return value != "" && value != "none" ? value : "";
 }
 
-function vless_flow_supported(flow) {
-    return flow == null || flow == "" || flow == "xtls-rprx-vision";
-}
-
 function process_vless(raw, url) {
     if (url.host == "" || !valid_port(url.port) || url.userinfo == "")
         return null;
 
     let flow = url.query.flow || "";
-    if (!vless_flow_supported(flow))
+    if (!vless_flow.supported(flow))
         return null;
 
     let packet_encoding = url.query.packetEncoding || "";
@@ -1419,6 +1449,8 @@ function parse_share_link(line, repairing_cache) {
         if (url.scheme == "hysteria2" || url.scheme == "hy2")
             return process_hysteria2(line, url);
     } catch (e) {
+        if (repairing_cache && starts_with(as_string(e), INCOMPATIBLE_XRAY_OPTION))
+            return null;
         if (as_string(e) != INVALID_CERTIFICATE_PIN)
             die(e);
         warn(e, "\n");
@@ -1777,7 +1809,7 @@ function parse_clash_record(record) {
         let flow = as_string(record.flow);
         let packet_encoding = normalize_packet_encoding(record["packet-encoding"] || record.packetEncoding || "");
         let encryption = normalize_vless_encryption(record.encryption || "");
-        if (uuid == "" || !vless_flow_supported(flow))
+        if (uuid == "" || !vless_flow.supported(flow))
             return null;
         let outbound = { type: "vless", tag: name, server: server, server_port: port, uuid: uuid };
         if (encryption != "")
@@ -1893,7 +1925,7 @@ function normalize_clash_yaml(input_file, output_file) {
     });
 }
 
-function normalize_uri_list_data(data, output_file) {
+function write_uri_list_data(data, output_file) {
     data = as_string(data);
     if (index(data, "\r") >= 0)
         data = replace(data, /\r/g, "");
@@ -2349,13 +2381,39 @@ function file_looks_like_uri_list(input_file) {
     return false;
 }
 
-function normalize_uri_list_file(input_file, output_file, strip_metadata) {
+function write_uri_list_file(input_file, output_file, strip_metadata) {
     let input = fs.open(input_file, "r");
     if (!input)
         return false;
     let ok = normalize_uri_list_stream(input, output_file, strip_metadata);
     input.close();
     return ok;
+}
+
+function publish_uri_list(output_file, writer) {
+    let temporary = fs.popen("mktemp " + shell_quote(output_file + ".forkop.XXXXXX"), "r");
+    if (temporary == null)
+        return false;
+    let stage = trim(temporary.read("line") || "");
+    if (temporary.close() != 0 || stage == "")
+        return false;
+    try {
+        if (writer(stage) && fs.rename(stage, output_file))
+            return true;
+    } catch (e) {
+        fs.unlink(stage);
+        die(e);
+    }
+    fs.unlink(stage);
+    return false;
+}
+
+function normalize_uri_list_data(data, output_file) {
+    return publish_uri_list(output_file, stage => write_uri_list_data(data, stage));
+}
+
+function normalize_uri_list_file(input_file, output_file, strip_metadata) {
+    return publish_uri_list(output_file, stage => write_uri_list_file(input_file, stage, strip_metadata));
 }
 
 function normalize_uri_list(input_file, output_file) {
@@ -2488,7 +2546,29 @@ function xray_stream_fields(value) {
 function xray_tls_fields(value) {
     return xray_config_fields(value, ["pinnedPeerCertSha256", "verifyPeerCertByName", "pinSHA256",
         "serverName", "server_name", "sni", "alpn", "allowInsecure", "insecure", "fingerprint", "fp",
-        "password", "publicKey", "public_key", "shortId", "short_id", "supportX25519MLKEM768", "mldsa65Verify"]);
+        "password", "publicKey", "public_key", "shortId", "short_id", "supportX25519MLKEM768", "mldsa65Verify",
+        "curvePreferences", "minVersion", "maxVersion", "cipherSuites"]);
+}
+
+function xray_stream_domain_strategy(stream, outbound_sockopt, supported) {
+    let legacy = xray_options.normalize_domain_strategy(xray_config_fields(outbound_sockopt, ["domainStrategy"]).domainStrategy);
+    let native = xray_options.normalize_domain_strategy(xray_config_fields(stream.sockopt, ["domainStrategy"]).domainStrategy);
+    if (legacy.error || legacy.strategy != "" || native.error || (!supported && native.strategy != ""))
+        die(INCOMPATIBLE_XRAY_OPTION + "sockopt.domainStrategy is unsupported");
+    return native.strategy;
+}
+
+function xray_simple_sockopt(value) {
+    if (value == null)
+        return true;
+    if (type(value) != "object")
+        return false;
+    for (let key, option in value) {
+        let name = lc(key);
+        if (name != "domainstrategy" && (name != "penetrate" || (option != null && type(option) != "bool")))
+            return false;
+    }
+    return true;
 }
 
 function xray_stream_network(stream) {
@@ -2548,6 +2628,26 @@ function xray_tls_from_stream(stream, network) {
 
     let settings = xray_tls_fields(security == "reality" ? stream.realitySettings : stream.tlsSettings);
     let tls = { enabled: true };
+    let curves = xray_options.normalize_go_curves(settings.curvePreferences);
+    if (curves.error)
+        die(INCOMPATIBLE_XRAY_OPTION + curves.error);
+    let ordinary_tls = security == "tls" && lc(as_string(settings.fingerprint)) == "unsafe";
+    if (length(curves.curves)) {
+        if (!ordinary_tls)
+            die(INCOMPATIBLE_XRAY_OPTION + "tlsSettings.curvePreferences requires fingerprint=unsafe on TLS");
+        if (as_string(settings.cipherSuites) != "" ||
+            (settings.minVersion != null && index(["", "1.2", "1.3"], settings.minVersion) < 0) ||
+            (settings.maxVersion != null && index(["", "1.2", "1.3"], settings.maxVersion) < 0) ||
+            (settings.maxVersion == "1.2" &&
+                (settings.minVersion == "1.3" ||
+                    (length(curves.curves) == 1 && curves.curves[0] == "x25519mlkem768"))))
+            die(INCOMPATIBLE_XRAY_OPTION + "unsupported TLS version or cipher settings with curvePreferences");
+        tls.curve_preferences = curves.curves;
+        if (settings.minVersion)
+            tls.min_version = settings.minVersion;
+        if (settings.maxVersion)
+            tls.max_version = settings.maxVersion;
+    }
     add_xray_tls_verification(tls, settings.pinnedPeerCertSha256, settings.verifyPeerCertByName);
     add_certificate_pins(tls, settings.pinSHA256);
     let server_name = xray_first_string([settings.serverName, settings.server_name, settings.sni]);
@@ -2559,7 +2659,8 @@ function xray_tls_from_stream(stream, network) {
     if (length(alpn) > 0)
         tls.alpn = alpn;
 
-    xray_add_utls(tls, settings.fingerprint || settings.fp || "");
+    if (!ordinary_tls)
+        xray_add_utls(tls, settings.fingerprint || settings.fp || "");
 
     if (security == "reality") {
         tls.reality = { enabled: true };
@@ -2595,7 +2696,8 @@ function xray_xhttp_fields(value, depth) {
                 settings.xmux[key] = xray_config_fields(value, ["from", "to"]);
     }
     for (let key, value in settings) {
-        if (type(value) == "object" && (key == "xmux" || key == "headers" || key == "downloadSettings"))
+        if (type(value) == "object" && (key == "xmux" || key == "headers" ||
+            key == "downloadSettings" || key == "h2Params"))
             continue;
         if (key == "extra" || key == "xhttpSettings") {
             if (depth < 3)
@@ -2690,7 +2792,13 @@ function xray_transport_from_stream(stream, legacy_download_headers) {
         if (legacy_download_headers && type(settings.headers) == "object")
             result.headers = settings.headers;
         // Xray uses extra for every option except the outer host, path and mode.
-        xhttp_apply_query_settings(result, settings.extra == null ? settings : { extra: settings.extra }, true);
+        let penetrate = xray_config_fields(stream.sockopt, ["penetrate"]).penetrate;
+        if (penetrate != null && type(penetrate) != "bool")
+            die(INCOMPATIBLE_XRAY_OPTION + "sockopt.penetrate must be a boolean");
+        if (penetrate === true && !xray_simple_sockopt(stream.sockopt))
+            die(INCOMPATIBLE_XRAY_OPTION + "unsupported XHTTP sockopt.penetrate options");
+        xhttp_apply_query_settings(result, settings.extra == null ? settings : { extra: settings.extra }, true,
+            penetrate === true ? stream.sockopt : null);
         xhttp_apply_quic_params(result, stream.security, xray_tls_fields(stream.tlsSettings).alpn, stream.finalmask);
         return result;
     }
@@ -2698,9 +2806,9 @@ function xray_transport_from_stream(stream, legacy_download_headers) {
     return null;
 }
 
-xray_xhttp_download = function(download, legacy_download_headers) {
+xray_xhttp_download = function(download, legacy_download_headers, penetrated_sockopt) {
     if (type(download) != "object")
-        die("Invalid XHTTP download settings\n");
+        die(INCOMPATIBLE_XRAY_OPTION + "invalid XHTTP downloadSettings");
     let destination = xray_config_fields(download, ["address", "port"]);
     let server = as_string(destination.address);
     let port = xray_valid_port_value(destination.port);
@@ -2709,13 +2817,19 @@ xray_xhttp_download = function(download, legacy_download_headers) {
     let extra = xhttp_object_arg(settings.extra);
     let security = lc(as_string(download.security || "none"));
     let network = lc(as_string(download.method || download.network || "xhttp"));
+    let download_strategy = xray_stream_domain_strategy(download, null, true);
+    if (!xray_simple_sockopt(download.sockopt))
+        die(INCOMPATIBLE_XRAY_OPTION + "unsupported XHTTP downloadSettings.sockopt");
+    if (penetrated_sockopt != null)
+        download_strategy = xray_stream_domain_strategy({ sockopt: penetrated_sockopt }, null, true);
+    if (download_strategy != "" && download.finalmask != null)
+        die(INCOMPATIBLE_XRAY_OPTION + "sockopt.domainStrategy is unsupported with download FinalMask");
     if (server == "" || port == null || (network != "xhttp" && network != "splithttp") ||
         (security != "none" && security != "tls" && security != "reality") ||
         xray_stream_error({ ...download, network }) != "" ||
-        length(keys(object_or_empty(download.sockopt))) > 0 ||
         settings.downloadSettings != null || extra.downloadSettings != null ||
         xhttp_object_arg(xhttp_object_arg(extra.xhttpSettings).extra).downloadSettings != null)
-        die("Unsupported XHTTP download settings\n");
+        die(INCOMPATIBLE_XRAY_OPTION + "unsupported XHTTP downloadSettings");
     let result = {
         server: server,
         server_port: port,
@@ -2726,6 +2840,8 @@ xray_xhttp_download = function(download, legacy_download_headers) {
     delete result.transport.mode;
     if (security != "none")
         result.tls = xray_tls_from_stream(download, "xhttp");
+    if (download_strategy != "")
+        result.xray_domain_strategy = download_strategy;
     apply_xray_tcp_finalmask(result, download.finalmask);
     return result;
 };
@@ -2733,6 +2849,59 @@ xray_xhttp_download = function(download, legacy_download_headers) {
 function xray_display_name(original_tag) {
     original_tag = as_string(original_tag);
     return original_tag;
+}
+
+function xray_plain_ipv6_literal(server) {
+    if (!core_ip.valid_ipv6(server))
+        return false;
+    if (index(server, ".") >= 0) {
+        let last_colon = rindex(server, ":");
+        if (!core_ip.valid_ipv4(substr(server, last_colon + 1), false, true))
+            return false;
+        // The dotted quad occupies the last two groups, outside the prefix.
+        server = substr(server, 0, last_colon + 1) + "0:0";
+    }
+
+    let parts = split(lc(server), "::");
+    let groups = parts[0] == "" ? [] : split(parts[0], ":");
+    if (length(parts) == 2) {
+        let right = parts[1] == "" ? [] : split(parts[1], ":");
+        while (length(groups) + length(right) < 8)
+            push(groups, "0");
+        push(groups, ...right);
+    }
+    // IPv4-mapped IPv6 has exactly five zero groups before ffff.
+    return groups[5] != "ffff" || length(filter(slice(groups, 0, 5), group => match(group, /^0+$/))) != 5;
+}
+
+function xray_vless_literal_domain_strategy(outbound, stream, server) {
+    if (index(["", "raw", "tcp"], xray_stream_network(stream)) < 0 ||
+        index(["", "none", "tls", "xtls"], lc(as_string(stream.security))) < 0 ||
+        stream.finalmask != null || outbound.sockopt != null || outbound.proxySettings != null ||
+        as_string(outbound.sendThrough) != "" || as_string(outbound.targetStrategy) != "" ||
+        length(keys(object_or_empty(stream.sockopt))) != 1)
+        return "";
+
+    // Both dialers bypass name resolution for a literal server. A hostname
+    // would instead use a different DNS resolver and address retry policy.
+    let strategy = lc(as_string(xray_config_fields(stream.sockopt, ["domainStrategy"]).domainStrategy));
+    if (strategy == "forceipv4" && core_ip.valid_ipv4(server, false, true))
+        return "ipv4_only";
+    // Xray converts IPv4-mapped IPv6 to IPv4. Allow ordinary unscoped IPv6.
+    if (strategy == "forceipv6" && xray_plain_ipv6_literal(server))
+        return "ipv6_only";
+    return "";
+}
+
+function xray_named_domain_strategy(outbound, stream, server, strategy) {
+    if (strategy == "")
+        return "";
+    if (!match(server, /^[A-Za-z0-9._-]+$/) || core_ip.valid_ip(server) ||
+        stream.finalmask != null || outbound.sockopt != null || outbound.proxySettings != null ||
+        as_string(outbound.sendThrough) != "" || as_string(outbound.targetStrategy) != "" ||
+        !xray_simple_sockopt(stream.sockopt))
+        die(INCOMPATIBLE_XRAY_OPTION + "sockopt.domainStrategy is unsupported with this endpoint or dialer");
+    return strategy;
 }
 
 function xray_config_display_name(config, fallback) {
@@ -2753,9 +2922,14 @@ function xray_tag_base(original_tag, config_index, config_count) {
     return original_tag;
 }
 
-function convert_xray_vless(outbound, tag, stream, index) {
+function convert_xray_vless(outbound, tag, stream, outbound_index) {
     let flat_fields = ["address", "port", "id", "flow", "encryption"];
     let settings = xray_config_fields(outbound.settings, ["vnext", ...flat_fields, "multiplex", "reverse"]);
+    let mux = xray_options.normalize_multiplex(settings.multiplex, true);
+    if (mux.error)
+        die(INCOMPATIBLE_XRAY_OPTION + mux.error);
+    if (settings.reverse != null && mux.params != null)
+        die(INCOMPATIBLE_XRAY_OPTION + "VLESS settings.reverse is unsupported");
     let endpoint = settings;
     let user = settings;
     if (exists(settings, "vnext")) {
@@ -2763,16 +2937,11 @@ function convert_xray_vless(outbound, tag, stream, index) {
         for (let field in flat_fields)
             if (exists(settings, field))
                 return null;
-        if (settings.multiplex != null)
-            warn("Xray outbound #", index, ": settings.multiplex ignored for legacy vnext\n");
+        if (mux.params != null)
+            die(INCOMPATIBLE_XRAY_OPTION + "VLESS settings.multiplex requires flat settings");
         endpoint = xray_config_fields(xray_first_array_object(settings.vnext), ["address", "port", "users"]);
         user = xray_config_fields(xray_first_array_object(endpoint.users), ["id", "flow", "encryption"]);
     } else {
-        // Forkop has no mapping for the per-outbound Xray Multiplex or reverse settings.
-        if (settings.multiplex != null) {
-            warn("Skipping Xray outbound #", index, ": unsupported VLESS settings.multiplex\n");
-            return null;
-        }
         if (settings.reverse != null ||
             type(settings.address) != "string" || trim(settings.address) == "" ||
             type(settings.id) != "string" || trim(settings.id) == "" ||
@@ -2786,6 +2955,8 @@ function convert_xray_vless(outbound, tag, stream, index) {
     let uuid = as_string(user.id || "");
     if (server == "" || port == null || uuid == "")
         return null;
+    let domain_strategy = xray_vless_literal_domain_strategy(outbound, stream, server);
+    let xray_strategy = xray_stream_domain_strategy(stream, outbound.sockopt, true);
 
     let result = {
         type: "vless",
@@ -2794,12 +2965,23 @@ function convert_xray_vless(outbound, tag, stream, index) {
         server_port: port,
         uuid: uuid
     };
+    if (domain_strategy != "")
+        result.domain_strategy = domain_strategy;
+    else if (xray_strategy != "")
+        result.xray_domain_strategy = xray_named_domain_strategy(outbound, stream, server, xray_strategy);
 
     let flow = as_string(user.flow || "");
-    if (!vless_flow_supported(flow))
+    if (!vless_flow.supported(flow))
         return null;
     if (flow != "")
         result.flow = flow;
+    if (mux.params != null) {
+        if (flow != "" && mux.params.maxInnerConns)
+            die(INCOMPATIBLE_XRAY_OPTION + "VLESS settings.multiplex TCP pool is incompatible with Vision");
+        if (mux.params.maxInnerConns && index(["xhttp", "splithttp"], xray_stream_network(stream)) >= 0)
+            warn("Xray outbound #", outbound_index, ": settings.multiplex adds a second layer over XHTTP\n");
+        result.xray_multiplex = mux.params;
+    }
     let encryption = normalize_vless_encryption(user.encryption || "");
     if (encryption != "")
         result.encryption = encryption;
@@ -2851,6 +3033,7 @@ function convert_xray_socks(outbound, tag) {
     let port = xray_valid_port_value(server_config.port);
     if (server == "" || port == null)
         return null;
+    let strategy = xray_stream_domain_strategy(stream, outbound.sockopt, true);
 
     let result = {
         type: "socks",
@@ -2860,6 +3043,8 @@ function convert_xray_socks(outbound, tag) {
         version: "5",
         __forkop_socks_transport_checked: SOCKS_TRANSPORT_CHECK_VERSION
     };
+    if (strategy != "")
+        result.xray_domain_strategy = xray_named_domain_strategy(outbound, stream, server, strategy);
 
     // Keep an unresolved SOCKS detour for the compatibility filter, too.
     let detour = xray_outbound_detour(outbound);
@@ -2887,6 +3072,10 @@ function convert_xray_hysteria2(outbound, tag) {
     let password = as_string(hysteria_settings.auth || settings.auth || settings.password || "");
     if (server == "" || port == null || password == "")
         return null;
+    xray_stream_domain_strategy(stream, outbound.sockopt);
+    let curves = xray_options.normalize_go_curves(xray_tls_fields(stream.tlsSettings).curvePreferences);
+    if (curves.error || length(curves.curves))
+        die(INCOMPATIBLE_XRAY_OPTION + "tlsSettings.curvePreferences is unsupported for Hysteria");
 
     let result = {
         type: "hysteria2",
@@ -2947,6 +3136,9 @@ function convert_xray_outbound(outbound, tag, index) {
                 }
                 error = "invalid REALITY settings";
             } catch (e) {
+                let message = as_string(e);
+                if (starts_with(message, INCOMPATIBLE_XRAY_OPTION))
+                    die(message + " (outbound #" + index + ")");
                 error = as_string(e) == INVALID_CERTIFICATE_PIN ? INVALID_CERTIFICATE_PIN : "invalid stream transport settings";
             }
         }
@@ -3428,12 +3620,14 @@ function normalize_xray_configs(configs) {
     return outbounds;
 }
 
-function normalize_sing_box_xhttp_transport(outbound) {
+function normalize_sing_box_xhttp_transport(outbound, preserve_h2_fields) {
     if (type(outbound) != "object" || type(outbound.transport) != "object")
         return outbound;
     if (outbound.transport.type != "xhttp")
         return outbound;
 
+    if (!preserve_h2_fields)
+        outbound.transport = xhttp_h2.canonicalize_transport(outbound.transport);
     let source = {};
     xhttp_copy_known_settings(source, outbound.transport);
     for (let key in ["uplinkHttpMethod", "uplinkHTTPMethod", "uplink_http_method",
@@ -3504,13 +3698,15 @@ function legacy_uri_transport(outbound) {
             sprintf("%J", canonical_runtime_value(outbound.transport));
 }
 
-function repair_cached_xhttp_settings(transport, parsed, tls, parsed_tls) {
+function repair_cached_xhttp_settings(transport, parsed, tls, parsed_tls, repair_h2) {
     if (type(transport) != "object" || type(parsed) != "object" || transport.type != "xhttp" ||
         parsed.type != "xhttp" || transport.path != parsed.path || transport.host != parsed.host ||
         transport.mode != parsed.mode)
         return;
     if (!exists(transport, "headers") && exists(parsed, "headers"))
         transport.headers = parsed.headers;
+    if (repair_h2 && !exists(transport, "h2_params") && exists(parsed, "h2_params"))
+        transport.h2_params = parsed.h2_params;
     if (xhttp_quic.uses_h3(tls) && xhttp_quic.uses_h3(parsed_tls)) {
         if (!exists(transport, "quic_params") && exists(parsed, "quic_params"))
             transport.quic_params = parsed.quic_params;
@@ -3525,14 +3721,17 @@ function repair_cached_xhttp_settings(transport, parsed, tls, parsed_tls) {
 }
 
 function repair_cached_outbounds(outbounds, format) {
+    let from_uri_list = format == "uri-list";
     for (let outbound in outbounds || []) {
         if (type(outbound) != "object")
             continue;
         // Only the local URI cache can attest to a missing transport.
         // Structured feeds may contain provider-supplied share links and fields.
-        if (format != "uri-list")
+        if (!from_uri_list)
             delete outbound.__forkop_repaired_transport;
-        normalize_sing_box_xhttp_transport(outbound);
+        // Keep explicit defaults in the URI cache until config generation so
+        // repeated reads cannot restore values the cached profile overrides.
+        normalize_sing_box_xhttp_transport(outbound, from_uri_list);
         // Old URI imports kept the original link. Use it to repair the same endpoint.
         let link = as_string(outbound.share_link);
         let parsed = parse_share_link(link, true);
@@ -3545,6 +3744,11 @@ function repair_cached_outbounds(outbounds, format) {
                 sprintf("%J", parsed.server_ports) != sprintf("%J", outbound.server_ports))
                 continue;
             outbound.password = parsed.password;
+        }
+        if (!from_uri_list && parsed.transport?.type == "xhttp") {
+            delete parsed.transport.h2_params;
+            if (parsed.transport.download_settings?.transport?.type == "xhttp")
+                delete parsed.transport.download_settings.transport.h2_params;
         }
         if (parsed.transport?.type == "kcp")
             outbound.transport = parsed.transport;
@@ -3563,12 +3767,12 @@ function repair_cached_outbounds(outbounds, format) {
         }
         if (type(outbound.transport) == "object" && outbound.transport.type == "xhttp" &&
             type(parsed.transport) == "object" && parsed.transport.type == "xhttp") {
-            repair_cached_xhttp_settings(outbound.transport, parsed.transport, outbound.tls, parsed.tls);
+            repair_cached_xhttp_settings(outbound.transport, parsed.transport, outbound.tls, parsed.tls, from_uri_list);
             let down = outbound.transport.download_settings;
             let source_down = parsed.transport.download_settings;
             if (type(down) == "object" && type(source_down) == "object" &&
                 down.server == source_down.server && down.server_port == source_down.server_port) {
-                repair_cached_xhttp_settings(down.transport, source_down.transport, down.tls, source_down.tls);
+                repair_cached_xhttp_settings(down.transport, source_down.transport, down.tls, source_down.tls, from_uri_list);
                 if (down.finalmask == null && source_down.finalmask != null)
                     down.finalmask = source_down.finalmask;
             }
@@ -3688,7 +3892,7 @@ function normalize_sing_box_json_outbounds(candidates) {
         delete outbound.__forkop_xray_legacy_primary;
         if (outbound.type == "socks")
             outbound.__forkop_socks_transport_checked = SOCKS_TRANSPORT_CHECK_VERSION;
-        outbound = normalize_sing_box_hysteria2_outbound(outbound);
+        outbound = xray_options.canonicalize_outbound(normalize_sing_box_hysteria2_outbound(outbound));
         push(outbounds, normalize_sing_box_xhttp_transport(outbound));
     }
 
@@ -3760,10 +3964,6 @@ function normalize_sing_box_json_value(value, output_file) {
 function temp_path(prefix) {
     let stamp = clock();
     return sprintf("/tmp/%s.%d.%d", prefix, stamp[0], stamp[1]);
-}
-
-function shell_quote(value) {
-    return "'" + replace(as_string(value), /'/g, "'\\''") + "'";
 }
 
 function gzip_decode_file(input_file, output_file) {
@@ -3889,12 +4089,22 @@ function normalize_content_data(data, output_file, depth) {
     return false;
 }
 
-function normalize_content_file(input_file, output_file) {
-    if (file_looks_like_uri_list(input_file))
-        return normalize_uri_list_file(input_file, output_file, true);
-
-    let data = read_file(input_file);
-    return data == null ? false : normalize_content_data(data, output_file, 0);
+function normalize_content_file(input_file, output_file, report_error) {
+    try {
+        if (file_looks_like_uri_list(input_file))
+            return normalize_uri_list_file(input_file, output_file, true);
+        let data = read_file(input_file);
+        return data != null && normalize_content_data(data, output_file, 0);
+    } catch (e) {
+        let message = as_string(e);
+        if (!starts_with(message, INCOMPATIBLE_XRAY_OPTION))
+            die(e);
+        if (report_error)
+            report_error(message);
+        else
+            warn(message, "\n");
+        return false;
+    }
 }
 
 function discard_invalid_reality_outbounds(outbounds) {
@@ -3968,7 +4178,7 @@ function discard_invalid_reality_outbounds(outbounds) {
     return result;
 }
 
-function normalize_content_value(input_file, output_file) {
+function normalize_content_value(input_file, output_file, report_error) {
     let normalize_input = input_file;
     let decoded_tmp = temp_path("forkop-subscription-gzip");
     let decoded = gzip_decode_file(input_file, decoded_tmp);
@@ -3977,7 +4187,7 @@ function normalize_content_value(input_file, output_file) {
     else
         fs.unlink(decoded_tmp);
 
-    let ok = normalize_content_file(normalize_input, output_file);
+    let ok = normalize_content_file(normalize_input, output_file, report_error);
     if (decoded)
         fs.unlink(decoded_tmp);
     if (!ok)

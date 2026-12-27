@@ -2551,11 +2551,6 @@ msgstr ""
 msgid "The rule applies to the domain and all its subdomains. Use full:, keyword:, or regex: prefixes for exact match, keyword match, or regular expression."
 msgstr ""
 
-#: src/forkop/services/subscriptionApplyAlert.service.ts:12
-#: src/forkop/services/subscriptionApplyAlert.service.ts:18
-msgid "The updated configuration could not be applied."
-msgstr ""
-
 #: src/forkop/services/subscriptionApplyAlert.service.ts:7
 msgid "The updated configuration was rejected."
 msgstr ""
@@ -3361,4 +3356,64 @@ msgid "REALITY requires a public key"
 msgstr ""
 
 msgid "Unsupported VLESS flow"
+msgstr ""
+
+#: src/forkop/services/logErrorMessage.service.ts:10
+msgid "No servers match the filters in %s group “%s” in rule “%s”. Check the filters and update the subscription again."
+msgstr ""
+
+#: src/forkop/services/logErrorMessage.service.ts:19
+msgid "Could not compare the updated subscription configuration. The previous working configuration is still active."
+msgstr ""
+
+#: src/forkop/services/subscriptionApplyAlert.service.ts:36
+msgid "Could not read the Forkop settings."
+msgstr ""
+
+#: src/forkop/services/subscriptionApplyAlert.service.ts:37
+msgid "The updated configuration could not be applied. Check the system log for details."
+msgstr ""
+
+#: src/forkop/tabs/dashboard/initController.ts:366
+msgid "Subscription update partially completed; some sources failed or were skipped"
+msgstr ""
+
+#: src/forkop/tabs/dashboard/initController.ts:236
+msgid "Subscription update worker exited unexpectedly"
+msgstr ""
+
+#: src/forkop/tabs/dashboard/initController.ts:238
+msgid "Subscription update job was not found"
+msgstr ""
+
+#: src/forkop/tabs/dashboard/initController.ts:240
+msgid "Invalid subscription update job id"
+msgstr ""
+
+#: src/forkop/tabs/dashboard/initController.ts:242
+msgid "Failed to create subscription update state directory"
+msgstr ""
+
+#: src/forkop/tabs/dashboard/initController.ts:244
+msgid "Failed to prepare subscription update job"
+msgstr ""
+
+#: src/forkop/tabs/dashboard/initController.ts:246
+msgid "Failed to write subscription update state"
+msgstr ""
+
+#: src/forkop/tabs/dashboard/initController.ts:248
+msgid "Failed to write subscription update worker pid"
+msgstr ""
+
+#: src/forkop/tabs/dashboard/initController.ts:250
+msgid "Subscription update is already running"
+msgstr ""
+
+#: src/forkop/services/logErrorCards.service.ts:76
+msgid "Occurrences: %s"
+msgstr ""
+
+#: src/forkop/tabs/dashboard/initController.ts:252
+msgid "Subscription sources or cache changed during the update; retry the update"
 msgstr ""

@@ -41,6 +41,14 @@ function group_policy(section, cursor, group) {
     return hash(sprintf("%J", canonical(params)));
 }
 
+// Include legacy filters inherited from the parent and child source settings.
+function urltest_policy(section, id) {
+    let params = [ section[".name"], section, id, connections.urltest_settings(section, id) ];
+    for (let url in connections.subscription_urls(section))
+        push(params, [ url, connections.subscription_url_settings(section, url) ]);
+    return hash(sprintf("%J", canonical(params)));
+}
+
 function identity(section, cursor, bindings, missing) {
     let urls = [], revisions = {}, omitted = {};
     for (let i, url in connections.subscription_urls(section)) {
@@ -54,13 +62,16 @@ function identity(section, cursor, bindings, missing) {
     if (!length(urls))
         return null;
     let parts = [ section, bindings, urls ];
+    for (let item in missing)
+        if (item.kind == "URLTest")
+            omitted[item.missing] = urltest_policy(section, item.group_id);
     for (let id in connections.urltests(section))
         push(parts, [ id, connections.urltest_settings(section, id) ]);
     for (let group in connections.priority_groups(section)) {
         let policy = group_policy(section, cursor, group);
         push(parts, [ group, policy ]);
         for (let item in missing)
-            if (item.group_id == group)
+            if (item.kind != "URLTest" && item.group_id == group)
                 omitted[item.missing] = policy;
     }
     return { signature: hash(sprintf("%J", canonical([ parts, omitted ]))), revisions, omitted };
@@ -112,7 +123,8 @@ function approved(section, cursor, bindings, parent, missing, usable) {
             // A pending configuration edit (or a new group) is not a feed
             // failure. Require evidence from the previously applied policy.
             if (index(groups, tag) >= 0) {
-                if (!refreshed || applied?.priorityGroups?.[tag]?.refreshPolicy !== key)
+                let policy = applied?.priorityGroups?.[tag]?.refreshPolicy ?? applied?.urltestGroups?.[tag]?.refreshPolicy;
+                if (!refreshed || policy !== key)
                     return null;
             }
             else if (saved?.omitted?.[tag] !== key)
@@ -193,9 +205,9 @@ function needs_recheck(sections_to_check) {
     if (fs.stat(pending))
         return false;
     // A prior permit is not a prerequisite: the first disappearance of
-    // any Priority group may otherwise put an unbootable cache on flash.
+    // a managed group may otherwise put an unbootable cache on flash.
     for (let section in sections_to_check) {
-        if (!length(connections.priority_groups(section)))
+        if (!length(connections.priority_groups(section)) && !length(connections.urltests(section)))
             continue;
         let rule = section[".name"];
         if (fs.stat(transaction + "/" + rule + ".filters"))
@@ -236,4 +248,4 @@ function commit() {
     return type(staged) == "object" && publish(staged);
 }
 
-return { group_policy, approved, stage, matches, needs_recheck, commit, retire };
+return { group_policy, urltest_policy, approved, stage, matches, needs_recheck, commit, retire };

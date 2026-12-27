@@ -962,6 +962,19 @@ function monitoring_runtime_config(procd_services) {
     return { path, revision: join(":", [ pid, stat.inode, stat.size, stat.mtime, stat.ctime ]) };
 }
 
+function subscription_apply_error(config_error) {
+    let error = read_json_file(SUBSCRIPTION_APPLY_ERROR_FILE);
+    // Older versions can leave a stale marker, including on stopped services.
+    // Polling is read-only. Keep recovery failures visible until a successful apply.
+    if (type(error) != "object")
+        return null;
+    if (!config_error && error.state != "recovery_failed" &&
+        !require("config.connections").subscription_scope_exists(error.section, error.source_key))
+        return null;
+    delete error.source_key;
+    return error;
+}
+
 function current_ui_state_json() {
     let capabilities = capability_flags();
     let restart_blocked = module_success(STATE_UC, [ "sing-box-process-conflict" ]);
@@ -1029,7 +1042,7 @@ function current_ui_state_json() {
         },
         runtime_config: forkop_is_running ? monitoring_runtime_config(procd_services) : null,
         config_error,
-        subscription_error: read_json_file(SUBSCRIPTION_APPLY_ERROR_FILE),
+        subscription_error: subscription_apply_error(config_error),
         capabilities,
         actions
     });

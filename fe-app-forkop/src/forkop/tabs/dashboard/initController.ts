@@ -225,12 +225,33 @@ function subscriptionUpdateErrorMessage(message: string) {
   const detail = `${message || ''}`.trim();
   const fallback = _('Failed to update subscriptions');
 
-  if (
-    !detail ||
-    detail === fallback ||
-    detail === 'Subscription update failed'
-  ) {
-    return fallback;
+  switch (detail) {
+    case '':
+    case fallback:
+    case 'Failed to update subscriptions':
+    case 'Subscription update failed':
+    case _('Subscription update failed'):
+      return fallback;
+    case 'Subscription update worker exited unexpectedly':
+      return _('Subscription update worker exited unexpectedly');
+    case 'Subscription update job was not found':
+      return _('Subscription update job was not found');
+    case 'Invalid subscription update job id':
+      return _('Invalid subscription update job id');
+    case 'Failed to create subscription update state directory':
+      return _('Failed to create subscription update state directory');
+    case 'Failed to prepare subscription update job':
+      return _('Failed to prepare subscription update job');
+    case 'Failed to write subscription update state':
+      return _('Failed to write subscription update state');
+    case 'Failed to write subscription update worker pid':
+      return _('Failed to write subscription update worker pid');
+    case 'Subscription update is already running':
+      return _('Subscription update is already running');
+    case 'Subscription sources or cache changed during the update; retry the update':
+      return _(
+        'Subscription sources or cache changed during the update; retry the update',
+      );
   }
 
   return `${fallback}: ${detail}`;
@@ -329,7 +350,10 @@ async function completeSubscriptionUpdateJob(
     void ForkopShellMethods.uiActionAck('subscription', jobId);
   }
 
-  if (failed) {
+  // The manual worker returns 2 after applying a partial update. Its job
+  // reports success=false, but the dashboard still needs the accepted data.
+  const partial = response.success && response.data.exit_code === 2;
+  if (failed && !partial) {
     if (shouldNotify) {
       showToast(subscriptionUpdateErrorMessage(message), 'error');
     }
@@ -337,7 +361,16 @@ async function completeSubscriptionUpdateJob(
   }
 
   if (shouldNotify) {
-    showToast(_('Subscriptions updated'), 'success');
+    if (partial) {
+      showToast(
+        _(
+          'Subscription update partially completed; some sources failed or were skipped',
+        ),
+        'warning',
+      );
+    } else {
+      showToast(_('Subscriptions updated'), 'success');
+    }
   }
   void fetchDashboardSections({ force: true });
   void fetchServicesInfo();

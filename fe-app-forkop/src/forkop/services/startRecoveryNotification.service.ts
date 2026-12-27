@@ -21,7 +21,7 @@ function isRecoverySucceededLog(line: string) {
   return line.includes('Forkop recovered automatically after a failed start');
 }
 
-function isRecoveryFailedLog(line: string) {
+export function isRecoveryFailedLog(line: string) {
   return (
     line.includes('Forkop automatic recovery attempt failed') ||
     line.includes('Forkop startup retry suppressed')

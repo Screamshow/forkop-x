@@ -7,7 +7,11 @@ import {
   LogNotificationDeduper,
   ForkopLogNotification,
 } from './logNotificationDeduper.service';
-import { StartRecoveryNotificationController } from './startRecoveryNotification.service';
+import { LogErrorCards } from './logErrorCards.service';
+import {
+  isRecoveryFailedLog,
+  StartRecoveryNotificationController,
+} from './startRecoveryNotification.service';
 import { getLogErrorMessage } from './logErrorMessage.service';
 import { ForkopShellMethods } from '../methods';
 import { isReadOnlyForkopView } from '../methods/shell/readForkopStatus';
@@ -35,7 +39,10 @@ function componentDisplayName(component: string) {
   return names[component] || component;
 }
 
-function showLogNotification(notification: ForkopLogNotification) {
+function showLogNotification(
+  notification: ForkopLogNotification,
+  cards: LogErrorCards,
+) {
   if (notification.kind === 'rule-set-unavailable') {
     ui.addNotification(
       _('List changes were not applied'),
@@ -65,6 +72,13 @@ function showLogNotification(notification: ForkopLogNotification) {
     return;
   }
 
+  if (
+    notification.kind === 'start-recovery-pending' ||
+    notification.kind === 'start-recovery-succeeded' ||
+    isRecoveryFailedLog(notification.line)
+  ) {
+    document.querySelector('.fkp-start-recovery-notification')?.remove();
+  }
   if (notification.kind === 'start-recovery-pending') {
     ui.addNotification(
       _('Forkop is restarting automatically'),
@@ -95,30 +109,14 @@ function showLogNotification(notification: ForkopLogNotification) {
     return;
   }
 
-  const errorMessage = getLogErrorMessage(notification.line);
-  ui.addNotification(
-    _('Forkop Error'),
-    errorMessage
-      ? E('div', {}, [
-          E('div', {}, errorMessage),
-          E('details', {}, [
-            E('summary', {}, _('Technical details')),
-            E(
-              'pre',
-              { style: 'white-space: pre-wrap; overflow-wrap: anywhere;' },
-              notification.line,
-            ),
-          ]),
-        ])
-      : E('div', {}, notification.line),
-    'error',
-    'fkp-log-error-notification',
-  );
+  cards.show(notification.line);
 }
 
 export function coreService(options: CoreServiceOptions = {}) {
   let lastConfigError = '';
   let lastSubscriptionError = '';
+  let hasSubscriptionState = false;
+  const cards = new LogErrorCards();
   subscribeRuntimeUiState((state) => {
     const configError = state.config_error || '';
     if (configError !== lastConfigError) {
@@ -136,6 +134,11 @@ export function coreService(options: CoreServiceOptions = {}) {
       }
     }
 
+    if (!('subscription_error' in state)) return;
+    if (!hasSubscriptionState) {
+      hasSubscriptionState = true;
+      cards.clearSubscriptionFallbacks();
+    }
     const key = state.subscription_error
       ? JSON.stringify(state.subscription_error)
       : '';
@@ -172,14 +175,20 @@ export function coreService(options: CoreServiceOptions = {}) {
 
   const watcher = ForkopLogWatcher.getInstance();
   const logNotificationDeduper = new LogNotificationDeduper();
+  const notify = (notification: ForkopLogNotification) => {
+    // The durable UI state owns these markers, including their dismissal.
+    // Use log notifications only when that endpoint is unavailable.
+    if (
+      hasSubscriptionState &&
+      notification.line.includes('[subscription-apply-failed]')
+    )
+      return;
+    if (logNotificationDeduper.accept(notification))
+      showLogNotification(notification, cards);
+  };
   const startRecoveryNotifications = new StartRecoveryNotificationController(
-    (notification) => {
-      if (logNotificationDeduper.shouldNotify(notification.line)) {
-        showLogNotification(notification);
-      }
-    },
+    notify,
   );
-
   watcher.init(
     async () => {
       const logs = await ForkopShellMethods.checkLogs();
@@ -196,12 +205,8 @@ export function coreService(options: CoreServiceOptions = {}) {
         if (startRecoveryNotifications.handle(line)) {
           return;
         }
-        if (logNotificationDeduper.shouldNotify(line)) {
-          const notification = getForkopLogNotification(line);
-          if (notification) {
-            showLogNotification(notification);
-          }
-        }
+        const notification = getForkopLogNotification(line);
+        if (notification) notify(notification);
       },
     },
   );

@@ -1,6 +1,6 @@
 export function showToast(
   message: string,
-  type: 'success' | 'error',
+  type: 'success' | 'error' | 'warning',
   duration: number = 3000,
 ) {
   let container = document.querySelector('.toast-container');
@@ -12,6 +12,7 @@ export function showToast(
 
   const toast = document.createElement('div');
   toast.className = `toast toast-${type}`;
+  toast.setAttribute('role', type === 'error' ? 'alert' : 'status');
   toast.textContent = message;
 
   container.appendChild(toast);

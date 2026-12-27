@@ -360,13 +360,13 @@ msgid "Could not load available versions"
 msgstr "Не удалось загрузить доступные версии"
 
 msgid "Could not prepare the updated configuration."
-msgstr ""
+msgstr "Не удалось подготовить обновлённую конфигурацию."
 
 msgid "Could not restart the auxiliary services."
-msgstr ""
+msgstr "Не удалось перезапустить вспомогательные службы."
 
 msgid "Could not save the previous configuration."
-msgstr ""
+msgstr "Не удалось сохранить прежнюю конфигурацию."
 
 msgid "Could not start removal. Another component action may be running."
 msgstr "Не удалось начать удаление. Возможно, выполняется другая операция с компонентами."
@@ -1716,7 +1716,7 @@ msgid "Subscription update interval"
 msgstr "Интервал обновления подписки"
 
 msgid "Subscription update: recovery failed"
-msgstr ""
+msgstr "Не удалось восстановить конфигурацию после обновления подписки"
 
 msgid "Subscription URL"
 msgstr "URL подписки"
@@ -1776,28 +1776,25 @@ msgid "Testing URL"
 msgstr "URL проверки"
 
 msgid "The core did not confirm the updated configuration."
-msgstr ""
+msgstr "Ядро не подтвердило применение обновлённой конфигурации."
 
 msgid "The generated Xrust configuration is invalid. See technical details for the validation error."
 msgstr "Сформированная конфигурация Xrust некорректна. Причина указана в технических деталях."
 
 msgid "The previous working configuration could not be restored."
-msgstr ""
+msgstr "Не удалось восстановить прежнюю рабочую конфигурацию."
 
 msgid "The previous working configuration is still active."
-msgstr ""
+msgstr "Предыдущая рабочая конфигурация остаётся активной."
 
 msgid "The rule applies to the domain and all its subdomains. Use full:, keyword:, or regex: prefixes for exact match, keyword match, or regular expression."
 msgstr "Правило применяется к домену и всем его поддоменам. Для полного совпадения, совпадению по слову или регулярному выражению используйте префиксы full:, keyword: или regex:."
 
-msgid "The updated configuration could not be applied."
-msgstr ""
-
 msgid "The updated configuration was rejected."
-msgstr ""
+msgstr "Обновлённая конфигурация отклонена."
 
 msgid "The updated core configuration is active, but auxiliary services reported an error."
-msgstr ""
+msgstr "Ядро применило обновлённую конфигурацию. При работе вспомогательных служб возникла ошибка."
 
 msgid "This permanently deletes saved sections and subscriptions. Other components remain installed."
 msgstr "Сохранённые секции и подписки будут удалены безвозвратно. Остальные компоненты останутся установленными."
@@ -2473,3 +2470,114 @@ msgstr "Для REALITY требуется открытый ключ"
 
 msgid "Unsupported VLESS flow"
 msgstr "Неподдерживаемое значение flow для VLESS"
+
+msgid "xray_multiplex must be an object"
+msgstr "Поле xray_multiplex должно быть объектом"
+
+msgid "xray_multiplex limits must be non-negative 32-bit integers"
+msgstr "Лимиты xray_multiplex должны быть неотрицательными 32-битными целыми числами"
+
+msgid "xudpProxyUDP443 must be reject, allow or skip"
+msgstr "Поле xudpProxyUDP443 принимает reject, allow или skip"
+
+msgid "xray_multiplex contains an unknown field"
+msgstr "В xray_multiplex есть неизвестное поле"
+
+msgid "Active xray_multiplex requires VLESS"
+msgstr "Для активного xray_multiplex требуется VLESS"
+
+msgid "xray_multiplex cannot be combined with native multiplex"
+msgstr "xray_multiplex несовместим с обычным multiplex"
+
+msgid "xray_multiplex requires XUDP when packet_encoding is set"
+msgstr "Если задано packet_encoding, для xray_multiplex требуется xudp"
+
+msgid "The xray_multiplex TCP pool is incompatible with Vision"
+msgstr "Пул TCP в xray_multiplex несовместим с Vision"
+
+msgid "Invalid xray_domain_strategy"
+msgstr "Некорректное значение xray_domain_strategy"
+
+msgid "The download xray_domain_strategy requires VLESS or Trojan XHTTP"
+msgstr "Для xray_domain_strategy на скачивании требуется XHTTP с VLESS или Trojan"
+
+msgid "This outbound type does not support xray_domain_strategy"
+msgstr "Этот тип исходящего подключения не поддерживает xray_domain_strategy"
+
+msgid "xray_domain_strategy conflicts with dialer or resolver options"
+msgstr "xray_domain_strategy конфликтует с параметрами подключения или DNS-резолвера"
+
+msgid "curve_preferences supports p256, p384, x25519 and x25519mlkem768"
+msgstr "Поле curve_preferences поддерживает p256, p384, x25519 и x25519mlkem768"
+
+msgid "TLS 1.2 requires a non-hybrid curve"
+msgstr "Для TLS 1.2 требуется хотя бы одна негибридная группа"
+
+msgid "curve_preferences requires plain rustls without fragmentation"
+msgstr "Для curve_preferences требуется обычный rustls без фрагментации"
+
+msgid "XHTTP h2Params must be an object"
+msgstr "Поле h2Params для XHTTP должно быть объектом"
+
+msgid "XHTTP h2Params has an unsupported field"
+msgstr "В h2Params для XHTTP есть неподдерживаемое поле"
+
+msgid "XHTTP h2Params has a duplicate field"
+msgstr "В h2Params для XHTTP повторяется поле"
+
+msgid "XHTTP h2Params requires a boolean"
+msgstr "В h2Params для XHTTP требуется логическое значение"
+
+msgid "XHTTP h2Params requires an integer"
+msgstr "В h2Params для XHTTP требуется целое число"
+
+msgid "XHTTP h2Params value is out of range"
+msgstr "Значение в h2Params для XHTTP вне допустимого диапазона"
+
+msgid "XHTTP h2Params needs a separate download endpoint"
+msgstr "Для h2Params на скачивании XHTTP нужен отдельный адрес"
+
+msgid "No servers match the filters in %s group “%s” in rule “%s”. Check the filters and update the subscription again."
+msgstr "В группе %s «%s» правила «%s» нет серверов, подходящих под фильтры. Проверьте фильтры и повторите обновление подписки."
+
+msgid "Could not compare the updated subscription configuration. The previous working configuration is still active."
+msgstr "Не удалось сравнить обновлённую конфигурацию подписки с текущей. Продолжает действовать прежняя рабочая конфигурация."
+
+msgid "Could not read the Forkop settings."
+msgstr "Не удалось прочитать настройки Forkop."
+
+msgid "The updated configuration could not be applied. Check the system log for details."
+msgstr "Не удалось применить обновлённую конфигурацию. Подробности в системном журнале."
+
+msgid "Subscription update partially completed; some sources failed or were skipped"
+msgstr "Подписки обновлены частично. Некоторые источники пропущены или недоступны."
+
+msgid "Subscription update worker exited unexpectedly"
+msgstr "Процесс обновления подписок неожиданно завершился."
+
+msgid "Subscription update job was not found"
+msgstr "Задача обновления подписок не найдена."
+
+msgid "Invalid subscription update job id"
+msgstr "Неверный идентификатор задачи обновления подписок."
+
+msgid "Failed to create subscription update state directory"
+msgstr "Не удалось создать каталог состояния обновления подписок."
+
+msgid "Failed to prepare subscription update job"
+msgstr "Не удалось подготовить задачу обновления подписок."
+
+msgid "Failed to write subscription update state"
+msgstr "Не удалось сохранить состояние обновления подписок."
+
+msgid "Failed to write subscription update worker pid"
+msgstr "Не удалось сохранить идентификатор процесса обновления подписок."
+
+msgid "Subscription update is already running"
+msgstr "Подписки уже обновляются."
+
+msgid "Occurrences: %s"
+msgstr "Всего случаев: %s"
+
+msgid "Subscription sources or cache changed during the update; retry the update"
+msgstr "Источники подписки или кэш изменились. Повторите обновление."

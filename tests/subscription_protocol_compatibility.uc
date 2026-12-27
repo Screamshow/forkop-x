@@ -540,7 +540,6 @@ let legacy_outbound = {protocol: "vless", tag: "legacy", settings: legacy_settin
     streamSettings: {security: "tls", tlsSettings: {serverName: "localhost"}}};
 for (let item in [
     {...legacy_outbound, mux: {enabled: true, concurrency: 2}},
-    {...legacy_outbound, settings: {...legacy_settings, multiplex: {maxInnerConns: 2}}},
     {...flat_outbound, mux: {enabled: true, concurrency: 2}},
 ]) {
     let nodes = normalize(sprintf("%J", {outbounds: [item]}));
@@ -557,7 +556,6 @@ let malformed_settings = [
     {...flat_settings, Port: 0},
     {...flat_settings, ID: {}},
     {...flat_settings, Flow: "unknown"},
-    {...flat_settings, multiplex: {maxInnerConns: 4}},
     {...flat_settings, reverse: {tag: "reverse"}},
 ];
 let malformed = [];

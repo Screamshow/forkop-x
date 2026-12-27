@@ -63,6 +63,9 @@ ops/deployed-nginx/
 !/tests/bootstrap_dns_migration.sh
 !/tests/subscription_certificate_pins.sh
 !/tests/subscription_certificate_pins.uc
+!/tests/subscription_xhttp_h2.sh
+!/tests/subscription_xhttp_h2.uc
+!/tests/rolling_xhttp_vision_compatibility.sh
 !/tests/subscription_pin_compatibility.uc
 !/tests/subscription_protocol_compatibility.sh
 !/tests/subscription_protocol_compatibility.uc
@@ -82,6 +85,7 @@ ops/deployed-nginx/
 !/tests/urltest_groups.sh
 !/tests/xray_balancer_import.sh
 !/tests/urltest_empty_groups.sh
+!/tests/urltest_refresh_omissions.sh
 !/tests/filtered_outbound_runtime.sh
 !/tests/shell_inventory.sh
 !/tests/build_version.sh
@@ -171,6 +175,7 @@ ops/deployed-nginx/
 !/tests/ruleset_transport_nft.sh
 !/tests/subscription_runtime_readiness.sh
 !/tests/subscription_runtime_unchanged.sh
+!/tests/subscription_apply_alert.sh
 !/tests/subscription_cache_relocation.sh
 !/tests/cache_failure_recovery.sh
 !/tests/config_migration_transaction.sh
@@ -236,3 +241,4 @@ ops/deployed-nginx/
 !/tests/helpers/runtime_idle.sh
 !/tests/helpers/mock_routing_ip.sh
 !/tests/installer_xrust_space.sh
+!/tests/luci_outbound_browser.cjs

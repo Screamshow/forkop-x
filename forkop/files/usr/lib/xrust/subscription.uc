@@ -242,7 +242,7 @@ function remember_urltest_group_config(state, tag_name, input_group) {
         outbounds: array_or_empty(input_group.outbounds)
     };
 
-    for (let key in [ "url", "interval", "tolerance", "interrupt_exist_connections" ]) {
+    for (let key in [ "url", "interval", "tolerance", "interrupt_exist_connections", "refreshPolicy" ]) {
         if (input_group[key] != null)
             output_group[key] = input_group[key];
     }

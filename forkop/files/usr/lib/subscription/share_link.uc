@@ -2,6 +2,7 @@
 
 let fs = require("fs");
 let xhttp_quic = require("subscription.xhttp_quic");
+let xray_options = require("subscription.xray_options");
 let common = require("core.common");
 
 let as_string = common.as_string;
@@ -137,6 +138,8 @@ function xhttp_extra(transport) {
             extra.xmux = xmux;
     }
 
+    if (type(transport.h2_params) == "object" && length(keys(transport.h2_params)))
+        extra.h2Params = transport.h2_params;
     return extra;
 }
 
@@ -419,7 +422,7 @@ function serialize_vmess(outbound) {
 }
 
 function serialize_outbound_link(outbound) {
-    if (type(outbound) != "object")
+    if (type(outbound) != "object" || xray_options.requires_json(outbound))
         return "";
 
     let outbound_type = as_string(outbound.type);
@@ -458,7 +461,16 @@ function populate_subscription_links(subscription) {
 
     let changed = 0;
     for (let outbound in subscription.outbounds) {
-        if (type(outbound) != "object" || is_copyable_link(outbound.share_link))
+        if (type(outbound) != "object")
+            continue;
+        if (xray_options.requires_json(outbound)) {
+            if (exists(outbound, "share_link")) {
+                delete outbound.share_link;
+                changed++;
+            }
+            continue;
+        }
+        if (is_copyable_link(outbound.share_link))
             continue;
 
         let link = serialize_outbound_link(outbound);

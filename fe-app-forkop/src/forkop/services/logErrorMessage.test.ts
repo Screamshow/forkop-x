@@ -1,7 +1,65 @@
-import { describe, expect, it } from 'vitest';
+/// <reference types="vite/client" />
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import russian from '../../../locales/forkop.ru.po?raw';
+import { readTranslations } from '../../../scripts/read-translations';
 import { getLogErrorMessage } from './logErrorMessage.service';
 
+afterEach(() => vi.unstubAllGlobals());
+
 describe('log error messages', () => {
+  it.each(['URLTest', 'Priority'])(
+    'explains an empty %s group and keeps its labels unchanged',
+    (kind) => {
+      expect(
+        getLogErrorMessage(
+          `user.notice forkop: [fatal] Failed to generate Xrust configuration: ${kind} group 'My_Choice $& %s' in rule 'Main' has no usable proxy outbounds after filtering`,
+        ),
+      ).toBe(
+        `No servers match the filters in ${kind} group “My_Choice $& %s” in rule “Main”. Check the filters and update the subscription again.`,
+      );
+    },
+  );
+  it('explains why the previous subscription configuration stays active', () => {
+    expect(
+      getLogErrorMessage(
+        'user.notice forkop: [error] Cannot compare the updated subscription configuration; preserving the running runtime',
+      ),
+    ).toBe(
+      'Could not compare the updated subscription configuration. The previous working configuration is still active.',
+    );
+  });
+  it('uses the specific subscription failure and runtime state from the log', () => {
+    expect(
+      getLogErrorMessage(
+        'user.notice forkop: [error] [subscription-apply-failed] previous: config_read_failed',
+      ),
+    ).toBe(
+      'The previous working configuration is still active. Could not read the Forkop settings.',
+    );
+    expect(
+      getLogErrorMessage(
+        'user.notice forkop: [error] [subscription-apply-failed] recovery_failed: rollback_failed',
+      ),
+    ).toBe('The previous working configuration could not be restored.');
+  });
+  it('localizes a subscription generation failure and its comparison summary', () => {
+    const translations = readTranslations(russian);
+    vi.stubGlobal('_', (value: string) => translations[value] || value);
+    expect(
+      getLogErrorMessage(
+        "URLTest group 'My_Choice' in rule 'Main' has no usable proxy outbounds after filtering",
+      ),
+    ).toBe(
+      'В группе URLTest «My_Choice» правила «Main» нет серверов, подходящих под фильтры. Проверьте фильтры и повторите обновление подписки.',
+    );
+    expect(
+      getLogErrorMessage(
+        'Cannot compare the updated subscription configuration; preserving the running runtime',
+      ),
+    ).toBe(
+      'Не удалось сравнить обновлённую конфигурацию подписки с текущей. Продолжает действовать прежняя рабочая конфигурация.',
+    );
+  });
   it('formats storage amounts from a syslog line', () => {
     expect(
       getLogErrorMessage(

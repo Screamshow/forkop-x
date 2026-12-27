@@ -3984,7 +3984,8 @@ function xrust_runtime_success(args, cold_snapshot) {
         // No snapshot means strict generation; unrelated updates still work.
         let snapshot = args[5] + ".selectors";
         env.FORKOP_REFRESH_SELECTORS = snapshot;
-        if (length(uci_core.section_objects(CONFIG_NAME, "priority_group")) &&
+        if ((length(uci_core.section_objects(CONFIG_NAME, "priority_group")) ||
+             length(uci_core.section_objects(CONFIG_NAME, "urltest"))) &&
             service_state_success([ "sing-box-current-owned-service-runtime" ]) &&
             !module_success([ LIB_DIR + "/service/lifecycle.uc", "save-selector-state", snapshot, "probe" ]))
             fs.unlink(snapshot);
@@ -4050,7 +4051,7 @@ function subscription_apply_failure(reason, state) {
     return false;
 }
 
-function subscription_record_result(ok, section) {
+function subscription_record_result(ok, section, source_index) {
     if (ok) {
         fs.unlink(SUBSCRIPTION_APPLY_ERROR_FILE);
         return;
@@ -4058,6 +4059,9 @@ function subscription_record_result(ok, section) {
     ensure_dir(RUNTIME_STATE_DIR);
     let value = subscription_failure_detail || { reason: "apply_failed", state: "unknown" };
     value.section = as_string(section);
+    let source_key = source_index ? connections.subscription_source_key(value.section, source_index) : null;
+    if (source_key)
+        value.source_key = source_key;
     let temporary = SUBSCRIPTION_APPLY_ERROR_FILE + ".tmp";
     if (common.write_private_json_file(temporary, value) == null || !fs.rename(temporary, SUBSCRIPTION_APPLY_ERROR_FILE)) {
         fs.unlink(temporary);
@@ -4388,7 +4392,7 @@ function subscription_update_common(force, target_section, target_source_index) 
     }
     if (!ok && fs.stat(TMP_SUBSCRIPTION_FOLDER + "/.update-rollback/.commit") != null)
         subscription_failure_detail = { reason: "cache_persistence_failed", state: "applied" };
-    subscription_record_result(ok, target_section);
+    subscription_record_result(ok, target_section, target_source_index);
     release_runtime_lock(SUBSCRIPTION_UPDATE_LOCK_DIR);
     release_runtime_lock(RELOAD_LOCK_DIR);
     command_success_from_args([ "rm", "-rf", parent ]);

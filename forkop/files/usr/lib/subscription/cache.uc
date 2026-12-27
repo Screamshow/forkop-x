@@ -7,6 +7,9 @@ let constants = require("core.constants");
 let uci_core = require("core.uci");
 let connections = require("config.connections");
 let subscription_share_link = require("subscription.share_link");
+let xhttp_h2 = require("subscription.xhttp_h2");
+let vless_flow = require("subscription.vless_flow");
+let xray_options = require("subscription.xray_options");
 let filter_identity = require("subscription.filter_identity");
 let filter_selection = require("subscription.filter_selection");
 let source_cache = require("subscription.source_cache");
@@ -46,6 +49,7 @@ const SUBSCRIPTION_ATTEMPT_SECONDS = 20;
 const SUBSCRIPTION_DOWNLOAD_SECONDS = 60;
 const SUBSCRIPTION_BOOTSTRAP_SECONDS = 5;
 const SUBSCRIPTION_UNUSABLE_RESPONSE = 2;
+const SUBSCRIPTION_INCOMPATIBLE_OPTION = 100;
 const SUBSCRIPTION_UPDATE_ROLLBACK_DIR = TMP_SUBSCRIPTION_FOLDER + "/.update-rollback";
 let guard_subscription_source_update = false;
 let record_subscription_update_timestamps = true;
@@ -1396,6 +1400,21 @@ function subscription_has_proxy_candidates(value) {
     return false;
 }
 
+function subscription_required_options_error(payload) {
+    let version = installed_subscription_version_output();
+    let has_h2_params = xrust.has_feature(version, xhttp_h2.FEATURE);
+    let has_vision_udp443 = xrust.has_feature(version, vless_flow.FEATURE);
+    let features = xrust.xray_client_features(version);
+    for (let outbound in payload.outbounds) {
+        let error = xhttp_h2.outbound_error(outbound, has_h2_params) ||
+            vless_flow.outbound_error(outbound, has_vision_udp443) ||
+            xray_options.outbound_error(outbound, feature => index(features, feature) >= 0);
+        if (error != "")
+            return error;
+    }
+    return "";
+}
+
 function download_normalized_subscription(url, proxy, hwid, files, preview) {
     let options = {
         preview,
@@ -1413,13 +1432,19 @@ function download_normalized_subscription(url, proxy, hwid, files, preview) {
         status = download_subscription(url, files.raw, proxy, files.headers, hwid, options);
         if (status == 0) {
             let decoded_gzip = parser.try_decode_gzip_content_file(files.raw);
-            let payload = parser.normalize_content_value(files.raw, files.normalized);
-            if (subscription_has_proxy_candidates(payload))
+            let error = "";
+            let payload = parser.normalize_content_value(files.raw, files.normalized, message => { error = message; });
+            if (type(payload?.outbounds) == "array")
+                error = subscription_required_options_error(payload);
+            if (error == "" && subscription_has_proxy_candidates(payload))
                 return { status, user_agent, decoded_gzip, payload };
-            status = SUBSCRIPTION_UNUSABLE_RESPONSE;
             unlink_path(files.raw);
             unlink_path(files.headers);
             unlink_path(files.normalized);
+            // A different User-Agent can request a profile with different policy.
+            if (error != "")
+                return { status: SUBSCRIPTION_INCOMPATIBLE_OPTION, error };
+            status = SUBSCRIPTION_UNUSABLE_RESPONSE;
         }
         if (status != SUBSCRIPTION_UNUSABLE_RESPONSE)
             break;
@@ -1452,7 +1477,7 @@ function finish_subscription_source_update(commit) {
             (!command_success_from_args([ "ucode", "-L", LIB_DIR,
                 LIB_DIR + "/xrust/runtime.uc", "recheck-priority-cache" ]) ||
              !fs.stat(SUBSCRIPTION_UPDATE_ROLLBACK_DIR + "/.priority-omissions"))) {
-            log_message("Subscription cache would leave an unusable Priority configuration; reverting the refresh", "error");
+            log_message("Subscription cache would leave an unusable URLTest or Priority configuration; reverting the refresh", "error");
             if (!finish_subscription_source_update(false))
                 log_message("Could not restore the previous subscription cache", "error");
             return false;
@@ -1606,6 +1631,8 @@ function editor_download_source(request_path, prefix) {
         return { error: "Selected proxy section is unavailable in the running configuration; direct download was not attempted" };
     if (result.status == 0)
         return { user_agent: result.user_agent, hwid };
+    if (result.status == SUBSCRIPTION_INCOMPATIBLE_OPTION)
+        return { error: result.error };
     return { error: "Subscription download failed or returned an invalid response" };
 }
 
@@ -1703,6 +1730,11 @@ function download_subscription_into_cache(section, entry, parsed, proxy, source_
             result.payload = read_json(prefix + ".json");
             if (!subscription_has_proxy_candidates(result.payload))
                 return 1;
+            let error = subscription_required_options_error(result.payload);
+            if (error != "") {
+                result.status = SUBSCRIPTION_INCOMPATIBLE_OPTION;
+                result.error = error;
+            }
         }
     }
     else {
@@ -1714,7 +1746,8 @@ function download_subscription_into_cache(section, entry, parsed, proxy, source_
     if (result.status != 0) {
         if (metadata_output_path != "")
             unlink_path(metadata_output_path);
-        let reason = result.status == 6 ? "subscription host could not be resolved" :
+        let reason = result.status == SUBSCRIPTION_INCOMPATIBLE_OPTION ? result.error :
+            result.status == 6 ? "subscription host could not be resolved" :
             result.status == SUBSCRIPTION_UNUSABLE_RESPONSE ?
                 "provider rejected the request or returned no valid proxy entries" : "download failed";
         log_message("Subscription for rule '" + section_name_value + "': " + reason, "warn");

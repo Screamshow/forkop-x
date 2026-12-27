@@ -127,6 +127,68 @@ it('releases the local subscription action after a lost RPC and notifies on the 
   );
 });
 
+it('deduplicates a translated subscription failure and localizes the worker reason', async () => {
+  const translate = _;
+  const messages: Record<string, string> = {
+    'Subscription update failed': 'Обновление подписки завершилось ошибкой',
+    'Failed to update subscriptions': 'Не удалось обновить подписки',
+    'Subscription update worker exited unexpectedly':
+      'Процесс обновления подписок неожиданно завершился.',
+    'Subscription sources or cache changed during the update; retry the update':
+      'Источники подписки или кэш изменились. Повторите обновление.',
+  };
+  vi.stubGlobal('_', (text: string) => messages[text] || text);
+  try {
+    for (const [job_id, message] of [
+      ['translated-fallback', messages['Subscription update failed']],
+      ['worker-error', 'Subscription update worker exited unexpectedly'],
+      [
+        'changed',
+        'Subscription sources or cache changed during the update; retry the update',
+      ],
+    ]) {
+      markUiActionOwned('subscription', job_id);
+      await followSubscriptionUpdateState({
+        job_id,
+        success: false,
+        running: false,
+        message,
+      });
+    }
+    expect(mocks.showToast.mock.calls).toEqual([
+      ['Не удалось обновить подписки', 'error'],
+      ['Процесс обновления подписок неожиданно завершился.', 'error'],
+      ['Источники подписки или кэш изменились. Повторите обновление.', 'error'],
+    ]);
+  } finally {
+    vi.stubGlobal('_', translate);
+  }
+});
+
+it.each([true, false])(
+  'warns once and refreshes the accepted data after a partial subscription update (polling=%s)',
+  async (running) => {
+    const job_id = 'partial-subscription-' + running;
+    markUiActionOwned('subscription', job_id);
+    const state = { job_id, success: false, running: false, exit_code: 2 };
+    mocks.waitJob.mockResolvedValue({ success: true, data: state });
+    mocks.sections.mockResolvedValue({
+      success: true,
+      data: [group('second')],
+    });
+    mocks.refreshRuntimeUiState.mockResolvedValue({});
+    await followSubscriptionUpdateState({ ...state, running });
+    await followSubscriptionUpdateState(state);
+    expect(mocks.showToast).toHaveBeenCalledExactlyOnceWith(
+      'Subscription update partially completed; some sources failed or were skipped',
+      'warning',
+    );
+    expect(mocks.ack).toHaveBeenCalledExactlyOnceWith('subscription', job_id);
+    expect(mocks.sections).toHaveBeenCalledOnce();
+    expect(mocks.refreshRuntimeUiState).toHaveBeenCalledOnce();
+  },
+);
+
 it('preserves a latency job after polling fails and handles its terminal error once', async () => {
   const state: Forkop.LatencyActionState = {
     kind: 'latency',

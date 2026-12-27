@@ -159,6 +159,13 @@ ${PartialStyles}
     background-color: #dc3545;
 }
 
+.toast-warning {
+    background-color: #ffda84;
+    color: #382600;
+    box-sizing: border-box;
+    max-width: min(340px, 94vw);
+}
+
 .toast.visible {
     opacity: 1;
     transform: translateY(0);

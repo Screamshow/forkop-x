@@ -125,6 +125,24 @@ describe('ForkopShellMethods.subscriptionUpdate', () => {
     });
   });
 
+  it('preserves a status failure from JSON even when the command exits nonzero', async () => {
+    mocks.executeShellCommand.mockResolvedValue({
+      stdout: JSON.stringify({
+        running: false,
+        success: false,
+        message: 'Subscription update job was not found',
+      }),
+      stderr: 'command failed',
+      code: 1,
+    });
+    await expect(
+      ForkopShellMethods.subscriptionUpdateStatus('missing'),
+    ).resolves.toEqual({
+      success: false,
+      error: 'Subscription update job was not found',
+    });
+  });
+
   it('returns failed finished job state from the low-level waiter for UI restoration', async () => {
     mocks.executeShellCommand.mockImplementation(({ args }) => {
       if (args[0] === 'subscription_update_status') {

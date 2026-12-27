@@ -110,11 +110,13 @@ export class LogNotificationDeduper {
   }
 
   shouldNotify(line: string) {
-    if (!getForkopLogNotification(line)) {
-      return false;
-    }
+    const notification = getForkopLogNotification(line);
+    return notification ? this.accept(notification) : false;
+  }
 
-    const key = getLogNotificationKey(line);
+  // Recovery messages have already been classified by the startup controller.
+  accept(notification: ForkopLogNotification) {
+    const key = getLogNotificationKey(notification.line);
 
     if (!key || this.seenKeys.has(key)) {
       return false;

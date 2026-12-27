@@ -73,6 +73,9 @@ let extra_settings=profile=="v2" ? {
 };
 extra_settings.sessionIDPlacement=extra_settings.sessionPlacement;
 extra_settings.sessionIDKey=extra_settings.sessionKey;
+if (getenv("FORKOP_TEST_EXTENDED_H2")=="1")
+    extra_settings.h2Params={MaxReceiveBufferPerStream:1048576,MaxReceiveBufferPerConnection:8388608,
+        StrictMaxConcurrentRequests:true,MaxConcurrentStreams:19,PermitProhibitedCipherSuites:true};
 // Keep the Reality target local. Xray also supplies the TLS listener so
 // the client under test needs no server features or certificate generator.
 let target={listen:"127.0.0.1",port:18443,protocol:"vless",
@@ -98,14 +101,24 @@ write("fixture.json",{settings:{".name":"settings",".type":"settings",dns_server
     ".name":"probe",".type":"section",enabled:"1",action:"connection",selector_proxy_links:[link]}]});
 EOF
 ucode "$LAB/build.uc" "$LAB"
+features=""
+if [ "${FORKOP_TEST_EXTENDED_H2:-0}" = 1 ]; then
+    features=$(ucode -L "$LIB" -e 'print(join(",", require("xrust.binary").xray_client_features(ARGV[0])));' "$banner")
+fi
 FORKOP_LIB="$LIB" ucode -L "$LIB" "$LIB/xrust/generator.uc" generate-config-fixture \
-    "$LAB/fixture.json" "$LAB/generated.json" 127.0.0.1 0 1 '' "$version"
+    "$LAB/fixture.json" "$LAB/generated.json" 127.0.0.1 0 1 '' "$version" 0 0 0 "$features"
 cat > "$LAB/client.uc" <<'EOF'
 let fs=require("fs");let root=ARGV[0];let c=json(fs.readfile(root+"/generated.json"));
 let outbound;
 for(let o in c.outbounds) if(o.type=="vless") outbound=o;
 let preference=getenv("FORKOP_REALITY_PREFERENCE") || "";
 if(outbound==null) die("VLESS outbound missing");
+if(getenv("FORKOP_TEST_EXTENDED_H2")=="1") {
+    let h=outbound.transport?.h2_params;
+    if(h?.MaxReceiveBufferPerStream!==1048576 || h.MaxReceiveBufferPerConnection!==8388608 ||
+        h.StrictMaxConcurrentRequests!==true || h.MaxConcurrentStreams!==19 ||
+        h.PermitProhibitedCipherSuites!==true) die("explicit HTTP/2 settings missing");
+}
 if(preference=="") {
     if(exists(outbound.tls.reality,"support_x25519mlkem768")) die("Reality preference was forced");
 }

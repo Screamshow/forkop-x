@@ -40,6 +40,7 @@ const WATCHDOG_READY_FILE = getenv("FORKOP_WATCHDOG_READY_FILE") || RUNTIME_STAT
 const TRANSITION_RECOVERY_FILE = RUNTIME_STATE_DIR + "/transition-recovery.json";
 const BACKUP_PENDING_DIR = (getenv("FORKOP_CONFIG_BACKUP_ROOT") || "/etc/forkop/backup-restore") + "/pending";
 const RUNTIME_CONFIG_ERROR_FILE = getenv("FORKOP_RUNTIME_CONFIG_ERROR_FILE") || RUNTIME_STATE_DIR + "/config-error";
+const SUBSCRIPTION_APPLY_ERROR_FILE = getenv("FORKOP_SUBSCRIPTION_APPLY_ERROR_FILE") || RUNTIME_STATE_DIR + "/subscription-apply-error.json";
 const MANAGED_UPGRADE_SING_BOX_MARKER = getenv("FORKOP_MANAGED_UPGRADE_SING_BOX_MARKER") || "/tmp/forkop-managed-upgrade-sing-box";
 const MANAGED_UPGRADE_SING_BOX_WAIT_SECONDS = int(getenv("FORKOP_MANAGED_UPGRADE_SING_BOX_WAIT_SECONDS") || "15");
 const MANAGED_UPGRADE_SING_BOX_MARKER_MAX_AGE_SECONDS = int(getenv("FORKOP_MANAGED_UPGRADE_SING_BOX_MARKER_MAX_AGE_SECONDS") || "120");
@@ -489,7 +490,8 @@ function capture_selector_state(groups) {
     let choices = selector_state_from_proxies_payload(payload);
     if (groups != null)
         for (let parent in keys(choices))
-            groups[parent] = filter(payload.proxies[parent].all, tag => index(tag, "-priority-") >= 0);
+            groups[parent] = filter(payload.proxies[parent].all, tag =>
+                index(tag, "-priority-") >= 0 || index(tag, "-urltest-") >= 0);
     return choices;
 }
 
@@ -563,9 +565,20 @@ function schedule_automatic_latency_after_runtime() {
     return true;
 }
 
+// Only retire the old notification after the matching configuration succeeded.
+// The runtime lock serializes this with subscription_record_result().
+function retire_subscription_error(initial_fingerprint) {
+    let error = read_json_file(SUBSCRIPTION_APPLY_ERROR_FILE);
+    if (!error || !initial_fingerprint || initial_fingerprint != external_config_fingerprint())
+        return;
+    if (!require("config.connections").subscription_scope_exists(error.section, error.source_key))
+        remove_file(SUBSCRIPTION_APPLY_ERROR_FILE);
+}
+
 function finish_reload_status(status, initial_fingerprint, schedule_latency) {
     status = int(status || 0);
     if (status == 0) {
+        retire_subscription_error(initial_fingerprint);
         mark_pending_reload_if_config_changed(initial_fingerprint, "config_changed_during_reload");
         if (schedule_latency || fs.stat(POST_START_LATENCY_FILE) != null) {
             remove_file(POST_START_LATENCY_FILE);
@@ -1742,6 +1755,7 @@ function start() {
     }
 
     clear_runtime_config_error();
+    retire_subscription_error(startup_config_fingerprint);
     // A failure marker must survive subsequent failed starts. Clearing it
     // before validation lets a detached package/boot start re-enable an
     // endless retry loop for the same invalid configuration.

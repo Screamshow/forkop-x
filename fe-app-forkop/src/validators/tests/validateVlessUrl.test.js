@@ -5,6 +5,10 @@ const validUrls = [
   ['Uppercase WS', 'vless://uuid@127.0.0.1:443?type=WS'],
   ['HTTP alias', 'vless://uuid@127.0.0.1:443?type=h2'],
   ['XHTTP alias', 'vless://uuid@127.0.0.1:443?type=splithttp'],
+  [
+    'Vision with explicit UDP/443',
+    'vless://uuid@127.0.0.1:443?type=tcp&security=tls&flow=xtls-rprx-vision-udp443',
+  ],
   // TCP
   [
     'tcp + none',
@@ -98,6 +102,13 @@ const invalidUrls = [
   ],
 ];
 
+function xhttpUrl(extra) {
+  return (
+    'vless://uuid@127.0.0.1:443?security=tls&type=xhttp&extra=' +
+    encodeURIComponent(JSON.stringify(extra))
+  );
+}
+
 describe('validateVlessUrl', () => {
   describe.each(validUrls)('Valid URL: %s', (_desc, url) => {
     it(`returns valid=true for "${url}"`, () => {
@@ -118,5 +129,88 @@ describe('validateVlessUrl', () => {
       'vless://uuid@127.0.0.1:99999?type=tcp&security=tls',
     );
     expect(res.valid).toBe(false);
+  });
+
+  it('validates h2Params in direct and nested upload extra settings', () => {
+    expect(
+      validateVlessUrl(xhttpUrl({ h2Params: { MaxReadFrameSize: 16383 } })),
+    ).toEqual({
+      valid: false,
+      message: 'XHTTP h2Params value is out of range (MaxReadFrameSize)',
+    });
+    expect(
+      validateVlessUrl(
+        xhttpUrl({
+          xhttpSettings: {
+            extra: { h2Params: { StrictMaxConcurrentRequests: 'true' } },
+          },
+        }),
+      ).valid,
+    ).toBe(false);
+    expect(
+      validateVlessUrl(
+        xhttpUrl({
+          h2Params: { MaxReadFrameSize: 16383 },
+          xhttpSettings: { extra: { h2Params: { MaxReadFrameSize: 16384 } } },
+        }),
+      ).valid,
+    ).toBe(true);
+  });
+
+  it('checks the effective h2Params on a separate download connection', () => {
+    const downloadSettings = {
+      address: 'download.example',
+      port: 443,
+      network: 'xhttp',
+      XHTTPSettings: { H2Params: { MaxReadFrameSize: 16383 } },
+    };
+    expect(validateVlessUrl(xhttpUrl({ downloadSettings })).valid).toBe(false);
+    expect(
+      validateVlessUrl(
+        xhttpUrl({
+          downloadSettings: {
+            ...downloadSettings,
+            XHTTPSettings: { ...downloadSettings.XHTTPSettings, Extra: {} },
+          },
+        }),
+      ).valid,
+    ).toBe(true);
+    expect(
+      validateVlessUrl(
+        xhttpUrl({
+          xhttpSettings: {
+            extra: {
+              downloadSettings: {
+                ...downloadSettings,
+                XHTTPSettings: {
+                  extra: { h2Params: { StrictMaxConcurrentRequests: true } },
+                },
+              },
+            },
+          },
+        }),
+      ).valid,
+    ).toBe(true);
+  });
+
+  it('requires an endpoint when legacy downloadSettings contains active h2Params', () => {
+    expect(
+      validateVlessUrl(
+        xhttpUrl({
+          downloadSettings: {
+            xhttpSettings: { h2Params: { MaxReceiveBufferPerStream: 1 } },
+          },
+        }),
+      ).message,
+    ).toBe('XHTTP h2Params needs a separate download endpoint');
+    expect(
+      validateVlessUrl(
+        xhttpUrl({
+          downloadSettings: {
+            xhttpSettings: { h2Params: { MaxReceiveBufferPerStream: 0 } },
+          },
+        }),
+      ).valid,
+    ).toBe(true);
   });
 });

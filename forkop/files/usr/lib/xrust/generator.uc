@@ -11,6 +11,9 @@ let cache_identity = require("xrust.cache_identity");
 let filter_identity = require("subscription.filter_identity");
 let filter_selection = require("subscription.filter_selection");
 let priority_omissions = require("subscription.priority_omissions");
+let xhttp_h2 = require("subscription.xhttp_h2");
+let vless_flow = require("subscription.vless_flow");
+let xray_options = require("subscription.xray_options");
 // Keep private connection identities out of outboundMetadata/UI caches.
 let subscription_filter_connections = {};
 let subscription_previous_connections = {};
@@ -657,11 +660,20 @@ function unsupported_tcp_finalmask(endpoint) {
     return "";
 }
 
+function unsupported_required_subscription_option(outbound) {
+    return xhttp_h2.outbound_error(outbound, has_xray_client_feature(xhttp_h2.FEATURE)) ||
+        vless_flow.outbound_error(outbound, has_xray_client_feature(vless_flow.FEATURE)) ||
+        xray_options.outbound_error(outbound, has_xray_client_feature);
+}
+
 function unsupported_xray_client_option(outbound) {
     if (outbound.type == "trojan" && outbound.tls?.enabled !== true)
         return "requires TLS for Trojan";
     let transport = object_or_empty(outbound.transport);
-    let reason = unsupported_xray_tls(outbound.tls);
+    let reason = unsupported_required_subscription_option(outbound);
+    if (reason != "")
+        return reason;
+    reason = unsupported_xray_tls(outbound.tls);
     if (reason != "")
         return reason;
     reason = unsupported_tcp_finalmask(outbound);
@@ -703,6 +715,9 @@ function unsupported_xray_client_option(outbound) {
 }
 
 function adapt_xray_options_for_core(outbound) {
+    xray_options.canonicalize_outbound(outbound);
+    if (outbound.transport?.type == "xhttp")
+        outbound.transport = xhttp_h2.canonicalize_transport(outbound.transport);
     if (outbound.tls?.xray_pinned_peer_cert_sha256 != null && !has_xray_client_feature("tls.xray-pins")) {
         // Older Xrust versions can still enforce the original strict leaf pin.
         let pins = outbound.tls.xray_pinned_peer_cert_sha256;
@@ -922,6 +937,9 @@ function compatible_subscription_outbounds(outbounds, section) {
     for (let outbound in array_or_empty(outbounds)) {
         if (!supported_subscription_outbound(outbound))
             continue;
+        let required_error = unsupported_required_subscription_option(outbound);
+        if (required_error != "")
+            runtime_generate_unsupported("subscription for rule '" + section_name + "': " + required_error);
         let excluded = outbound_excluded_protocol(outbound);
         if (excluded != "") {
             warn_skipped_subscription_outbound(section_name, outbound, "protocol " + excluded + " is not included in Xrust");
@@ -1321,9 +1339,12 @@ function add_subscription_source_with_state(config, section, source_index, sourc
         let prepared_outbound = without_reality_mldsa65_marker(copy_subscription_outbound(outbound, new_tag));
         adapt_xray_options_for_core(prepared_outbound);
         use_supported_utls_fingerprint(prepared_outbound, "subscription outbound for rule '" + section_name + "'", display_name);
-        let source_link = as_string(outbound.share_link || "");
-        if (!subscription_share_link.is_copyable_link(source_link))
-            source_link = subscription_share_link.serialize_outbound_link(outbound);
+        let source_link = "";
+        if (!xray_options.requires_json(outbound)) {
+            source_link = as_string(outbound.share_link || "");
+            if (!subscription_share_link.is_copyable_link(source_link))
+                source_link = subscription_share_link.serialize_outbound_link(outbound);
+        }
         push(prepared, {
             outbound: prepared_outbound,
             display_name,
@@ -1822,6 +1843,8 @@ function add_urltest_outbound(config, section, urltest_id, urltest_candidate_tag
     let urltest_outbounds = urltest_filtered_outbounds(section, urltest_id, urltest_candidate_tags, state);
     let urltest_tag = urltest_outbound_tag(section_name, urltest_id);
     let display_name = connections.urltest_display_name(section, urltest_id);
+    if (!length(urltest_outbounds))
+        return { tag: "", missing: urltest_tag, group_id: urltest_id, display_name, kind: "URLTest" };
     let urltest_outbound = {
         type: "urltest",
         tag: urltest_tag,
@@ -1835,6 +1858,7 @@ function add_urltest_outbound(config, section, urltest_id, urltest_candidate_tag
 
     runtime_subscription.remember_outbound_metadata(state, urltest_tag, display_name, urltest_outbound);
     runtime_subscription.remember_urltest_group_config(state, urltest_tag, {
+        refreshPolicy: priority_omissions.urltest_policy(section, urltest_id),
         displayName: display_name,
         outbounds: urltest_outbounds,
         url: urltest_outbound.url,
@@ -1842,9 +1866,6 @@ function add_urltest_outbound(config, section, urltest_id, urltest_candidate_tag
         tolerance: urltest_outbound.tolerance,
         interrupt_exist_connections: urltest_outbound.interrupt_exist_connections
     });
-
-    if (length(urltest_outbounds) == 0)
-        runtime_generate_unsupported("URLTest group '" + display_name + "' in rule '" + section_name + "' has no usable proxy outbounds after filtering");
 
     push(config.outbounds, urltest_outbound);
     return {
@@ -1860,7 +1881,7 @@ function add_priority_group_outbound(config, section, group_id, urltest_candidat
     let priority_tag = priority_outbound_tag(section_name, group_id);
     let display_name = connections.priority_group_display_name(section, group_id);
     if (length(outbounds) == 0)
-        return { tag: "", outbounds, missing: priority_tag, group_id, display_name };
+        return { tag: "", outbounds, missing: priority_tag, group_id, display_name, kind: "Priority" };
     let outbound = {
         type: "selector",
         tag: priority_tag,
@@ -1909,14 +1930,15 @@ function add_proxy_selector(config, section, selector_tags, urltest_candidate_ta
 
     for (let urltest_id in connections.urltests(section)) {
         let urltest = add_urltest_outbound(config, section, urltest_id, urltest_candidate_tags, state);
+        if (urltest.tag == "") {
+            push(missing, urltest);
+            continue;
+        }
         remember_group_outbounds(
             group_outbounds,
             connections.urltest_display_name(section, urltest_id),
             urltest.outbounds
         );
-        if (urltest.tag == "")
-            continue;
-
         push(urltest_tags, urltest.tag);
     }
 
@@ -1952,11 +1974,11 @@ function add_proxy_selector(config, section, selector_tags, urltest_candidate_ta
         let selected = priority_omissions.approved(section, uci_cursor(), filter_selection.read(section_name),
             selector_tag, missing, [ ...urltest_tags, ...usable ]);
         if (!selected)
-            runtime_generate_unsupported("Priority group '" + missing[0].display_name + "' in rule '" +
+            runtime_generate_unsupported(missing[0].kind + " group '" + missing[0].display_name + "' in rule '" +
                 section_name + "' has no usable proxy outbounds after filtering");
         selector_default = selected;
         for (let group in missing)
-            warn("Skipping empty inactive Priority group '", group.display_name, "' in rule '", section_name, "' after filtering\n");
+            warn("Skipping empty inactive ", group.kind, " group '", group.display_name, "' in rule '", section_name, "' after filtering\n");
     }
 
     if (length(selector_outbounds) == 0)
@@ -3590,7 +3612,7 @@ function generate_config(output_path, service_address, mwan3_active, supports_xh
         }
     }
     if (!bootstrap_lists && !priority_omissions.stage(output_path + ".section-cache"))
-        runtime_generate_unsupported("failed to stage inactive Priority group choices");
+        runtime_generate_unsupported("failed to stage inactive group choices");
     if (!write_json_file(output_path, config)) {
         warn("failed to write ", output_path, "\n");
         exit(1);

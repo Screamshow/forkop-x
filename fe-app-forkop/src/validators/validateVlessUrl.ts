@@ -60,7 +60,10 @@ export function validateVlessUrl(url: string): ValidationResult {
 
     const params = parseQueryString(queryString);
 
-    if (params.flow && params.flow !== 'xtls-rprx-vision') {
+    if (
+      params.flow &&
+      !['xtls-rprx-vision', 'xtls-rprx-vision-udp443'].includes(params.flow)
+    ) {
       return { valid: false, message: _('Unsupported VLESS flow') };
     }
     return validateProxyTransport(params, 'vless');

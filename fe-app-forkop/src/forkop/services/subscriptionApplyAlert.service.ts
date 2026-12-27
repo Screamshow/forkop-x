@@ -5,7 +5,7 @@ export function subscriptionApplyAlert(
 ) {
   if (!error) return null;
   const section = error.section
-    ? _('Section: %s').replace('%s', error.section)
+    ? _('Section: %s').replace('%s', () => error.section)
     : '';
   if (
     error.state === 'applied' &&
@@ -33,7 +33,10 @@ export function subscriptionApplyAlert(
       'The previous working configuration could not be restored.',
     ),
     workers_failed: _('Could not restart the auxiliary services.'),
-    apply_failed: _('The updated configuration could not be applied.'),
+    config_read_failed: _('Could not read the Forkop settings.'),
+    apply_failed: _(
+      'The updated configuration could not be applied. Check the system log for details.',
+    ),
   };
   const states: Record<string, string> = {
     previous: _('The previous working configuration is still active.'),
@@ -43,21 +46,17 @@ export function subscriptionApplyAlert(
     applied: _(
       'The updated core configuration is active, but auxiliary services reported an error.',
     ),
-    unknown: _('The updated configuration could not be applied.'),
   };
+  const detail = reasons[error.reason];
+  const reason = typeof detail === 'string' ? detail : reasons.apply_failed;
+  const state = states[error.state];
   return {
     severity: 'error',
     title:
       error.state === 'recovery_failed'
         ? _('Subscription update: recovery failed')
         : _('Subscription update failed'),
-    message: [
-      section,
-      states[error.state] || states.unknown,
-      error.reason === 'rollback_failed'
-        ? ''
-        : reasons[error.reason] || reasons.apply_failed,
-    ]
+    message: [section, state, state !== reason ? reason : '']
       .filter(Boolean)
       .join(' '),
   };

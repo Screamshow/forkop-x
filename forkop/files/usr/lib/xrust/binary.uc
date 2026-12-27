@@ -1,4 +1,6 @@
 let common = require("core.common");
+let vless_flow = require("subscription.vless_flow");
+let xray_options = require("subscription.xray_options");
 
 const PATH = getenv("FORKOP_XRUST_BIN") || "/usr/bin/xrust";
 const LEGACY_PATH = "/usr/lib/rust-x/sing-box";
@@ -38,9 +40,10 @@ function has_feature(output, feature) {
 
 function xray_client_features(output) {
     let declared = feature_list(output, "Features:");
-    return filter([ "transport.xhttp.split", "transport.xhttp.http3", "transport.grpc.multi",
+    return filter([ "transport.xhttp.split", "transport.xhttp.http3", "transport.xhttp.h2_params", "transport.grpc.multi",
         "transport.finalmask.tlshello", "transport.finalmask.tlshello-chain", "tls.xray-pins", "tls.verify-name",
-        "routing.xray-balancer" ],
+        "routing.xray-balancer", vless_flow.FEATURE, xray_options.MULTIPLEX_FEATURE, xray_options.CURVES_FEATURE,
+        xray_options.DOMAIN_FEATURE ],
         feature => index(declared, feature) >= 0);
 }
 

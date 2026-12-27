@@ -340,6 +340,35 @@ function subscription_urls(section) {
     return child_values(section, "subscription_url", "url", "subscription_urls");
 }
 
+// Use the same URL identity as the update timestamps. Source positions can
+// change and neither the URL nor its credentials belong in an alert.
+function subscription_source_key(owner, source_index) {
+    if (!owner || !source_index || int(source_index) < 1)
+        return null;
+    let section = uci_core.get_all(CONFIG_NAME, owner);
+    if (!section)
+        return null;
+    let url = subscription_urls(section)[int(source_index) - 1];
+    return url ? xrust_rulesets.hash12(url) : null;
+}
+
+// Batch and legacy alerts have no source key. Keep them while a subscription
+// remains in scope. A failed UCI read is not evidence of deletion.
+function subscription_scope_exists(owner, source_key) {
+    if (!uci_core.load(CONFIG_NAME))
+        return true;
+    for (let section in uci_core.section_objects(CONFIG_NAME, "section")) {
+        if (owner && section_name(section) != owner)
+            continue;
+        if (!bool_option(section, "enabled", true) || !is_connections_action(action(section)))
+            continue;
+        for (let url in subscription_urls(section))
+            if (!source_key || xrust_rulesets.hash12(url) == source_key)
+                return true;
+    }
+    return false;
+}
+
 function interfaces(section) {
     if (native_tunnel(section) != "") return [];
     let items = child_values(section, "section_interface", "name", "");
@@ -1074,6 +1103,8 @@ return {
     action,
     connection_urls,
     subscription_urls,
+    subscription_source_key,
+    subscription_scope_exists,
     interfaces,
     outbound_jsons,
     native_tunnel,
