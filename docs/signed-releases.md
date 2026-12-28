@@ -34,6 +34,14 @@ python scripts/release.py --forkop 2.2.3-canary.1 --rust 0.0.8
 
 These are examples of **new** versions. Prepare versions and release notes
 on the existing dev branches and verify the exact source to be released.
+Wait for the applicable dev checks to succeed before pushing the same commit
+to main. A different commit, unfinished run or failed lookup triggers full checks.
+For Xrust the tag starts the release build. Do not also dispatch it manually.
+Temporary binaries stay in the private draft until packaging finishes.
+If signing was interrupted, preserve the local signed output. Compare the draft
+ID, tag, source commit and each file digest before restoring missing files.
+Never replace files in a published release.
+
 For an authorized stable release, integrate that source into main before
 running the command. For an Xrust release, integrate the intended OpenWrt
 changes into Xrust `dev` before selecting the release commit.

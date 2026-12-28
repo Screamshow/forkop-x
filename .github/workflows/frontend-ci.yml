@@ -20,7 +20,39 @@ on:
       - '.github/workflows/frontend-ci.yml'
 
 jobs:
+  reuse-dev:
+    name: Check CI result from dev
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Screamshow/forkop-x'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+    outputs:
+      verified: ${{ steps.lookup.outputs.verified }}
+    steps:
+      - name: Look up a successful dev push for this commit
+        id: lookup
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Missing permissions, API failures and unverified runs all fall back to CI.
+          if timeout 20s gh api --method GET \
+            "repos/$GITHUB_REPOSITORY/actions/workflows/frontend-ci.yml/runs" \
+            -f branch=dev -f event=push -f head_sha="$GITHUB_SHA" -F per_page=1 \
+            | jq -e --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" '
+                any(.workflow_runs[];
+                  .head_sha == $sha and .head_branch == "dev" and .event == "push"
+                  and .path == ".github/workflows/frontend-ci.yml"
+                  and .repository.full_name == $repo and .head_repository.full_name == $repo
+                  and .status == "completed" and .conclusion == "success")
+              ' >/dev/null; then
+            echo "verified=true" >> "$GITHUB_OUTPUT"
+            echo "The same commit passed this workflow on dev." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   frontend-checks:
+    needs: reuse-dev
+    if: ${{ !cancelled() && needs.reuse-dev.outputs.verified != 'true' }}
     name: Frontend Quality Checks
     runs-on: ubuntu-24.04
     defaults:

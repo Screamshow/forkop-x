@@ -461,10 +461,26 @@ class SignatureGateTests(unittest.TestCase):
         uploaded = [dict(name=asset['file'], size=123, digest='sha256:' + checksum) for asset in assets]
         draft = dict(isDraft=True, assets=[dict(name='openwrt-manifest.json', size=100), *uploaded[:-1]])
         with patch.object(release, 'run', return_value=json.dumps(manifest)):
-            self.assertFalse(operation.draft_has_build_assets(draft))
+            with self.assertRaisesRegex(ValueError, 'Inconsistent Xrust draft'):
+                operation.draft_has_build_assets(draft)
             draft['assets'].append(uploaded[-1])
             self.assertTrue(operation.draft_has_build_assets(draft))
+            draft['assets'].append(dict(name='xrust-stage-unfinished', size=1))
+            self.assertFalse(operation.draft_has_build_assets(draft))
+            draft['assets'].pop()
             uploaded[-1]['digest'] = 'sha256:' + 'c' * 64
+            with self.assertRaisesRegex(ValueError, 'Inconsistent Xrust draft'):
+                operation.draft_has_build_assets(draft)
+
+    def test_interrupted_operator_upload_without_manifest_stops_rebuild(self):
+        operation = release.Release(self.operation().args, 'rust-x', '0.0.46')
+        draft = dict(isDraft=True, databaseId=123, assets=[dict(name='core.apk', size=12)])
+        asset = dict(uploader=dict(login='operator'))
+        rest = dict(draft=True, tag_name=operation.tag, assets=[asset])
+        with patch.object(release, 'gh', return_value=rest):
+            with self.assertRaisesRegex(ValueError, 'Inconsistent Xrust draft'):
+                operation.draft_has_build_assets(draft)
+            asset['uploader']['login'] = 'github-actions[bot]'
             self.assertFalse(operation.draft_has_build_assets(draft))
 
     def test_xrust_draft_with_branch_target_resumes_only_from_exact_tag(self):
@@ -502,7 +518,10 @@ class SignatureGateTests(unittest.TestCase):
         catalog_url = release.BASE + '/forkop/rust-x/releases.json'
         endpoints = {archive_url: {'assets': mirrored, 'binary_source_commit': operation.source},
                      catalog_url: {'releases': [{'version': operation.version, 'assets': mirrored}]}}
-        with patch.object(operation, 'current', return_value={'isDraft': True}), \
+        files = ['core.apk', 'core.ipk', 'openwrt-manifest.json', 'forkop-apk.pem', 'SHA256SUMS']
+        draft = dict(isDraft=True, databaseId=123, assets=[dict(name=n) for n in files])
+        with patch.object(operation, 'current', return_value=draft), \
+                patch.object(release, 'verify_uploaded') as uploaded, \
                 patch.object(operation, 'verify_signatures'), patch.object(operation, 'remote') as remote, \
                 patch.object(release, 'run') as commands, \
                 patch.object(release, 'public_json', side_effect=endpoints.__getitem__) as query:
@@ -510,6 +529,11 @@ class SignatureGateTests(unittest.TestCase):
                 operation.finalize()
                 gate.assert_called_once_with(operation.version, operation.source)
             self.assertEqual(commands.call_args.args[-2:], ('--draft=false', '--latest=true'))
+            uploaded.assert_called_once()
+            draft['assets'].append(dict(name='xrust-stage-unfinished'))
+            with patch.object(release, 'verify_openwrt_source'), self.assertRaisesRegex(ValueError, 'unexpected assets'):
+                operation.finalize()
+            draft['assets'].pop()
             with patch.object(release, 'verify_mirror_asset') as verify:
                 operation.sync()
                 self.assertEqual(verify.call_count, len(assets))

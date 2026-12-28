@@ -447,7 +447,18 @@ class Release:
             packages = load(ROOT / 'mirror/sign-forkop-release.py').PACKAGES
             return all(f'{package}_{self.version}.{ext}' in uploaded
                        for package in packages for ext in ('apk', 'ipk'))
+        recovery = ('Inconsistent Xrust draft. Stop automatic rebuilds and inspect the draft ID, tag and '
+                    'checksums against the saved signing output before restoring any interrupted uploads.')
+        if 'forkop-apk.pem' in uploaded and 'openwrt-manifest.json' not in uploaded:
+            raise ValueError(recovery)
+        if any(a['name'].startswith('xrust-stage-') for a in release['assets']):
+            return False
         if 'openwrt-manifest.json' not in uploaded:
+            if release['assets']:
+                draft = gh('api', f'repos/{self.repo}/releases/{release["databaseId"]}')
+                if (not draft['draft'] or draft['tag_name'] != self.tag or
+                        any(a['uploader']['login'] != 'github-actions[bot]' for a in draft['assets'])):
+                    raise ValueError(recovery)
             return False
         manifest = json.loads(run('gh', 'release', 'download', self.tag, '-R', self.repo,
                                   '-p', 'openwrt-manifest.json', '-O', '-', capture=True))
@@ -458,10 +469,12 @@ class Release:
         architectures = {arch for arch, _ in pairs}
         if (not {'x86_64', 'aarch64_cortex-a53'} <= architectures or len(pairs) != len(assets) or
                 pairs != {(arch, fmt) for arch in architectures for fmt in ('apk', 'ipk')}):
-            return False
-        return all(
+            raise ValueError(recovery)
+        if bool(manifest.get('apk_signed')) != ('forkop-apk.pem' in uploaded) or not all(
             a['file'] in uploaded and uploaded[a['file']]['size'] == a['size'] and
-            uploaded[a['file']].get('digest') == 'sha256:' + a['sha256'] for a in assets)
+            uploaded[a['file']].get('digest') == 'sha256:' + a['sha256'] for a in assets):
+            raise ValueError(recovery)
+        return True
 
     def tag_push_run(self, *, create):
         if create:
@@ -579,7 +592,8 @@ class Release:
         print(self.remote(f'{APK} --keys-dir /srv/mirror/public/forkop verify ' + ' '.join(f'{remote}/{n}' for n in packages)), flush=True)
 
     def finalize(self):
-        if not self.current()['isDraft']:
+        initial = self.current()
+        if not initial['isDraft']:
             # Public assets are immutable. Resume can only verify them and sync.
             self.directory.mkdir(parents=True, exist_ok=True)
             run('gh', 'release', 'download', self.tag, '-R', self.repo, '-D', self.directory, '--clobber')
@@ -616,6 +630,13 @@ class Release:
         self.verify_signatures()
         args = ['gh', 'release', 'edit', self.tag, '-R', self.repo, '--draft=false']
         if self.project == 'rust-x':
+            current = self.current()
+            expected = [a['file'] for a in manifest['assets']] + [
+                'openwrt-manifest.json', 'forkop-apk.pem', 'SHA256SUMS']
+            if (not current['isDraft'] or current['databaseId'] != initial['databaseId'] or
+                    sorted(a['name'] for a in current['assets']) != sorted(expected)):
+                raise ValueError('Xrust draft changed or contains unexpected assets')
+            verify_uploaded(current, self.directory, expected)
             args.append('--latest=true')
         run(*args)
 
