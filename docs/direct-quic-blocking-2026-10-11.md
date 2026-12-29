@@ -10,10 +10,7 @@ The inet forward chain runs at priority -1, after prerouting classification
 and before fw4 forwarding/flowtable insertion. It matches only Forkop source
 interfaces and tests the absence of the Forkop proxy mark bit. Other marks
 (e.g. mwan3) do not exempt direct traffic. Local destination ranges and DNAT
-traffic are preserved. Full-device bypass now exempts direct UDP/443, including
-DTLS, for the matching IPv4 and IPv6 sources. The exception respects source
-exclusions and Fake-IP ranges. Destination-specific bypass alone does not
-exempt a device. Proxy interception and the existing in-core QUIC rule
+traffic are preserved. Proxy interception and the existing in-core QUIC rule
 remain unchanged. Router-originated output is outside this forwarded-client
 rule. Already offloaded flows may require reconnection; no unrelated flow or
 conntrack state is flushed.
