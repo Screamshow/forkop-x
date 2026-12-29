@@ -507,7 +507,7 @@ function nft_priority_rule_args(plan, family, local_set, match_args, mark, actio
     return append_array(args, nft_priority_verdict_args(action || plan.action, mark));
 }
 
-function nft_add_fully_routed_priority_rules(table, plan, localv4_set, localv6_set, mark, fakeip_range, fakeip6_range) {
+function nft_add_fully_routed_priority_rules(table, plan, localv4_set, localv6_set, mark, fakeip_range, fakeip6_range, direct_quic) {
     if (!plan.fully)
         return true;
 
@@ -527,6 +527,11 @@ function nft_add_fully_routed_priority_rules(table, plan, localv4_set, localv6_s
                 append_array(args, [ ip, "daddr", "!=", family.fakeip ]);
             if (protocol != "")
                 append_array(args, [ "meta", "l4proto", protocol ]);
+            // The forward hook cannot see a prerouting bypass verdict. Only
+            // full-device bypass covers direct UDP/443 (including DTLS).
+            if (direct_quic && plan.action == "bypass" &&
+                !nft_insert_rule(table, "quic_forward", [ "udp", "dport", "443", ...args, "return" ]))
+                return false;
             append_array(args, nft_priority_verdict_args(plan.action, mark));
             if (!nft_add_rule(table, "priority_rules", args))
                 return false;
@@ -542,7 +547,7 @@ function nft_priority_destination_match(family, set_name, kind, protocol) {
     return [ ip, "daddr", ".", protocol, "dport", "@" + set_name ];
 }
 
-function nft_add_section_priority_rules(table, section, localv4_set, localv6_set, mark, fakeip_range, fakeip6_range) {
+function nft_add_section_priority_rules(table, section, localv4_set, localv6_set, mark, fakeip_range, fakeip6_range, direct_quic) {
     let plan = section_priority_plan(section);
     if (plan == null)
         return true;
@@ -550,7 +555,7 @@ function nft_add_section_priority_rules(table, section, localv4_set, localv6_set
         return false;
     if ((!cold_list_scopes || plan.action == "bypass") &&
         !nft_add_fully_routed_priority_rules(table, plan, localv4_set, localv6_set, mark,
-        default_arg(fakeip_range, "198.18.0.0/15"), default_arg(fakeip6_range, "2001:2::/112")))
+        default_arg(fakeip_range, "198.18.0.0/15"), default_arg(fakeip6_range, "2001:2::/112"), direct_quic))
         return false;
 
     let sets = plan.sets;
@@ -588,13 +593,13 @@ function nft_add_section_priority_rules(table, section, localv4_set, localv6_set
     return true;
 }
 
-function nft_add_section_priority_rules_from_sections(sections, table, interface_set, localv4_set, localv6_set, mark, fakeip_range, fakeip6_range) {
+function nft_add_section_priority_rules_from_sections(sections, table, interface_set, localv4_set, localv6_set, mark, fakeip_range, fakeip6_range, direct_quic) {
     localv6_set = default_arg(localv6_set, "localv6");
     for (let section in sections) {
         section = object_or_empty(section);
         if (!bool_option(section, "enabled", true))
             continue;
-        if (!nft_add_section_priority_rules(table, section, localv4_set, localv6_set, mark, fakeip_range, fakeip6_range))
+        if (!nft_add_section_priority_rules(table, section, localv4_set, localv6_set, mark, fakeip_range, fakeip6_range, direct_quic))
             return false;
     }
     return true;
@@ -756,9 +761,7 @@ function nft_add_direct_quic_rules(table, interface_set, localv4_set, localv6_se
         nft_add_rule(table, "quic_forward", [ "iifname", "@" + as_string(interface_set), "meta", "mark", "&", fakeip_mark, "==", "0", "udp", "dport", "443", "counter", "reject", "with", "icmpx", "type", "port-unreachable" ]);
 }
 
-function nft_create_runtime_base_from_uci(table, localv4_set, common_set, port_set, ip_port_set, interface_set, fakeip_mark, outbound_mark, fakeip_range, tproxy_port, localv6_set, common6_set, ip_port6_set, fakeip6_range, tproxy6_address) {
-    let settings = uci_settings();
-
+function nft_create_runtime_base_from_uci(settings, table, localv4_set, common_set, port_set, ip_port_set, interface_set, fakeip_mark, outbound_mark, fakeip_range, tproxy_port, localv6_set, common6_set, ip_port6_set, fakeip6_range, tproxy6_address) {
     return nft_create_runtime_base(
         table,
         localv4_set,
@@ -777,9 +780,7 @@ function nft_create_runtime_base_from_uci(table, localv4_set, common_set, port_s
         ip_port6_set,
         fakeip6_range,
         tproxy6_address
-    ) && nft_add_direct_quic_rules(table, interface_set, localv4_set,
-        default_arg(localv6_set, "localv6"), fakeip_mark,
-        bool_option(settings, "disable_quic", true) ? "1" : "0");
+    );
 }
 
 // fakeip_mark stays in the signature for the callers; what leaves this chain is
@@ -1501,10 +1502,13 @@ function section_by_name(sections, section_name) {
 
 function nft_create_full_runtime_from_uci(rt_table, table, localv4_set, common_set, port_set, ip_port_set, interface_set, fakeip_mark, outbound_mark, fakeip_range, tproxy_port, localv6_set, common6_set, ip_port6_set, fakeip6_range, tproxy6_address) {
     log_debug("Building nftables runtime model");
+    let settings = uci_settings();
+    let direct_quic = bool_option(settings, "disable_quic", true);
 
     return ensure_tproxy_route_rule(rt_table, fakeip_mark) &&
-        nft_create_runtime_base_from_uci(table, localv4_set, common_set, port_set, ip_port_set, interface_set, fakeip_mark, outbound_mark, fakeip_range, tproxy_port, localv6_set, common6_set, ip_port6_set, fakeip6_range, tproxy6_address) &&
-        nft_add_section_priority_rules_from_sections(uci_sections("section"), table, interface_set, localv4_set, localv6_set, fakeip_mark, fakeip_range, fakeip6_range) &&
+        nft_create_runtime_base_from_uci(settings, table, localv4_set, common_set, port_set, ip_port_set, interface_set, fakeip_mark, outbound_mark, fakeip_range, tproxy_port, localv6_set, common6_set, ip_port6_set, fakeip6_range, tproxy6_address) &&
+        nft_add_direct_quic_rules(table, interface_set, localv4_set, default_arg(localv6_set, "localv6"), fakeip_mark, direct_quic ? "1" : "0") &&
+        nft_add_section_priority_rules_from_sections(uci_sections("section"), table, interface_set, localv4_set, localv6_set, fakeip_mark, fakeip_range, fakeip6_range, direct_quic) &&
         nft_create_runtime_output_rules(table, localv4_set, common_set, port_set, ip_port_set, fakeip_mark, fakeip_range, localv6_set, common6_set, ip_port6_set, fakeip6_range);
 }
 
@@ -1956,7 +1960,7 @@ else if (mode == "nft-create-runtime-base")
 else if (mode == "nft-create-runtime-output-rules")
     exit(nft_create_runtime_output_rules(ARGV[1], ARGV[2], ARGV[3], ARGV[4], ARGV[5], ARGV[6], ARGV[7], ARGV[8], ARGV[9], ARGV[10], ARGV[11]) ? 0 : 1);
 else if (mode == "nft-add-section-priority-rules-fixture")
-    exit(nft_add_section_priority_rules_from_sections(fixture_section_list(object_or_empty(common_read_json_file(ARGV[1])), "section"), ARGV[2], ARGV[3], ARGV[4], ARGV[5], ARGV[6], ARGV[7], ARGV[8]) ? 0 : 1);
+    exit(nft_add_section_priority_rules_from_sections(fixture_section_list(object_or_empty(common_read_json_file(ARGV[1])), "section"), ARGV[2], ARGV[3], ARGV[4], ARGV[5], ARGV[6], ARGV[7], ARGV[8], arg_bool(ARGV[9])) ? 0 : 1);
 else if (mode == "nft-rebuild-runtime-from-uci")
     exit(nft_rebuild_runtime_from_uci(ARGV[1], ARGV[2], ARGV[3], ARGV[4], ARGV[5], ARGV[6], ARGV[7], ARGV[8], ARGV[9], ARGV[10], ARGV[11], ARGV[12], ARGV[13], ARGV[14], ARGV[15], ARGV[16]) ? 0 : 1);
 else if (mode == "nft-apply-candidate-batch")
