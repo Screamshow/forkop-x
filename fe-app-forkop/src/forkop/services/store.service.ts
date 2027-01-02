@@ -206,6 +206,8 @@ export interface StoreType {
     xrust_tailscale: number;
     zapret_manager_installed: number;
     packet_steering_mode: string;
+    packet_steering_optimized: boolean;
+    packet_steering_restore_pending?: boolean;
     direct_proxy_enabled: number;
     direct_proxy_address: string;
     direct_proxy_port: string;

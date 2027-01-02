@@ -455,6 +455,9 @@ msgstr "Отключено"
 msgid "Display name"
 msgstr "Отображаемое имя"
 
+msgid "Distributes network processing across CPU cores. Mode 2 applies extra tuning on compatible devices."
+msgstr "Распределяет обработку трафика по ядрам. Режим 2 применяет дополнительную настройку на совместимых устройствах."
+
 msgid "DNS Check Interval"
 msgstr "Период проверки DNS"
 
@@ -1178,6 +1181,9 @@ msgstr "Логин смешанного прокси"
 msgid "Mode 2 enabled"
 msgstr "Режим 2 включён"
 
+msgid "Mode 2 enabled · Optimized"
+msgstr "Режим 2 включён · Оптимизировано"
+
 msgid "Monitored Interfaces"
 msgstr "Наблюдаемые интерфейсы"
 
@@ -1189,6 +1195,9 @@ msgstr "Подробнее"
 
 msgid "Must be a number in the range of 0 - 10000"
 msgstr "Должно быть числом в диапазоне 0 - 10000"
+
+msgid "NAPI restore incomplete"
+msgstr "Не удалось восстановить привязку NAPI"
 
 msgid "Name displayed on the dashboard"
 msgstr "Имя, которое отображается в дашборде"

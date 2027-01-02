@@ -51,6 +51,7 @@ const DNS_APPLY_UC = LIB_DIR + "/dns/apply.uc";
 const UI_UC = LIB_DIR + "/service/ui.uc";
 const BACKUP_UC = LIB_DIR + "/config/backup.uc";
 const LIFECYCLE_UC = LIB_DIR + "/service/lifecycle.uc";
+const STEERING_HELPER = "/usr/share/forkop/steering";
 
 function shell_quote(value) {
     return "'" + replace(as_string(value), /'/g, "'\\''") + "'";
@@ -172,6 +173,13 @@ function file_exists(path) {
 
 function file_executable(path) {
     return command_success_from_args([ "test", "-x", as_string(path) ]);
+}
+
+function update_packet_steering(action) {
+    if (file_executable(STEERING_HELPER) &&
+        !command_success_from_args([ STEERING_HELPER, action ]) &&
+        action == "restore" && file_exists("/var/run/forkop-steering.state"))
+        warn("Could not restore the original NAPI affinity. Check Packet Steering.\n");
 }
 
 function unlink_file(path) {
@@ -704,6 +712,8 @@ function start_service(reason, owner_pid) {
     // Both the CLI and init.d enter here. Keep the lock through lifecycle
     // startup without re-entering the public CLI dispatcher.
     let status = module_status(LIFECYCLE_UC, [ "start" ]);
+    if (status == 0)
+        update_packet_steering("apply");
     release_runtime_dir_lock(RELOAD_LOCK_DIR);
     if (status == 0)
         reset_start_retry();
@@ -730,6 +740,8 @@ function main_service() {
         return 1;
 
     let status = module_status(LIFECYCLE_UC, [ "main" ]);
+    if (status == 0)
+        update_packet_steering("apply");
     release_runtime_dir_lock(RELOAD_LOCK_DIR);
     if (status == 0)
         drain_pending_reload();
@@ -753,6 +765,8 @@ function restart_service(owner_pid, deleted_only) {
         "env", "FORKOP_LIB=" + LIB_DIR, "FORKOP_UI_ACTION_TRACKED=1",
         "ucode", "-L", LIB_DIR, LIB_DIR + "/service/lifecycle.uc", "restart"
     ]);
+    if (status == 0)
+        update_packet_steering("apply");
     release_runtime_dir_lock(RELOAD_LOCK_DIR);
     finish_external_service_action("restart", job_id, status);
     if (status == 0 && active_service_action_value() == "")
@@ -783,6 +797,8 @@ function stop_service(owner_pid) {
     }
 
     let status = module_status(LIFECYCLE_UC, [ "stop" ]);
+    if (status == 0)
+        update_packet_steering("restore");
     status = stop_finish(job_id, status);
     release_runtime_dir_lock(RELOAD_LOCK_DIR);
     return status;
@@ -933,7 +949,13 @@ function trigger_rows(settings) {
     let rows = [
         [ "delay", delay ],
         [ "config", "config.change", CONFIG_NAME, SERVICE_INIT, "reload", CONFIG_CHANGE_REASON ],
-        [ "interface", "interface.*.up", "wan", SERVICE_INIT, "handle_wan_up", "" ]
+        [ "interface", "interface.*.up", "wan", SERVICE_INIT, "handle_wan_up", "" ],
+        // The stock steering service waits 1 second after interface events.
+        // Give these independent callbacks time to run after its reload.
+        [ "steering-delay", "3000" ],
+        [ "steering-config", "config.change", "network", STEERING_HELPER, "event", "" ],
+        [ "steering-config", "config.change", "firewall", STEERING_HELPER, "event", "" ],
+        [ "steering-raw", "interface.*", "-", STEERING_HELPER, "event", "" ]
     ];
     if (!badwan_enabled || index(badwan_interfaces, "lan") < 0)
         push(rows, [ "interface", "interface.*", "lan", SERVICE_INIT, "reload", "lan-api-address" ]);
@@ -957,18 +979,29 @@ function trigger_plan(settings) {
 function sync_backup_service_triggers() {
     let triggers = [];
     let delay = 0;
+    let steering_delay = 0;
     for (let row in trigger_rows(uci_settings())) {
         if (row[0] == "delay") {
             delay = int(row[1]);
             continue;
         }
+        if (row[0] == "steering-delay") {
+            steering_delay = int(row[1]);
+            continue;
+        }
         let command = [ "run_script", row[3], row[4] ];
         if (row[5] != "")
             push(command, row[5]);
-        let selector = row[0] == "config" ? "package" : "interface";
+        if (row[0] == "steering-raw") {
+            push(triggers, [ row[1], [ command ], steering_delay ]);
+            continue;
+        }
+        let is_steering = row[0] == "steering-config";
+        let selector = row[0] == "config" || is_steering ? "package" : "interface";
         let trigger = [ row[1], [ "if", [ "eq", selector, row[2] ], command ] ];
-        if (delay > 0)
-            push(trigger, delay);
+        let trigger_delay = is_steering ? steering_delay : delay;
+        if (trigger_delay > 0)
+            push(trigger, trigger_delay);
         push(triggers, trigger);
     }
 

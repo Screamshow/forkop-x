@@ -13,6 +13,7 @@ const UNKNOWN_SYSTEM_INFO: StoreType['diagnosticsSystemInfo'] = {
   xrust_tailscale: 0,
   zapret_manager_installed: 0,
   packet_steering_mode: '',
+  packet_steering_optimized: false,
   direct_proxy_enabled: 0,
   direct_proxy_address: '',
   direct_proxy_port: '2080',
@@ -23,6 +24,36 @@ const UNKNOWN_SYSTEM_INFO: StoreType['diagnosticsSystemInfo'] = {
 let systemInfoPromise: Promise<StoreType['diagnosticsSystemInfo']> | null =
   null;
 let latestSystemInfoRequestId = 0;
+let packetSteeringRevision = 0;
+
+function isPacketSteeringPending(actions: StoreType['updatesActions']) {
+  return (
+    actions.packetSteeringEnable.loading ||
+    actions.packetSteeringRestore.loading
+  );
+}
+
+store.subscribe((next, prev, diff) => {
+  if (
+    !diff.updatesActions ||
+    isPacketSteeringPending(next.updatesActions) ===
+      isPacketSteeringPending(prev.updatesActions)
+  ) {
+    return;
+  }
+
+  // An RPC that overlaps a steering mutation cannot confirm the new state.
+  packetSteeringRevision += 1;
+  const systemInfo = store.get().diagnosticsSystemInfo;
+  if (systemInfo.packet_steering_optimized) {
+    store.set({
+      diagnosticsSystemInfo: {
+        ...systemInfo,
+        packet_steering_optimized: false,
+      },
+    });
+  }
+});
 
 function hasLoadedSystemInfo() {
   const systemInfo = store.get().diagnosticsSystemInfo;
@@ -46,13 +77,16 @@ export async function ensureSystemInfo({
   }
 
   const requestId = ++latestSystemInfoRequestId;
+  const steeringRevision = packetSteeringRevision;
+  const steeringPending = isPacketSteeringPending(store.get().updatesActions);
   const currentSystemInfo = store.get().diagnosticsSystemInfo;
 
-  if (!silent) {
+  if (!silent || currentSystemInfo.packet_steering_optimized) {
     store.set({
       diagnosticsSystemInfo: {
         ...currentSystemInfo,
-        loading: true,
+        loading: !silent || currentSystemInfo.loading,
+        packet_steering_optimized: false,
       },
     });
   }
@@ -72,6 +106,11 @@ export async function ensureSystemInfo({
           loaded: true,
           providerInfoLoaded: true,
           ...systemInfo.data,
+          packet_steering_optimized:
+            systemInfo.data.packet_steering_mode === '2' &&
+            systemInfo.data.packet_steering_optimized === true &&
+            !steeringPending &&
+            steeringRevision === packetSteeringRevision,
         };
 
         store.set({
@@ -84,14 +123,18 @@ export async function ensureSystemInfo({
       logger.error('[SYSTEM_INFO]', 'ensureSystemInfo failed', error);
     }
 
-    if (requestId === latestSystemInfoRequestId && !silent) {
+    if (requestId === latestSystemInfoRequestId) {
       const latestSystemInfo = store.get().diagnosticsSystemInfo;
-      const nextSystemInfo = {
-        ...UNKNOWN_SYSTEM_INFO,
-        loading: false,
-        loaded: false,
-        providerInfoLoaded: latestSystemInfo.providerInfoLoaded,
-      };
+      const nextSystemInfo = silent
+        ? {
+            ...latestSystemInfo,
+            loading: false,
+            packet_steering_optimized: false,
+          }
+        : {
+            ...UNKNOWN_SYSTEM_INFO,
+            providerInfoLoaded: latestSystemInfo.providerInfoLoaded,
+          };
 
       store.set({
         diagnosticsSystemInfo: nextSystemInfo,

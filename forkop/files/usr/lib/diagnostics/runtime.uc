@@ -688,6 +688,15 @@ function openwrt_release() {
     return "unknown";
 }
 
+function steering_optimized(mode) {
+    return mode == "2" && fs.stat("/var/run/forkop-steering.state") != null &&
+        command_success_from_args([ "/usr/share/forkop/steering", "status" ]);
+}
+
+function steering_restore_pending(mode) {
+    return mode == "1" && fs.stat("/var/run/forkop-steering.state") != null;
+}
+
 function build_system_info() {
     let forkop_latest_version = first_line_value("/tmp/forkop.latest-version.cache", "unknown");
     let luci_app_version = get_luci_app_version();
@@ -713,6 +722,8 @@ function build_system_info() {
         xrust_tailscale: !constants.FORKOP_LITE && xrust.tailscale_supported(version_output) ? 1 : 0,
         zapret_manager_installed,
         packet_steering_mode,
+        packet_steering_optimized: steering_optimized(packet_steering_mode),
+        packet_steering_restore_pending: steering_restore_pending(packet_steering_mode),
         direct_proxy_enabled,
         direct_proxy_address,
         direct_proxy_port,
@@ -724,8 +735,15 @@ function build_system_info() {
 
 function get_system_info() {
     if (system_info_cache_is_valid()) {
-        print(as_string(fs.readfile(SYSTEM_INFO_CACHE_FILE)));
-        return 0;
+        // Packet Steering can be changed outside LuCI between cache rebuilds.
+        let cached = read_json_file(SYSTEM_INFO_CACHE_FILE);
+        if (type(cached) == "object") {
+            cached.packet_steering_mode = trim(uci_core.get("network.@globals[0].packet_steering"));
+            cached.packet_steering_optimized = steering_optimized(cached.packet_steering_mode);
+            cached.packet_steering_restore_pending = steering_restore_pending(cached.packet_steering_mode);
+            print(sprintf("%J", cached));
+            return 0;
+        }
     }
 
     let system_info = sprintf("%J", build_system_info());
@@ -1910,6 +1928,15 @@ function render_or_fail(mode_args, input, fail_message, ok_statuses) {
     return result.status;
 }
 
+function steering_pci_info(visibility) {
+    let pair = trim(command_output_from_args([ "/usr/share/forkop/steering-topology", "--discover" ]));
+    let fields = split(pair, " ");
+    if (length(fields) != 5 || fields[0] != "pci")
+        return "";
+    let ports = visibility == "raw" ? sprintf(" (%s, %s)", fields[1], fields[3]) : "";
+    return sprintf("Packet Steering: PCI Ethernet%s, IRQ %s/%s (detection only)", ports, fields[2], fields[4]);
+}
+
 function global_check(arg1, arg2) {
     let visibility = as_string(arg2 || "masked");
     if (as_string(arg1) == "raw" || as_string(arg1) == "masked")
@@ -1921,6 +1948,9 @@ function global_check(arg1, arg2) {
 
     let system_info_json = sprintf("%J", build_system_info());
     render_or_fail([ "global-system-info" ], system_info_json, "❌ Failed to parse system info", [ 0 ]);
+    let pci_info = steering_pci_info(visibility);
+    if (pci_info != "")
+        print_global(pci_info);
 
     print_global("━━━━━━━━━━━━━━━━━━━━━━━━━━━");
     print_global("➡️ DNS status");

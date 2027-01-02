@@ -88,6 +88,11 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 if [ -z "$resolve" ]; then exit 6; fi
+if [ -n "${FAIL_FIRST_LIST:-}" ] && [ ! -e "$FAIL_FIRST_LIST" ]; then
+  touch "$FAIL_FIRST_LIST"
+  printf '503 203.0.113.11'
+  exit 22
+fi
 if [ "${FIXTURE_IPV6_ROUTE_STATUS:-2}" -eq 0 ] && [ "$resolve" = 'parallel-dual.example:443:[2001:db8::77]' ]; then exit 7; fi
 if [ "${CURL_RESOLVE_STATUS:-0}" -ne 0 ]; then exit "${CURL_RESOLVE_STATUS}"; fi
 printf 'subscription\n' >"$out"
@@ -161,6 +166,19 @@ FIXTURE_IPV6_ROUTE_STATUS=0 FORKOP_UCI_STATE_FILE="$UCI_STATE" FORKOP_RUNTIME_ST
   ucode -L "$FORKOP_LIB" "$FORKOP_LIB/components/updates.uc" download-list-file \
     'https://parallel-dual.example/list' "$WORK_DIR/list" "" || fail 'list download lost IPv4 fallback'
 grep -Fq -- '--resolve parallel-dual.example:443:[2001:db8::77],203.0.113.77' "$CURL_LOG" || fail 'list download did not pass both addresses'
+
+# An active guard must pin the first direct transfer even if system DNS
+# would return a successful FakeIP answer. Simulate a 503, then recovery.
+: >"$CURL_LOG"; : >"$LOGGER_LOG"
+mkdir -p "$WORK_DIR/guard"
+printf '{}' >"$WORK_DIR/guard/guard.json"
+printf 'forkop.settings=settings\nforkop.settings.bootstrap_dns_server=8.8.8.8\n' >"$UCI_STATE"
+FAIL_FIRST_LIST="$WORK_DIR/first" FORKOP_UCI_STATE_FILE="$UCI_STATE" FORKOP_RULESET_RUNTIME_CACHE_DIR="$WORK_DIR/guard" \
+  ucode -L "$FORKOP_LIB" "$FORKOP_LIB/components/updates.uc" download-list-file \
+    'https://one.example/discord.lst?token=secret' "$WORK_DIR/list" "" || fail 'guarded retry failed'
+head -n 1 "$CURL_LOG" | grep -Fq -- '--resolve one.example:443:203.0.113.11' || fail 'guard skipped bootstrap'
+grep -Fq 'curl=22 http=503 bootstrap=203.0.113.11 peer=203.0.113.11' "$LOGGER_LOG" || fail 'missing transfer details'
+if grep -Fq secret "$LOGGER_LOG"; then fail 'list query leaked'; fi
 
 # Bootstrap resolution accepts IPv6 DNS targets and answers. --resolve must
 # bracket the IPv6 answer and retain the subscription's custom HTTPS port.

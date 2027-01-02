@@ -2741,6 +2741,7 @@ function record_mirror_download_failure(state) {
 function list_curl_args(url, filepath, proxy_address, resolve) {
     let args = [
         "curl", "-f", "-sS",
+        "--write-out", "%{http_code} %{remote_ip}",
         "--connect-timeout", "20",
         "--speed-time", "15",
         "--speed-limit", "1",
@@ -2756,7 +2757,10 @@ function list_curl_args(url, filepath, proxy_address, resolve) {
     return args;
 }
 
+let list_transfer_details = "";
+
 function download_to_file_once(url, filepath, proxy_address, resolve) {
+    list_transfer_details = "";
     let target_dir = parent_dir(filepath);
     if (target_dir == "")
         target_dir = ".";
@@ -2766,7 +2770,7 @@ function download_to_file_once(url, filepath, proxy_address, resolve) {
     let available = length(fields) >= 4 ? int(fields[3]) * 1024 : -1;
     if (available < 0 || available <= LIST_DOWNLOAD_MIN_FREE_BYTES) {
         log_message("Not enough temporary storage to download " + safe_remote_source_identity(url) + " safely", "warn");
-        return false;
+        return 1;
     }
     // ash's file-size limit is enforced while bytes are written, including
     // responses without Content-Length. Keep a reserve for the running router.
@@ -2774,10 +2778,17 @@ function download_to_file_once(url, filepath, proxy_address, resolve) {
     let download_command = command_from_args(list_curl_args(url, filepath, proxy_address, resolve));
     let command = "ulimit -f " + max_blocks + "; " + download_command;
 
-    let status = command_status(command);
-    if (status != 0)
+    let result = command_capture(command + " 2>/dev/null");
+    // Never log curl stderr, URLs with credentials, or arbitrary stdout.
+    let info = match(trim(result.output), /^([0-9]{3})( ([0-9a-fA-F:.]+))?$/);
+    list_transfer_details = "curl=" + result.status + " http=" + (info?.[1] || "unknown") +
+        " bootstrap=" + (resolve ? join(",", resolve.addresses) : (as_string(proxy_address) != "" ? "proxy" : "none")) +
+        " peer=" + (info?.[3] || "none");
+    if (result.status != 0) {
         fs.unlink(filepath);
-    return status;
+        log_message("List transfer failed " + safe_remote_source_identity(url) + " " + list_transfer_details, "warn");
+    }
+    return result.status;
 }
 
 function download_to_file_with_bootstrap(url, filepath, proxy_address) {
@@ -2938,9 +2949,10 @@ function prepare_list_downloads(sections, proxy_address, reuse_sources) {
                 return false;
             network_ready = true;
         }
-        if ((!reused && !download_to_file_network(entry.url, path, proxy_address)) ||
-            !validate_staged_list_download(path, entry.format)) {
-            log_message("Failed to preflight list source " + safe_remote_source_identity(entry.url) + "; keeping the active generation", "error");
+        let fetched = reused || download_to_file_network(entry.url, path, proxy_address);
+        if (!fetched || !validate_staged_list_download(path, entry.format)) {
+            let reason = !fetched ? "download failed" : (reused ? "cached file invalid" : "invalid file " + list_transfer_details);
+            log_message("Failed to preflight list source " + safe_remote_source_identity(entry.url) + " (" + reason + "); keeping the active generation", "error");
             command_success_from_args([ "rm", "-rf", list_download_staging_dir ]);
             list_download_staging_dir = "";
             list_download_cache = {};

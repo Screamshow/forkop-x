@@ -64,6 +64,8 @@ expected_shell_scripts="$(
     'forkop/files/usr/lib/tailscale/transport.sh' \
     'forkop/files/usr/share/forkop/mirror-migration.sh' \
     'forkop/files/usr/share/forkop/package-init' \
+    'forkop/files/usr/share/forkop/steering' \
+    'forkop/files/usr/share/forkop/steering-topology' \
     'forkop/files/usr/share/forkop/upgrade-recovery' \
     'forkop/files/usr/share/forkop/zapret-manager-migrate.sh' \
     'forkop/files/usr/share/forkop/zapret-manager-upgrade.sh' |

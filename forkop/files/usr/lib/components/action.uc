@@ -2019,11 +2019,19 @@ function set_packet_steering(action) {
         !command_success_from_args([ init_script, "restart" ])) {
         let restored = restore_component_option("network", config_path, current_mode) &&
             command_success_from_args([ init_script, "restart" ]);
+        if (restored && current_mode == "2")
+            command_success_from_args([ "/usr/share/forkop/steering", "event" ]);
         action_fail("packet_steering", action, "Failed to apply Packet Steering mode " + target_mode +
             (restored ? "" : "; restoring the previous mode failed"), current_mode, target_mode);
     }
 
+    // Stock steering remains usable even on unsupported devices.
+    let tuned = command_success_from_args([ "/usr/share/forkop/steering", target_mode == "2" ? "apply" : "restore" ]);
     remove_file(SYSTEM_INFO_CACHE_FILE);
+    if (!tuned && target_mode == "1" && file_exists("/var/run/forkop-steering.state"))
+        action_fail("packet_steering", action,
+            "Packet Steering mode 1 is active, but the original NAPI affinity could not be restored",
+            target_mode, target_mode);
     action_success("packet_steering", action,
         target_mode == "2" ? "Packet Steering mode 2 has been enabled" : "Packet Steering normal mode has been restored",
         target_mode, target_mode, current_mode == target_mode ? 0 : 1, "", "");

@@ -648,6 +648,10 @@ msgstr ""
 msgid "Display name"
 msgstr ""
 
+#: src/forkop/tabs/updates/initController.ts:834
+msgid "Distributes network processing across CPU cores. Mode 2 applies extra tuning on compatible devices."
+msgstr ""
+
 #: ../luci-app-forkop/htdocs/luci-static/resources/view/forkop/settings.js:271
 msgid "DNS Check Interval"
 msgstr ""
@@ -1679,6 +1683,10 @@ msgstr ""
 msgid "Mode 2 enabled"
 msgstr ""
 
+#: src/forkop/tabs/updates/initController.ts:840
+msgid "Mode 2 enabled · Optimized"
+msgstr ""
+
 #: ../luci-app-forkop/htdocs/luci-static/resources/view/forkop/settings.js:449
 msgid "Monitored Interfaces"
 msgstr ""
@@ -1694,6 +1702,10 @@ msgstr ""
 #: ../luci-app-forkop/htdocs/luci-static/resources/view/forkop/section.js:1647
 #: ../luci-app-forkop/htdocs/luci-static/resources/view/forkop/section.js:1662
 msgid "Must be a number in the range of 0 - 10000"
+msgstr ""
+
+#: src/forkop/tabs/updates/initController.ts:853
+msgid "NAPI restore incomplete"
 msgstr ""
 
 #: ../luci-app-forkop/htdocs/luci-static/resources/view/forkop/section.js:2040

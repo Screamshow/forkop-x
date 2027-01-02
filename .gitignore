@@ -35,6 +35,10 @@ ops/deployed-nginx/
 !/tests/native_tunnel_profile.cjs
 !/tests/list_change_cache.sh
 !/tests/component_action_rollback.uc
+!/tests/packet_steering_topology.sh
+!/tests/packet_steering_lifecycle.sh
+!/tests/packet_steering_hooks.sh
+!/tests/packet_steering_openwrt.sh
 !/tests/component_system_info_cache.sh
 !/tests/ruleset_rollback_references.sh
 !/tests/latency_reload_serialization.sh
@@ -77,6 +81,7 @@ ops/deployed-nginx/
 !/tests/rust_x_reality_pqv.sh
 !/tests/byedpi_removed.sh
 !/tests/installer_release_dependencies.sh
+!/tests/installer_friendlywrt.sh
 !/tests/rust_x_release_selection.sh
 !/tests/zapret_manager_web.sh
 !/tests/zapret_manager_migration.sh

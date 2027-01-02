@@ -378,6 +378,15 @@ function patchSystemInfoAfterMutation(result: Forkop.ComponentActionResult) {
     nextSystemInfo.direct_proxy_enabled = result.action === 'enable' ? 1 : 0;
   }
 
+  if (result.component === 'packet_steering') {
+    if (result.current_version === '1' || result.current_version === '2') {
+      nextSystemInfo.packet_steering_mode = result.current_version;
+    }
+    nextSystemInfo.packet_steering_optimized = false;
+    nextSystemInfo.packet_steering_restore_pending =
+      result.action === 'restore' && result.success === false;
+  }
+
   store.set({
     diagnosticsSystemInfo: nextSystemInfo,
   });
@@ -498,6 +507,14 @@ export async function completeComponentActionJob(
   const notify = shouldNotifyOwnedUiAction('component', jobId);
   if (response.data.success === false) {
     setActionLoading(key, false);
+    if (response.data.component === 'packet_steering') {
+      if (
+        response.data.action === 'restore' &&
+        response.data.current_version === '1'
+      )
+        patchSystemInfoAfterMutation(response.data);
+      void refreshSystemInfoAfterMutation();
+    }
     if (notify)
       showToast(response.data.message || _('Failed to execute'), 'error');
     return;
@@ -759,6 +776,11 @@ function getComponentCards(): ComponentCard[] {
   const systemInfoLoading = isSystemInfoLoading();
   const zapretManagerInstalled = Boolean(systemInfo.zapret_manager_installed);
   const packetSteeringEnabled = systemInfo.packet_steering_mode === '2';
+  const restorePending =
+    systemInfo.packet_steering_mode === '1' &&
+    systemInfo.packet_steering_restore_pending === true;
+  const packetSteeringOptimized =
+    packetSteeringEnabled && systemInfo.packet_steering_optimized === true;
   const directProxyEnabled = Boolean(systemInfo.direct_proxy_enabled);
   const directProxyEndpoint = systemInfo.direct_proxy_address
     ? `${systemInfo.direct_proxy_address}:${systemInfo.direct_proxy_port || '2080'}`
@@ -822,11 +844,20 @@ function getComponentCards(): ComponentCard[] {
       component: 'packet_steering',
       column: 1,
       title: 'Packet Steering',
-      description:
-        'Распределяет обработку сетевого трафика между ядрами процессора. Может повысить скорость на многоядерных роутерах. Эффект зависит от устройства и нагрузки.',
-      version: packetSteeringEnabled ? _('Mode 2 enabled') : _('Normal mode'),
+      description: _(
+        'Distributes network processing across CPU cores. Mode 2 applies extra tuning on compatible devices.',
+      ),
+      version: systemInfoLoading
+        ? _('Loading...')
+        : restorePending
+          ? _('NAPI restore incomplete')
+          : packetSteeringOptimized
+            ? _('Mode 2 enabled · Optimized')
+            : packetSteeringEnabled
+              ? _('Mode 2 enabled')
+              : _('Normal mode'),
       actions: [
-        packetSteeringEnabled
+        packetSteeringEnabled || restorePending
           ? {
               key: 'packetSteeringRestore',
               text: _('Restore normal mode'),
@@ -1215,6 +1246,7 @@ async function onPageMount() {
   updatesMounted = true;
   updatesMountId += 1;
   const mountId = updatesMountId;
+  void ensureSystemInfo({ force: true });
   const cachedRuntimeState = getCachedRuntimeUiState();
   const hasRuntimeSnapshot = Boolean(cachedRuntimeState);
   const needsFreshStateBeforeRender =
@@ -1254,7 +1286,6 @@ async function onPageMount() {
   store.subscribe(onStoreUpdate);
   startComponentActionStateWatcher();
   renderUpdatesComponents();
-  void ensureSystemInfo();
   if (hasRuntimeSnapshot) {
     void refreshRuntimeUiState({ force: true });
   }

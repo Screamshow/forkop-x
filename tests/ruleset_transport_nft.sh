@@ -70,6 +70,18 @@ ucode -L "$FORKOP_LIB" "$FORKOP_LIB/nft/apply.uc" nft-add-section-priority-rules
 grep -Eq 'udp dport.*@forkop_rule_alpha_udp_ip_ports' "$WORK/candidate.nft"
 grep -Eq 'tcp dport.*@forkop_rule_alpha_tcp_ip_ports' "$WORK/candidate.nft"
 
+# Missing lists may capture LAN traffic, never the router's own downloads.
+printf '%s\n' '{"sections":{"alpha":true},"projection":true}' >"$WORK/guard.json"
+FORKOP_RULESET_GUARD_FILE="$WORK/guard.json" FORKOP_NFT_BATCH_FILE="$WORK/guard.nft" \
+  ucode -L "$FORKOP_LIB" "$FORKOP_LIB/nft/apply.uc" nft-add-section-priority-rules-fixture \
+  "$WORK/fixture.json" forkop interfaces local local6 0x100 198.18.0.0/15 2001:2::/112
+for proto in tcp udp; do
+  grep -q "priority_rules .* $proto dport @forkop_rule_alpha_guarded_ports" "$WORK/guard.nft"
+done
+if grep -q 'priority_output_rules .*_guarded_ports' "$WORK/guard.nft"; then
+  echo 'FAIL: LAN guard captured router output' >&2; exit 1
+fi
+
 # A bypass with an inexact rule must send potential matches to Xrust. Locally
 # accepting the projection would skip lower-priority routing and blocking.
 cat > "$WORK/bypass.json" <<'JSON'

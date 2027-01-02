@@ -63,6 +63,7 @@ export const initialDiagnosticStore: Pick<
     xrust_tailscale: 0,
     zapret_manager_installed: 0,
     packet_steering_mode: '',
+    packet_steering_optimized: false,
     direct_proxy_enabled: 0,
     direct_proxy_address: '',
     direct_proxy_port: '2080',

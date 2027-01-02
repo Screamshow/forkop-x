@@ -23,6 +23,7 @@ const HOT_RELOAD_UC = LIB_DIR + "/service/hot_reload.uc";
 const BIN_PATH = getenv("FORKOP_BIN") || constant_value("FORKOP_BIN", "/usr/bin/forkop");
 const SERVICE_INIT = getenv("FORKOP_SERVICE_INIT") || constant_value("FORKOP_SERVICE_INIT", "/etc/init.d/forkop");
 const SERVICE_NAME = getenv("FORKOP_SERVICE_NAME") || constant_value("FORKOP_SERVICE_NAME", "forkop");
+const STEERING_HELPER = "/usr/share/forkop/steering";
 const LUCI_VIEW_DIR = getenv("FORKOP_LUCI_VIEW_DIR") || constant_value("FORKOP_LUCI_VIEW_DIR", "/www/luci-static/resources/view/forkop");
 const LUCI_I18N_DOMAIN = getenv("FORKOP_LUCI_I18N_DOMAIN") || constant_value("FORKOP_LUCI_I18N_DOMAIN", "forkop");
 
@@ -2714,6 +2715,8 @@ function manual_restart() {
 
     log_message("Performing manual Forkop restart", "info");
     let status = restart();
+    if (status == 0 && command_success_from_args([ "test", "-x", STEERING_HELPER ]))
+        command_success_from_args([ STEERING_HELPER, "apply" ]);
     module_success(STATE_UC, [ "release-runtime-dir-lock", RELOAD_LOCK_DIR ]);
     return status;
 }

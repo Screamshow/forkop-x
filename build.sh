@@ -234,6 +234,8 @@ build_backend_root() {
   install -m 0755 "$ROOT_DIR/forkop/files/usr/share/forkop/zapret-manager-migrate.sh" "$output_root/usr/share/forkop/zapret-manager-migrate.sh"
   install -m 0755 "$ROOT_DIR/forkop/files/usr/share/forkop/zapret-manager-upgrade.sh" "$output_root/usr/share/forkop/zapret-manager-upgrade.sh"
   install -m 0755 "$ROOT_DIR/forkop/files/usr/share/forkop/package-init" "$output_root/usr/share/forkop/package-init"
+  install -m 0755 "$ROOT_DIR/forkop/files/usr/share/forkop/steering" "$output_root/usr/share/forkop/steering"
+  install -m 0755 "$ROOT_DIR/forkop/files/usr/share/forkop/steering-topology" "$output_root/usr/share/forkop/steering-topology"
   install -m 0755 "$ROOT_DIR/forkop/files/usr/share/forkop/upgrade-recovery" "$output_root/usr/share/forkop/upgrade-recovery"
   install -m 0755 "$ROOT_DIR/forkop/files/usr/bin/forkop" "$output_root/usr/bin/forkop"
   cp -a "$ROOT_DIR/forkop/files/usr/lib/." "$output_root/usr/lib/forkop/"
@@ -256,6 +258,8 @@ build_backend_root() {
     "$output_root/usr/share/forkop/zapret-manager-migrate.sh" \
     "$output_root/usr/share/forkop/zapret-manager-upgrade.sh" \
     "$output_root/usr/share/forkop/package-init" \
+    "$output_root/usr/share/forkop/steering" \
+    "$output_root/usr/share/forkop/steering-topology" \
     "$output_root/usr/share/forkop/upgrade-recovery"
 
   if [[ "$FORKOP_EDITION" == lite ]]; then

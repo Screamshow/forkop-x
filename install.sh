@@ -2491,6 +2491,28 @@ opkg_dependency_space_kb() {
     ' "$1" -
 }
 
+# FriendlyWrt 2026-10-13 (R28S, R3S, R5S/R5C) identifies as OpenWrt.
+# Some images ship a local APK index that apk does not trust. Only use the
+# exact file from the verified rootfs when normal repository lookup failed.
+friendlywrt_diag_apk() (
+    [ "$1:$2" = kmod-inet-diag:6.12.94-r1 ] || return 1
+    grep -Fxq 'file://usr/local/packages/packages.adb' /etc/apk/repositories.d/local.list 2>/dev/null || return 1
+    [ "$(read_openwrt_release_value DISTRIB_RELEASE)" = 25.12.5 ] &&
+        [ "$(read_openwrt_release_value DISTRIB_TARGET)" = rockchip/armv8 ] &&
+        [ "$(read_openwrt_release_value DISTRIB_ARCH)" = aarch64_generic ] || return 1
+    name=kmod-inet-diag-6.12.94-r1.apk
+    file="$TMP_DIR/$name"
+    if [ "$3" = stage ]; then
+        cp "/usr/local/packages/$name" "$file" || return 1
+    fi
+    actual="$(sha256sum "$file")" || return 1
+    [ "${actual%% *}" = 61d6f16ad0a12d71c7ecd87cf70ccae0764b0fa1198a6a53db7c77e957625c8a ] || {
+        warn "SHA-256 verification failed for FriendlyWrt $name" >&2
+        return 1
+    }
+    printf '%s\n' "$file"
+)
+
 release_dependency_space_kb() {
     [ -s "$1" ] || { echo 0; return; }
     if [ "$PKG_IS_APK" -eq 0 ]; then
@@ -2501,6 +2523,11 @@ release_dependency_space_kb() {
     while read -r dependency version; do
         bytes="$(apk --no-network query --from repositories --format json --fields name,version,installed-size "$dependency" |
             install_json_ucode dependency-apk-size "$dependency" "$version")" || {
+            if diag_file="$(friendlywrt_diag_apk "$dependency" "$version" stage)"; then
+                diag_kb="$(package_payload_size_kb "$diag_file")" || return 1
+                dependency_kb=$((dependency_kb + diag_kb))
+                continue
+            fi
             warn "Cannot determine installed size of $dependency ($version)" >&2
             return 1
         }
@@ -3912,7 +3939,14 @@ preinstall_release_dependencies() {
     fi
     while read -r dependency version; do
         msg "Installing new Forkop dependency before stopping Forkop: $dependency"
-        pkg_install_name "$dependency" || fail "Failed to install Forkop dependency $dependency"
+        if [ "$PKG_IS_APK" -eq 1 ] && [ "$dependency" = kmod-inet-diag ] &&
+            [ -f "$TMP_DIR/kmod-inet-diag-6.12.94-r1.apk" ]; then
+            diag_file="$(friendlywrt_diag_apk "$dependency" "$version" verify)" ||
+                fail "Cannot verify FriendlyWrt $dependency"
+            apk --no-network --repositories-file /dev/null add --allow-untrusted "$diag_file" </dev/null
+        else
+            pkg_install_name "$dependency"
+        fi || fail "Failed to install Forkop dependency $dependency"
     done < "$dependencies"
     rm -f "$dependencies"
 }

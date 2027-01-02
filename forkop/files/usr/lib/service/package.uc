@@ -24,6 +24,7 @@ const DEFAULT_CONFIG_PATH = env("FORKOP_DEFAULT_CONFIG_PATH", "/usr/share/forkop
 const RT_TABLES_PATH = env("FORKOP_RT_TABLES", "/etc/iproute2/rt_tables");
 const BIN_PATH = env("FORKOP_BIN", "/usr/bin/forkop");
 const INIT_PATH = env("FORKOP_INIT", "/etc/init.d/forkop");
+const STEERING_HELPER = "/usr/share/forkop/steering";
 const UI_UC = env("FORKOP_UI_UC", LIB_DIR + "/service/ui.uc");
 const PACKAGE_UPGRADE_STATE = env("FORKOP_PACKAGE_UPGRADE_STATE", "/tmp/forkop-package-was-running");
 const UPGRADE_RECOVERY_HOOK = "/etc/rc.d/S98forkop-upgrade-recovery";
@@ -288,6 +289,17 @@ function prerm_cleanup(action) {
         clear_upgrade_quiesce();
         return false;
     }
+    // Keep the running profile intact if the upgrade cannot take ownership.
+    // Check rollback before stopping services or replacing the helper.
+    let steering_state = "/var/run/forkop-steering.state";
+    if (!PACKAGE_TEST_MODE && path_exists(steering_state) &&
+        path_exists(STEERING_HELPER) && !command_success_from_args([ STEERING_HELPER, "restore" ]) &&
+        path_exists(steering_state)) {
+        warn("Cannot restore the original NAPI affinity before package replacement.\n");
+        if (as_string(action) != "remove")
+            clear_upgrade_quiesce();
+        return false;
+    }
     remember_upgrade_state(action);
     // The files under /usr/lib/forkop are replaced right after this returns.
     // Dropping the cache's short-lived validation stamp makes the next process
@@ -303,6 +315,12 @@ function prerm_cleanup(action) {
             command_success_from_args([ '/etc/init.d/forkop-support', 'stop' ]);
         if (!command_success_from_args([ "env", "FORKOP_INTERNAL_SERVICE_STOP=1", INIT_PATH, "stop" ])) {
             warn("Unable to stop Forkop before package replacement.\n");
+            return false;
+        }
+        if (path_exists(STEERING_HELPER) && !command_success_from_args([ STEERING_HELPER, "restore" ]) &&
+            path_exists(steering_state)) {
+            warn("Could not restore the previous NAPI affinity before package removal. Check Packet Steering.\n");
+            clear_upgrade_quiesce();
             return false;
         }
         restore_dnsmasq_if_needed();
@@ -582,6 +600,9 @@ else if (mode == "postinst") {
     let restored = postinst_restore(defer_retirement);
     if (!defer_retirement && env("IPKG_INSTROOT", "") == "" && (!PACKAGE_TEST_MODE || PACKAGE_TEST_ROOT != ""))
         finish_legacy_torrserver_links(!restored);
+    if (restored && !defer_retirement && env("IPKG_INSTROOT", "") == "" &&
+        !PACKAGE_TEST_MODE && path_exists(STEERING_HELPER))
+        command_success_from_args([ STEERING_HELPER, "apply" ]);
     exit(restored ? 0 : 1);
 }
 else if (mode == "remove-rt-tables-entry")

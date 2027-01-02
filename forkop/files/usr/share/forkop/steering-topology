@@ -1,0 +1,289 @@
+#!/bin/sh
+# Read-only. Print "worker_pid target_cpu original_cpu" for a verified
+# topology, or nothing. Optional arguments: fixture root, owned PID and CPU.
+root=${1:-}
+owned_pid=${2:-}
+owned_cpu=${3:-}
+# The installed service passes only a root path and ownership record.
+# --discover [root] prints "pci port1 irq1 port2 irq2" for a verified
+# controller pair, even without threaded NAPI. --plan-pci [root] is an
+# explicit, read-only preview. Neither selector authorizes a taskset.
+adapter=mtk
+if [ "$root" = --discover ] || [ "$root" = --plan-pci ]; then
+    [ "$#" -le 2 ] || exit 2
+    adapter=${root#--}
+    root=${2:-}
+    owned_pid=
+    owned_cpu=
+elif [ "$root" = --lab-veth ]; then
+    case $# in 3|4) ;; *) exit 2 ;; esac
+    adapter=veth
+    lan=$2
+    wan=$3
+    root=${4:-}
+    owned_pid=
+    owned_cpu=
+fi
+sys=$root/sys
+proc=$root/proc
+hook=$root/usr/libexec/platform/packet-steering.sh
+# Optional kernel interfaces and transient processes can disappear on reload.
+# Treat missing data as an unsupported topology without spamming procd.
+exec 2>/dev/null
+
+# A single dedicated vector per PCI Ethernet function. Check the kernel's
+# IRQ action as well as the PCI interrupt number. Reject shared actions,
+# additional vectors, multi-queue devices and ambiguous port ownership.
+discover_pci() {
+    port1= port2= device1= irq1= irq2=
+    for net in "$sys"/class/net/*; do
+        [ -L "$net/device" ] || continue
+        bus=$(readlink "$net/device/subsystem") || exit 0
+        [ "${bus##*/}" = pci ] || continue
+        class=$(cat "$net/device/class") || exit 0
+        [ "$class" = 0x020000 ] || continue
+        [ -z "$port2" ] && [ -L "$net/device/driver" ] || exit 0
+        device=$(readlink -f "$net/device") || exit 0
+        [ -n "$device" ] && [ "$device" != "$device1" ] || exit 0
+        [ "$(cat "$net/type")" = 1 ] || exit 0
+        port=${net##*/}
+        case "$port" in ''|*[!A-Za-z0-9_.-]*) exit 0 ;; esac
+        set -- "$net"/queues/rx-* "$net"/queues/tx-*
+        [ "$#" = 2 ] && [ -d "$net/queues/rx-0" ] &&
+            [ -d "$net/queues/tx-0" ] || exit 0
+        irq=$(cat "$net/device/irq") || exit 0
+        case "$irq" in ''|0*|*[!0-9]*) exit 0 ;; esac
+        [ "$irq" != "$irq1" ] || exit 0
+        if [ -d "$net/device/msi_irqs" ]; then
+            set -- "$net"/device/msi_irqs/*
+            [ "$#" = 1 ] && [ "${1##*/}" = "$irq" ] || exit 0
+        fi
+        awk -v irq="$irq:" -v port="$port" '
+            $1 ~ /^[0-9]+:$/ {
+                if ($1 == irq) {
+                    rows++
+                    if ($NF == port && !index($0, ",")) match_irq++
+                } else {
+                    gsub(/,/, " ")
+                    for (i = 2; i <= NF; i++) if ($i == port) ambiguous = 1
+                }
+            }
+            END { exit !(rows == 1 && match_irq == 1 && !ambiguous) }
+        ' "$proc/interrupts" || exit 0
+        if [ -z "$port1" ]; then
+            port1=$port irq1=$irq device1=$device
+        else
+            port2=$port irq2=$irq
+        fi
+    done
+    [ -n "$port2" ] || exit 0
+}
+
+if [ "$adapter" = discover ]; then
+    discover_pci
+    printf 'pci %s %s %s %s\n' "$port1" "$irq1" "$port2" "$irq2"
+    exit 0
+fi
+[ ! -e "$hook" ] && [ ! -L "$hook" ] || exit 0
+
+# Expand the kernel's online list, not a count from /proc/cpuinfo. Only a
+# single mask word is supported. Never evaluate sysfs strings as shell code.
+cpus=$(awk -F, '
+    NR != 1 { exit 1 }
+    {
+        prev = -1
+        for (i = 1; i <= NF; i++) {
+            if ($i !~ /^[0-9]+(-[0-9]+)?$/) exit 1
+            n = split($i, a, "-")
+            lo = a[1] + 0
+            hi = (n == 2 ? a[2] + 0 : lo)
+            if (lo <= prev || hi < lo || hi > 30) exit 1
+            for (j = lo; j <= hi; j++) print j
+            prev = hi
+        }
+    }
+' "$sys/devices/system/cpu/online") || exit 0
+# shellcheck disable=SC2086 # Count the validated numeric CPU IDs.
+set -- $cpus
+# Production has hardware evidence only for four separate cores.
+# No adapter makes a placement recommendation for dual-core devices.
+case "$adapter:$#" in
+    mtk:4|veth:[4-8]|plan-pci:[4-8]) ;;
+    *) exit 0 ;;
+esac
+mask=0
+for cpu in $cpus; do
+    topology=$sys/devices/system/cpu/cpu$cpu/topology
+    # Some sysfs topology files return EOF on ash's single-byte reads.
+    siblings=$(cat "$topology/thread_siblings_list") || exit 0
+    [ "$siblings" = "$cpu" ] || exit 0
+    mask=$((mask | (1 << cpu)))
+done
+all=$(printf '%x' "$mask")
+
+irq_cpus() {
+    busy=0
+    for irq in "$@"; do
+        read -r cpu < "$proc/irq/$irq/effective_affinity_list" || exit 0
+        case "$cpu" in [0-9]|[12][0-9]|30) ;; *) exit 0 ;; esac
+        [ "$cpu" -le 30 ] && [ $((mask & (1 << cpu))) -ne 0 ] || exit 0
+        busy=$((busy | (1 << cpu)))
+    done
+}
+
+probe_mtk() {
+    # One physical controller shared by two MACs. Work below VLAN/DSA/PPP
+    # devices: both ports must qualify, regardless of which one carries WAN.
+    controller=
+    ports=0
+    for net in "$sys"/class/net/*; do
+        [ -L "$net/device/driver" ] || continue
+        driver=$(readlink "$net/device/driver") || exit 0
+        [ "${driver##*/}" = mtk_soc_eth ] || continue
+        device=$(readlink -f "$net/device") || exit 0
+        [ -z "$controller" ] || [ "$controller" = "$device" ] || exit 0
+        controller=$device
+        ports=$((ports + 1))
+        set -- "$net"/queues/rx-*
+        [ "$#" = 1 ] && [ -d "$net/queues/tx-0" ] || exit 0
+        read -r rps < "$1/rps_cpus" || exit 0
+        [ "$rps" = "$all" ] || exit 0
+    done
+    [ "$ports" = 2 ] || exit 0
+
+    # A driver-specific match is necessary to associate both NAPI workers
+    # with the controller. Numeric suffixes are allocated at runtime.
+    first=
+    second=
+    for entry in "$proc"/[0-9]*/comm; do
+        read -r name < "$entry" || continue
+        case "$name" in
+            irqbalance) exit 0 ;;
+            napi/mtk_eth-*) ;;
+            *) continue ;;
+        esac
+        id=${name##*-}
+        case "$id" in ''|*[!0-9]*) exit 0 ;; esac
+        dir=${entry%/comm}
+        pid=${dir##*/}
+        if [ -z "$first" ]; then
+            first=$pid
+            first_id=$id
+        elif [ -z "$second" ] && [ "$id" -ne "$first_id" ]; then
+            if [ "$id" -gt "$first_id" ]; then
+                second=$pid
+            else
+                second=$first
+                first=$pid
+            fi
+        else
+            exit 0
+        fi
+    done
+    [ -n "$second" ] || exit 0
+
+    # Read actual IRQ placement (smp_affinity_list may allow every CPU).
+    irqs=$(awk -v dev="${controller##*/}" '
+        $1 ~ /^[0-9]+:$/ && $NF == dev { sub(/:$/, "", $1); print $1 }
+    ' "$proc/interrupts") || exit 0
+    # shellcheck disable=SC2086 # Count the numeric IRQ IDs returned by awk.
+    set -- $irqs
+    [ "$#" = 2 ] || exit 0
+    irq_cpus "$@"
+}
+
+# Usage inside the test router namespace:
+#   steering-topology --lab-veth fkl<PID> fkw<PID> [fixture-root]
+# Bind the pair by namespace-local interface names and reject any ambiguity
+# among the globally visible workers. A veth has no hardware IRQs.
+probe_lab_veth() {
+    suffix=${lan#fkl}
+    case "$suffix" in ''|*[!0-9]*) exit 0 ;; esac
+    [ "$lan" = "fkl$suffix" ] && [ "$wan" = "fkw$suffix" ] || exit 0
+    for port in "$lan" "$wan"; do
+        net=$sys/class/net/$port
+        [ ! -e "$net/device" ] && [ ! -L "$net/device" ] || exit 0
+        read -r threaded < "$net/threaded" || exit 0
+        [ "$threaded" = 1 ] || exit 0
+        set -- "$net"/queues/rx-*
+        [ "$#" = 1 ] && [ -d "$net/queues/tx-0" ] || exit 0
+        read -r rps < "$net/queues/rx-0/rps_cpus" || exit 0
+        [ "$rps" = "$all" ] || exit 0
+    done
+
+    named_workers "$lan" "$wan"
+    busy=0
+}
+
+named_workers() {
+    first= second=
+    for entry in "$proc"/[0-9]*/comm; do
+        read -r name < "$entry" || continue
+        case "$name" in
+            irqbalance) exit 0 ;;
+            "napi/$1-"*|"napi/$2-"*) ;;
+            *) continue ;;
+        esac
+        id=${name##*-}
+        case "$id" in ''|*[!0-9]*) exit 0 ;; esac
+        dir=${entry%/comm}
+        case "$name" in
+            "napi/$1-$id") [ -z "$first" ] || exit 0; first=${dir##*/} ;;
+            "napi/$2-$id") [ -z "$second" ] || exit 0; second=${dir##*/} ;;
+            *) exit 0 ;;
+        esac
+    done
+    [ -n "$first" ] && [ -n "$second" ] || exit 0
+}
+
+probe_pci() {
+    discover_pci
+    for port in "$port1" "$port2"; do
+        net=$sys/class/net/$port
+        [ "$(cat "$net/threaded")" = 1 ] || exit 0
+        rps=$(cat "$net/queues/rx-0/rps_cpus") || exit 0
+        # Some kernels pad small CPU masks with leading zeroes.
+        [ "${rps#"${rps%%[!0]*}"}" = "$all" ] || exit 0
+    done
+    named_workers "$port1" "$port2"
+    irq_cpus "$irq1" "$irq2"
+}
+
+affinity() {
+    awk '
+        $1 == "Kthread:" { kernel = $2 }
+        $1 == "Cpus_allowed_list:" { cpu = $2 }
+        END { if (kernel != "1" || cpu == "") exit 1; print cpu }
+    ' "$proc/$1/status"
+}
+
+# Readers supply an ordered pair of kernel threads and a mask of
+# CPUs occupied by controller IRQs. Never change an existing unmanaged split.
+plan_pair() {
+    original=$(affinity "$first") || exit 0
+    current=$(affinity "$second") || exit 0
+    target=
+    found=
+    for cpu in $cpus; do
+        if [ "$cpu" = "$original" ]; then
+            found=1
+        elif [ -z "$target" ] && [ $((busy & (1 << cpu))) = 0 ]; then
+            target=$cpu
+        fi
+    done
+    [ -n "$found" ] && [ -n "$target" ] || exit 0
+    # A pair pinned away from both IRQs may already have a custom policy.
+    [ "$busy" = 0 ] || [ $((busy & (1 << original))) -ne 0 ] || exit 0
+    if [ "$current" != "$original" ]; then
+        [ "$owned_pid" = "$second" ] && [ "$owned_cpu" = "$target" ] &&
+            [ "$current" = "$target" ] || exit 0
+    fi
+    printf '%s %s %s\n' "$second" "$target" "$original"
+}
+
+case "$adapter" in
+    mtk) probe_mtk ;;
+    veth) probe_lab_veth ;;
+    plan-pci) probe_pci ;;
+esac
+plan_pair

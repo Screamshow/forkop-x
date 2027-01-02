@@ -268,8 +268,11 @@ UCODE
   export FORKOP_START_RUNTIME_LOCK_WAIT_SECONDS=0
   cli="$ROOT_DIR/forkop/files/usr/bin/forkop"
   mkdir -p "$FORKOP_LIB/service" "$FORKOP_LIB/config" "$FORKOP_CONFIG_BACKUP_ROOT/pending"
-  ln -s "$ROOT_DIR/forkop/files/usr/lib/core" "$ROOT_DIR/forkop/files/usr/lib/xrust" "$FORKOP_LIB/"
-  cp "$INITD_UC" "$FORKOP_LIB/service/initd.uc"
+  ln -s "$ROOT_DIR/forkop/files/usr/lib/core" "$ROOT_DIR/forkop/files/usr/lib/xrust" \
+    "$ROOT_DIR/forkop/files/usr/lib/subscription" "$FORKOP_LIB/"
+  sed "s|/usr/share/forkop/steering|$WORK_DIR/steering|g" "$INITD_UC" > "$FORKOP_LIB/service/initd.uc"
+  printf '#!/bin/sh\necho "$1" >> "%s"\n' "$WORK_DIR/steering.calls" > "$WORK_DIR/steering"
+  chmod +x "$WORK_DIR/steering"
   printf 'print(getenv("TEST_XRUST_PROCESS_COUNT") || "0", "\\n");\n' > "$FORKOP_LIB/service/state.uc"
   cat > "$FORKOP_LIB/config/backup.uc" <<'UCODE'
 let fs = require("fs");
@@ -310,6 +313,8 @@ UCODE
   main_output="$(ucode "$cli" main)" || fail "public main failed during backup recovery"
   [ "$main_output" = $'recover\nmain' ] || fail "public main must recover before running the locked main lifecycle path"
   [ ! -e "$FORKOP_RELOAD_LOCK_DIR" ] || fail "public lifecycle calls must release the runtime lock"
+  [ "$(cat "$WORK_DIR/steering.calls")" = $'apply\nrestore\napply' ] ||
+    fail "only successful public lifecycle calls may reconcile Packet Steering"
 )
 
 start_retry_file="$WORK_DIR/start.retry"

@@ -95,6 +95,8 @@ define Package/forkop/install
 	$(INSTALL_BIN) ./files/usr/share/forkop/zapret-manager-migrate.sh $(1)/usr/share/forkop/zapret-manager-migrate.sh
 	$(INSTALL_BIN) ./files/usr/share/forkop/mirror-migration.sh $(1)/usr/share/forkop/mirror-migration.sh
 	$(INSTALL_BIN) ./files/usr/share/forkop/package-init $(1)/usr/share/forkop/package-init
+	$(INSTALL_BIN) ./files/usr/share/forkop/steering $(1)/usr/share/forkop/steering
+	$(INSTALL_BIN) ./files/usr/share/forkop/steering-topology $(1)/usr/share/forkop/steering-topology
 	$(INSTALL_BIN) ./files/usr/share/forkop/upgrade-recovery $(1)/usr/share/forkop/upgrade-recovery
 
 	sed -i -e 's/__COMPILED_VERSION_VARIABLE__/$(FORKOP_COMPILED_VERSION)/g' $(1)/usr/lib/forkop/core/constants.uc

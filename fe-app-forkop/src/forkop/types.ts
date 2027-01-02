@@ -423,6 +423,8 @@ export namespace Forkop {
     xrust_tailscale: 0 | 1;
     zapret_manager_installed: 0 | 1;
     packet_steering_mode: string;
+    packet_steering_optimized?: boolean;
+    packet_steering_restore_pending?: boolean;
     direct_proxy_enabled: 0 | 1;
     direct_proxy_address: string;
     direct_proxy_port: string;

@@ -1,0 +1,114 @@
+#!/bin/sh
+# Own a single thread affinity, never the system Packet Steering policy.
+set -f
+umask 077
+root=
+state=$root/var/run/forkop-steering.state
+probe=$root/usr/share/forkop/steering-topology
+action=$1
+case "$action" in
+    status) [ -s "$state" ] || exit 1 ;;
+    restore|apply|event) ;;
+    *) exit 2 ;;
+esac
+exec 9>"$root/var/run/forkop-steering.lock" || exit 1
+if command -v flock >/dev/null 2>&1; then
+    flock -x 9 || exit 1
+else
+    busybox flock -x 9 || exit 1
+fi
+
+identity() {
+    # These kernel worker names contain no whitespace. Check start time as
+    # well as PID so a replacement worker never inherits a stale rollback.
+    awk '$2 ~ /^\(napi\/mtk_eth-[0-9]+\)$/ && $22 ~ /^[0-9]+$/ { print $22 }' \
+        "$root/proc/$1/stat" 2>/dev/null
+}
+
+cpu_of() {
+    awk '$1 == "Cpus_allowed_list:" { print $2 }' "$root/proc/$1/status" 2>/dev/null
+}
+
+same_worker() {
+    [ -n "$born" ] && [ "$(identity "$pid")" = "$born" ]
+}
+
+owned() {
+    same_worker && [ "$(cpu_of "$pid")" = "$target" ]
+}
+
+restore() {
+    if same_worker; then
+        # A failed read is not evidence that someone else changed affinity.
+        current_cpu=$(cpu_of "$pid")
+        [ -n "$current_cpu" ] || return 1
+        if [ "$current_cpu" = "$target" ]; then
+            owned && taskset -pc "$original" "$pid" >/dev/null || return 1
+            if same_worker && [ "$(cpu_of "$pid")" != "$original" ]; then
+                return 1
+            fi
+        fi
+    fi
+    rm -f "$state"
+}
+
+pid='' target='' original='' born=''
+if [ -s "$state" ]; then
+    read -r pid target original born < "$state" || exit 1
+    for value in "$pid" "$target" "$original" "$born"; do
+        case "$value" in ''|*[!0-9]*) exit 1 ;; esac
+    done
+    # Keep the rollback record if procfs is temporarily incomplete.
+    if [ -d "$root/proc/$pid" ]; then
+        awk '$22 ~ /^[0-9]+$/ { ok = 1 } END { exit !ok }' "$root/proc/$pid/stat" 2>/dev/null || exit 1
+    fi
+fi
+
+if [ "$action" = restore ]; then
+    restore
+    exit $?
+fi
+mode=$(uci -q get 'network.@globals[0].packet_steering')
+if [ "$action" = status ]; then
+    [ "$mode" = 2 ] && owned &&
+        [ "$("$probe" "$root" "$pid" "$target")" = "$pid $target $original" ]
+    exit $?
+fi
+if [ "$mode" != 2 ]; then
+    restore
+    exit $?
+fi
+if [ -n "$pid" ] && ! same_worker; then
+    rm -f "$state"
+    pid='' target='' original='' born=''
+fi
+plan=$("$probe" "$root" "$pid" "$target") || exit 1
+if [ -n "$pid" ] && [ "$plan" != "$pid $target $original" ]; then
+    restore || exit 1
+    # Reconsider a changed topology only after releasing the old affinity.
+    plan=$("$probe" "$root") || exit 1
+fi
+[ -n "$plan" ] || exit 0
+command -v taskset >/dev/null || exit 0
+if [ "$action" = event ] && [ ! -s "$state" ]; then
+    # A delayed network notification must not reactivate a stopped service.
+    "$root/etc/init.d/forkop" status >/dev/null 2>&1 || exit 0
+fi
+# shellcheck disable=SC2086 # Three numeric fields from the topology probe.
+set -- $plan
+[ "$#" = 3 ] || exit 1
+pid=$1 target=$2 original=$3
+born=$(identity "$pid")
+[ -n "$born" ] || exit 0
+if [ -s "$state" ] && owned; then exit 0; fi
+[ "$(cpu_of "$pid")" = "$original" ] || exit 0
+[ "$(uci -q get 'network.@globals[0].packet_steering')" = 2 ] || exit 0
+# Write the rollback record before the only mutation.
+printf '%s %s %s %s\n' "$pid" "$target" "$original" "$born" > "$state.tmp" &&
+    mv "$state.tmp" "$state" || exit 1
+if same_worker && [ "$(cpu_of "$pid")" = "$original" ] &&
+    taskset -pc "$target" "$pid" >/dev/null && owned; then
+    exit 0
+fi
+restore
+exit 1

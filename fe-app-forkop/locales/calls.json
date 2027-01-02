@@ -1074,6 +1074,13 @@
     ]
   },
   {
+    "call": "Distributes network processing across CPU cores. Mode 2 applies extra tuning on compatible devices.",
+    "key": "Distributes network processing across CPU cores. Mode 2 applies extra tuning on compatible devices.",
+    "places": [
+      "src/forkop/tabs/updates/initController.ts:834"
+    ]
+  },
+  {
     "call": "DNS Check Interval",
     "key": "DNS Check Interval",
     "places": [
@@ -2860,6 +2867,13 @@
     ]
   },
   {
+    "call": "Mode 2 enabled · Optimized",
+    "key": "Mode 2 enabled · Optimized",
+    "places": [
+      "src/forkop/tabs/updates/initController.ts:840"
+    ]
+  },
+  {
     "call": "Monitored Interfaces",
     "key": "Monitored Interfaces",
     "places": [
@@ -2886,6 +2900,13 @@
     "places": [
       "../luci-app-forkop/htdocs/luci-static/resources/view/forkop/section.js:1647",
       "../luci-app-forkop/htdocs/luci-static/resources/view/forkop/section.js:1662"
+    ]
+  },
+  {
+    "call": "NAPI restore incomplete",
+    "key": "NAPI restore incomplete",
+    "places": [
+      "src/forkop/tabs/updates/initController.ts:853"
     ]
   },
   {

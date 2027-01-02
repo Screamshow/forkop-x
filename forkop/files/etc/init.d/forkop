@@ -139,7 +139,7 @@ handle_wan_up() {
 }
 
 service_triggers() {
-    local plan kind event target init action reason
+    local plan kind event target init action reason steering_delay
 
     plan="$(initd_ucode trigger-plan)" || return 0
 
@@ -148,6 +148,15 @@ service_triggers() {
         case "$kind" in
         delay)
             PROCD_RELOAD_DELAY="$event"
+            ;;
+        steering-delay)
+            steering_delay="$event"
+            ;;
+        steering-config)
+            PROCD_RELOAD_DELAY="$steering_delay" procd_add_config_trigger "$event" "$target" "$init" "$action"
+            ;;
+        steering-raw)
+            procd_add_raw_trigger "$event" "$steering_delay" "$init" "$action"
             ;;
         config)
             procd_add_config_trigger "$event" "$target" "$init" "$action" "$reason"
