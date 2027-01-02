@@ -6,6 +6,11 @@ LIB="$ROOT/forkop/files/usr/lib"
 grep -Fq 'Configuring dnsmasq to forward DNS to Xrust' "$LIB/dns/apply.uc"
 grep -Fq 'dnsmasq already points to Xrust' "$LIB/dns/apply.uc"
 grep -Fq 'Xrust status' "$LIB/diagnostics/runtime.uc"
+for phase in xrust-service-configure xrust-config; do
+    grep -Fq "start_phase_failed(\"$phase\", status)" "$LIB/service/lifecycle.uc"
+done
+if grep -Ei 'start_phase_failed\("[^"]*sing-?box' "$LIB/service/lifecycle.uc"; then exit 1; fi
+if grep -Ei '(fail "|warn\("|msg "|core_label="|^  - ).*sing-?box' "$ROOT/install.sh"; then exit 1; fi
 if grep -iq 'print(.*sing-box' "$ROOT/forkop/files/usr/bin/forkop"; then exit 1; fi
 
 logs() {

@@ -113,7 +113,7 @@ Proxy core policy:
   - an installed Forkop 3.x with an incompatible Xrust is repaired in place
   - older Forkop installations update through stable 2.7.6 on either channel
   - existing 2.x installations switch to the compatible Xrust on the bridge automatically
-  - Forkop 2.x preserves installed sing-box variants and updates installed Xrust
+  - Forkop 2.x preserves installed legacy cores and updates installed Xrust
   - Forkop 2.x installs Xrust when no proxy core is installed
   - run without interactive questions; stop if storage is insufficient
 
@@ -1249,10 +1249,10 @@ function installer_stop_old_forkop(init_script) {
 
     if (installer_sing_box_process_count() > 0) {
         if (!installer_recover_stale_forkop_runtime()) {
-            warn("Forkop stop left ambiguous sing-box ownership; preserving the runtime.\n");
+            warn("Could not verify ownership of the legacy proxy process after stopping Forkop. Leaving it running.\n");
             return false;
         }
-        warn("Stopped the verified procd-owned sing-box runtime.\n");
+        warn("Stopped the legacy proxy process managed by procd.\n");
     }
     if (installer_sing_box_process_count() > 0)
         return false;
@@ -2787,7 +2787,7 @@ ensure_flash_space() {
         [ "$(cat /etc/forkop/sing-box-variant 2>/dev/null)" = extended-compressed ]; then
         for backup_file in /usr/bin/sing-box /usr/lib/libcronet.so; do
             [ -f "$backup_file" ] || continue
-            backup_bytes="$(wc -c < "$backup_file")" || fail "Cannot measure compressed sing-box backup"
+            backup_bytes="$(wc -c < "$backup_file")" || fail "Cannot measure the backup size for the compressed legacy core"
             tmp_need=$((tmp_need + (backup_bytes + 1023) / 1024))
         done
     fi
@@ -3200,7 +3200,7 @@ prepare_legacy_upgrade_recovery() (
 prepare_core_package_plan() {
     case "$SING_BOX_INSTALL_VARIANT" in
         rust-x) core_package="$FORKOP_CORE_PACKAGE"; core_catalog_path="$FORKOP_CORE_PATH"; core_label=Xrust ;;
-        x) core_package=sing-box-x; core_catalog_path=/forkop/sing-box-x; core_label="sing-box X" ;;
+        x) core_package=sing-box-x; core_catalog_path=/forkop/sing-box-x; core_label="Legacy proxy core" ;;
         *) return 0 ;;
     esac
     format=ipk
@@ -3648,7 +3648,7 @@ select_sing_box_for_release() {
         msg "Selected Forkop release predates X integration; using its supported Tiny component action"
     elif [ "$SING_BOX_INSTALL_VARIANT" = rust-x ] && [ "$release_major" -eq 2 ] && [ "$release_minor" -lt 2 ]; then
         SING_BOX_INSTALL_VARIANT=x
-        msg "Selected Forkop release predates Xrust integration; installing sing-box X instead"
+        msg "Selected Forkop release predates Xrust integration; installing its legacy proxy core"
     fi
 }
 
@@ -3674,11 +3674,11 @@ install_selected_sing_box() {
             action="install_tiny"
             ;;
         *)
-            fail "Unknown sing-box installation variant: $SING_BOX_INSTALL_VARIANT"
+            fail "Unknown proxy core installation variant: $SING_BOX_INSTALL_VARIANT"
             ;;
     esac
 
-    [ -x /usr/bin/forkop ] || fail "forkop backend must be installed before sing-box component action"
+    [ -x /usr/bin/forkop ] || fail "Install the Forkop backend before installing the selected proxy core"
     msg "Installing the selected proxy core through the Forkop backend"
     set --
     [ -z "$FORKOP_XRUST_VERSION" ] || set -- "$FORKOP_XRUST_VERSION"

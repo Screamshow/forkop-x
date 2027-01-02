@@ -1099,7 +1099,7 @@ function start_main() {
     status = module_status(SINGBOX_UC, [ "configure-service" ]);
     if (status != 0) {
         nft_candidate_finish(false);
-        return start_phase_failed("sing-box-service-configure", status);
+        return start_phase_failed("xrust-service-configure", status);
     }
 
     // Downloaded lists require a complete generation. Local-only nft
@@ -1127,7 +1127,7 @@ function start_main() {
         // A generator rejection is a deterministic configuration problem;
         // retrying it every time WAN comes up cannot make it valid.
         permanent_start_failure = true;
-        return start_phase_failed("sing-box-config", status);
+        return start_phase_failed("xrust-config", status);
     }
 
     // One nft transaction includes both the validated list projection and
